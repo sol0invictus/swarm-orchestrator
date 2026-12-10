@@ -1,0 +1,164 @@
+"""Harness adapters: how to start one turn of Claude Code or Codex and read its event stream.
+
+An adapter builds the command line for a turn and turns each stdout line into transcript
+events, token usage and the session id used to resume the next turn.
+"""
+
+import json
+import uuid
+from dataclasses import dataclass, field
+
+from .config import AgentSpec, Limits
+
+
+@dataclass
+class Parsed:
+    events: list[tuple[str, str]] = field(default_factory=list)  # (kind, text) for the transcript
+    session_id: str = ""
+    tokens_in: int = 0
+    tokens_out: int = 0
+    usd: float = 0.0
+    done: bool = False  # the harness reported a successful end of turn
+    error: str = ""
+
+
+def _clip(value, n: int = 1500) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= n else text[:n] + f" ... [{len(text) - n} more chars]"
+
+
+class Claude:
+    running_totals = frozenset(
+        {"usd"}
+    )  # total_cost_usd covers the whole resumed session; tokens are per call
+
+    def new_session(self) -> str:
+        return str(uuid.uuid4())  # Claude Code lets the caller choose the session id
+
+    def argv(
+        self, spec: AgentSpec, prompt: str, session: str, resume: bool, git_dir: str, limits: Limits
+    ) -> list[str]:
+        a = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose"]
+        a += ["--resume", session] if resume else ["--session-id", session]
+        a += ["--permission-mode", spec.permission_mode]
+        if spec.allowed_tools:
+            a += ["--allowedTools", ",".join(spec.allowed_tools)]
+        if spec.model:
+            a += ["--model", spec.model]
+        if limits.max_usd_per_turn:
+            a += ["--max-budget-usd", str(limits.max_usd_per_turn)]
+        return a
+
+    def parse(self, line: str) -> Parsed:
+        p = Parsed()
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            p.events.append(("output", _clip(line)))
+            return p
+        kind = ev.get("type")
+        p.session_id = ev.get("session_id") or ""
+        if kind in ("assistant", "user"):
+            content = ev.get("message", {}).get("content", [])
+            for block in content if isinstance(content, list) else []:
+                t = block.get("type")
+                if t == "text":
+                    p.events.append(("text", block["text"]))
+                elif t == "tool_use":
+                    p.events.append(("tool", f"{block.get('name')} {_clip(block.get('input'), 600)}"))
+                elif t == "tool_result":
+                    p.events.append(("tool_result", _clip(block.get("content"))))
+        elif kind == "result":
+            u = ev.get("usage") or {}
+            p.tokens_in = sum(
+                u.get(k, 0)
+                for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            )
+            p.tokens_out = u.get("output_tokens", 0)
+            p.usd = ev.get("total_cost_usd") or 0.0
+            if ev.get("is_error"):
+                p.error = _clip(ev.get("result") or ev.get("subtype") or "error", 500)
+            else:
+                p.done = True
+        return p
+
+
+class Codex:
+    running_totals = frozenset({"tokens_in", "tokens_out"})  # usage covers the whole resumed thread
+
+    def new_session(self) -> str:
+        return ""  # Codex assigns the thread id; it arrives in the event stream
+
+    def argv(
+        self, spec: AgentSpec, prompt: str, session: str, resume: bool, git_dir: str, limits: Limits
+    ) -> list[str]:
+        # In a worktree, commits write to the main repo's .git, and the board is on localhost,
+        # so the workspace sandbox needs that one extra writable root and network access.
+        cfg = [
+            "-c",
+            f'sandbox_mode="{spec.sandbox}"',
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+            "-c",
+            f"sandbox_workspace_write.writable_roots={json.dumps([git_dir])}",
+        ]
+        a = (
+            ["codex", "exec"]
+            + (["resume", session] if resume else [])
+            + ["--json", "--skip-git-repo-check"]
+            + cfg
+        )
+        if spec.model:
+            a += ["-m", spec.model]
+        return a + [prompt]
+
+    def parse(self, line: str) -> Parsed:
+        p = Parsed()
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            p.events.append(("output", _clip(line)))
+            return p
+        kind = ev.get("type")
+        if kind == "thread.started":
+            p.session_id = ev.get("thread_id") or ""
+        elif kind == "item.completed":
+            item = ev.get("item", {})
+            t = item.get("type")
+            if t == "agent_message":
+                p.events.append(("text", item.get("text", "")))
+            elif t == "command_execution":
+                p.events.append(("tool", _clip(item.get("command"), 600)))
+                p.events.append(("tool_result", _clip(item.get("aggregated_output", ""))))
+            elif t == "error":
+                p.events.append(("output", _clip(item.get("message", ""))))
+            elif t != "reasoning":
+                p.events.append(("tool", _clip(item, 600)))
+        elif kind == "turn.completed":
+            u = ev.get("usage") or {}
+            p.tokens_in = u.get("input_tokens", 0)
+            p.tokens_out = u.get("output_tokens", 0)
+            p.done = True
+        elif kind in ("turn.failed", "error"):
+            p.error = _clip(ev.get("error") or ev.get("message") or "error", 500)
+        return p
+
+
+class Command:
+    """Runs a shell command with the prompt on stdin. For scripted tests of the plumbing."""
+
+    running_totals: frozenset[str] = frozenset()
+
+    def new_session(self) -> str:
+        return "command"
+
+    def argv(
+        self, spec: AgentSpec, prompt: str, session: str, resume: bool, git_dir: str, limits: Limits
+    ) -> list[str]:
+        return ["bash", "-c", spec.command]
+
+    def parse(self, line: str) -> Parsed:
+        return Parsed(events=[("output", _clip(line))])
+
+
+HARNESSES = {"claude": Claude(), "codex": Codex(), "command": Command()}

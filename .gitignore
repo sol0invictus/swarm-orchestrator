@@ -1,0 +1,6 @@
+.swarm/
+.venv/
+.uv-cache/
+__pycache__/
+.pytest_cache/
+.ruff_cache/

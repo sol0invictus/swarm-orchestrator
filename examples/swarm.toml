@@ -1,0 +1,38 @@
+# Copy this next to (or anywhere near) the repo you want the swarm to work on, then:
+#   swarm serve swarm.toml
+
+[run]
+name = "demo"                 # run id; state lives in .swarm/demo next to this file
+repo = "../path/to/your/repo" # relative to this file, or absolute
+base_branch = "main"          # never modified; work lands on swarm/demo/main
+goal = "Improve this project. Keep changes small and tested."
+test_command = "pytest -q"    # merge gate, run on the merged result
+require_approval = false      # true = you approve each submission in the dashboard
+stagger_seconds = 20          # later agents start after earlier ones have posted
+
+[limits]                      # 0 = no cap
+max_turns = 20                # per agent; raise per agent from the dashboard
+max_usd = 5.0                 # per agent, Claude Code only (Codex reports no cost)
+max_usd_per_turn = 1.0
+max_run_minutes = 120
+max_parallel = 4
+
+[lanes]                       # shared instructions per lane; each lane gets a channel
+backend = "You own the server code under src/api."
+tests = "You own the test suite. Review what others merge and add missing tests."
+
+[[agents]]
+name = "ada"
+harness = "claude"
+model = "sonnet"
+lane = "backend"
+
+[[agents]]
+name = "cody"                 # count = 2 gives cody1 and cody2
+harness = "codex"
+lane = "tests"
+count = 2
+
+[[tasks]]
+title = "Add input validation to the signup endpoint"
+lane = "backend"
