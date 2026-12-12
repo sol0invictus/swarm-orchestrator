@@ -12,12 +12,21 @@ from .config import AgentSpec, Limits
 
 
 @dataclass
+class TurnContext:
+    git_dir: str  # the repo's .git directory; worktree commits are written there
+    extra_dirs: list[str]  # other directories the agent may write (its notes directory)
+    limits: Limits
+
+
+@dataclass
 class Parsed:
     events: list[tuple[str, str]] = field(default_factory=list)  # (kind, text) for the transcript
     session_id: str = ""
     tokens_in: int = 0
     tokens_out: int = 0
     usd: float = 0.0
+    compactions: int = 0
+    tool_started: bool = False  # a tool call began (for harnesses that report it only when it ends)
     done: bool = False  # the harness reported a successful end of turn
     error: str = ""
 
@@ -35,9 +44,7 @@ class Claude:
     def new_session(self) -> str:
         return str(uuid.uuid4())  # Claude Code lets the caller choose the session id
 
-    def argv(
-        self, spec: AgentSpec, prompt: str, session: str, resume: bool, git_dir: str, limits: Limits
-    ) -> list[str]:
+    def argv(self, spec: AgentSpec, prompt: str, session: str, resume: bool, ctx: TurnContext) -> list[str]:
         a = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose"]
         a += ["--resume", session] if resume else ["--session-id", session]
         a += ["--permission-mode", spec.permission_mode]
@@ -45,9 +52,11 @@ class Claude:
             a += ["--allowedTools", ",".join(spec.allowed_tools)]
         if spec.model:
             a += ["--model", spec.model]
-        if limits.max_usd_per_turn:
-            a += ["--max-budget-usd", str(limits.max_usd_per_turn)]
-        return a
+        if ctx.limits.max_usd_per_turn:
+            a += ["--max-budget-usd", str(ctx.limits.max_usd_per_turn)]
+        for d in ctx.extra_dirs:
+            a += ["--add-dir", d]
+        return a + spec.extra_args
 
     def parse(self, line: str) -> Parsed:
         p = Parsed()
@@ -68,6 +77,9 @@ class Claude:
                     p.events.append(("tool", f"{block.get('name')} {_clip(block.get('input'), 600)}"))
                 elif t == "tool_result":
                     p.events.append(("tool_result", _clip(block.get("content"))))
+        elif kind == "system" and ev.get("subtype") == "compact_boundary":
+            p.compactions = 1
+            p.events.append(("output", "context compacted"))
         elif kind == "result":
             u = ev.get("usage") or {}
             p.tokens_in = sum(
@@ -89,19 +101,14 @@ class Codex:
     def new_session(self) -> str:
         return ""  # Codex assigns the thread id; it arrives in the event stream
 
-    def argv(
-        self, spec: AgentSpec, prompt: str, session: str, resume: bool, git_dir: str, limits: Limits
-    ) -> list[str]:
+    def argv(self, spec: AgentSpec, prompt: str, session: str, resume: bool, ctx: TurnContext) -> list[str]:
         # In a worktree, commits write to the main repo's .git, and the board is on localhost,
-        # so the workspace sandbox needs that one extra writable root and network access.
+        # so the workspace sandbox needs those writable roots and network access.
         cfg = [
-            "-c",
-            f'sandbox_mode="{spec.sandbox}"',
-            "-c",
-            "sandbox_workspace_write.network_access=true",
-            "-c",
-            f"sandbox_workspace_write.writable_roots={json.dumps([git_dir])}",
-        ]
+            "-c", f'sandbox_mode="{spec.sandbox}"',
+            "-c", "sandbox_workspace_write.network_access=true",
+            "-c", f"sandbox_workspace_write.writable_roots={json.dumps([ctx.git_dir, *ctx.extra_dirs])}",
+        ]  # fmt: skip
         a = (
             ["codex", "exec"]
             + (["resume", session] if resume else [])
@@ -110,7 +117,7 @@ class Codex:
         )
         if spec.model:
             a += ["-m", spec.model]
-        return a + [prompt]
+        return a + spec.extra_args + [prompt]
 
     def parse(self, line: str) -> Parsed:
         p = Parsed()
@@ -122,6 +129,8 @@ class Codex:
         kind = ev.get("type")
         if kind == "thread.started":
             p.session_id = ev.get("thread_id") or ""
+        elif kind == "item.started":
+            p.tool_started = ev.get("item", {}).get("type") == "command_execution"
         elif kind == "item.completed":
             item = ev.get("item", {})
             t = item.get("type")
@@ -134,6 +143,7 @@ class Codex:
                 p.events.append(("output", _clip(item.get("message", ""))))
             elif t != "reasoning":
                 p.events.append(("tool", _clip(item, 600)))
+                p.events.append(("tool_result", ""))
         elif kind == "turn.completed":
             u = ev.get("usage") or {}
             p.tokens_in = u.get("input_tokens", 0)
@@ -152,9 +162,7 @@ class Command:
     def new_session(self) -> str:
         return "command"
 
-    def argv(
-        self, spec: AgentSpec, prompt: str, session: str, resume: bool, git_dir: str, limits: Limits
-    ) -> list[str]:
+    def argv(self, spec: AgentSpec, prompt: str, session: str, resume: bool, ctx: TurnContext) -> list[str]:
         return ["bash", "-c", spec.command]
 
     def parse(self, line: str) -> Parsed:

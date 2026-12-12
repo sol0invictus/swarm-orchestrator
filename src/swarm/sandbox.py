@@ -1,0 +1,50 @@
+"""Run agent turns and the merge gate's commands in containers instead of on this machine.
+
+Each turn is one `docker run --rm`: the container sees the agent's own worktree, the repository's git
+directory (a worktree cannot commit without it), the agent's notes and a home folder of its own, all at
+the same paths as on this machine, and nothing else. Other agents' worktrees, your home folder and the
+run's database are not there."""
+
+import os
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+from .config import Config
+
+# The git identity inside a container, where this machine's git config does not exist.
+IDENTITY = ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL")
+
+
+def on(cfg: Config) -> bool:
+    return cfg.sandbox.kind == "docker"
+
+
+def url(cfg: Config, here: str) -> str:
+    """The controller's address as a container sees it."""
+    parts = urlsplit(here)
+    return urlunsplit(parts._replace(netloc=f"{cfg.sandbox.host}:{parts.port}"))
+
+
+def wrap(
+    cfg: Config, label: str, argv: list[str], workdir: Path, mounts: list[Path | str],
+    env: dict[str, str], secrets: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str]]:  # fmt: skip
+    """(the container command for `argv`, the environment to start it with). `secrets` travel in the
+    environment of the container client, not on its command line, so they do not show up in `ps`."""
+    sb, secrets = cfg.sandbox, secrets or {}
+    who = label.split("-")[0]
+    mail = f"{who}@swarm.invalid"
+    a = [sb.runtime, "run", "--rm", "-i", "--init"]
+    a += ["--name", f"swarm-{cfg.run.name}-{label}-{uuid.uuid4().hex[:6]}", "-w", str(workdir)]
+    for m in [*mounts, *sb.mounts]:
+        a += ["-v", m if ":" in str(m) else f"{m}:{m}"]
+    for name, value in {**env, **dict(zip(IDENTITY, (who, who, mail, mail), strict=True))}.items():
+        a += ["-e", f"{name}={value}"]
+    for name in [*secrets, *(n for n in sb.env if n in os.environ)]:
+        a += ["-e", name]
+    if sb.cpus:
+        a += ["--cpus", str(sb.cpus)]
+    if sb.memory:
+        a += ["--memory", sb.memory]
+    return [*a, *sb.args, sb.image, *argv], {**os.environ, **secrets}

@@ -1,0 +1,7 @@
+.git
+.venv
+.swarm
+.uv-cache
+**/__pycache__
+tests
+examples

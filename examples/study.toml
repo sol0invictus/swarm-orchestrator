@@ -1,0 +1,39 @@
+# A study: the same base config under several variants, several times each.
+#   swarm study run study.toml       runs every cell, then writes the comparison
+#   swarm study report study.toml    rebuilds the comparison from finished runs
+# Results: .swarm/studies/<name>/report.html, summary.json, runs.csv, and one folder per run.
+
+[study]
+name = "coordination"
+base = "swarm.toml"       # relative to this file
+repeats = 3
+parallel = 1              # runs at the same time; mind your rate limits
+clone_repo = true         # each run works on its own clone, leaving your repo untouched
+
+[[variants]]
+name = "baseline"
+
+[[variants]]
+name = "no-board"
+[variants.set]
+"run.board" = false
+
+[[variants]]
+name = "reviewed"
+[variants.set]
+"merge.required_reviews" = 1
+
+[[variants]]
+name = "lane-feed"
+[variants.set]
+"notify.policy" = "lane"
+
+[[variants]]
+name = "fresh-context"
+[variants.set]
+"session.fresh_every" = 5
+
+[[variants]]
+name = "solo"
+[variants.set]
+"agents.worker.count" = 1

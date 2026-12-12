@@ -14,23 +14,27 @@
   html, body { height: 100%; margin: 0; }
   body { background: var(--bg); color: var(--text); font: 13px/1.45 ui-sans-serif, system-ui, sans-serif;
          display: grid; grid-template-rows: auto 1fr; }
-  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel);
+  header { display: flex; align-items: center; gap: 14px; padding: 9px 16px; background: var(--panel);
            border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 14px; margin: 0; }
-  header .stat { color: var(--dim); font-variant-numeric: tabular-nums; }
-  header .spacer { flex: 1; }
-  main { display: grid; grid-template-columns: 190px minmax(0, 1fr) 380px; min-height: 0; }
-  nav, aside { overflow-y: auto; padding: 12px; }
-  nav { border-right: 1px solid var(--line); }
-  aside { border-left: 1px solid var(--line); }
+  header a { color: var(--accent); text-decoration: none; }
+  header #crumbs { flex-wrap: nowrap; }
+  header #crumbs[hidden] { display: none; }
+  .viewonly #reopen, .viewonly #ckpt, .viewonly header [data-all] { display: none; }
+  header #crumbs select { max-width: 220px; font-weight: 600; }
+  header h1 { font-size: 14px; margin: 0; white-space: nowrap; }
+  header .stat { color: var(--dim); font-variant-numeric: tabular-nums; flex: 1; min-width: 0;
+                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  main { display: grid; grid-template-columns: 180px minmax(0, 1fr) minmax(400px, 44%); min-height: 0; }
+  nav { overflow-y: auto; padding: 12px; border-right: 1px solid var(--line); }
+  aside { display: grid; grid-template-rows: auto 1fr; min-height: 0; border-left: 1px solid var(--line); }
   h2 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 14px 0 6px; }
   h2:first-child { margin-top: 0; }
-  button { font: inherit; color: var(--text); background: var(--chip); border: 1px solid var(--line);
+  button, select { font: inherit; color: var(--text); background: var(--chip); border: 1px solid var(--line);
            border-radius: 5px; padding: 3px 9px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   input, textarea { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
-                    border-radius: 5px; padding: 6px 8px; min-width: 0; }
+                    border-radius: 5px; padding: 5px 8px; min-width: 0; }
   .chan { display: flex; justify-content: space-between; align-items: center; padding: 4px 8px;
           border-radius: 5px; cursor: pointer; overflow-wrap: anywhere; }
   .chan:hover { background: var(--chip); }
@@ -43,30 +47,47 @@
   .msg.reply { margin-left: 26px; padding-left: 10px; border-left: 2px solid var(--line); }
   .msg .meta { color: var(--dim); font-size: 12px; }
   .msg .meta b { color: var(--text); }
-  .msg .meta a { color: var(--accent); cursor: pointer; margin-left: 8px; }
-  .msg .body { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .empty { color: var(--dim); padding: 20px 0; }
+  .msg .meta a, #replying a { color: var(--accent); cursor: pointer; margin-left: 8px; }
+  .msg .body, .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .empty { color: var(--dim); padding: 16px 0; }
   #composer { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 10px 18px 14px;
               border-top: 1px solid var(--line); background: var(--panel); }
-  #composer textarea { resize: vertical; min-height: 38px; height: 38px; }
+  #composer textarea { resize: vertical; min-height: 34px; height: 34px; }
   #replying { grid-column: 1 / -1; color: var(--dim); font-size: 12px; }
-  #replying a { color: var(--accent); cursor: pointer; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px;
-          margin-bottom: 8px; }
+  #tabs { display: flex; gap: 2px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); background: var(--panel); }
+  #tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none;
+                 padding: 6px 10px; color: var(--dim); }
+  #tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  #tabs .count { font-variant-numeric: tabular-nums; margin-left: 4px; }
+  #pane { overflow-y: auto; padding: 12px; }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .dim { color: var(--dim); }
-  .num { font-variant-numeric: tabular-nums; }
+  .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
   .badge { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--chip); color: var(--dim);
            white-space: nowrap; }
   .badge.running, .badge.merged, .badge.done { background: var(--ok); color: #fff; }
-  .badge.paused, .badge.exhausted, .badge.testing, .badge.awaiting_approval, .badge.claimed { background: var(--warn); color: #fff; }
+  .badge.paused, .badge.exhausted, .badge.testing, .badge.queued, .badge.awaiting_approval, .badge.in_review,
+  .badge.claimed { background: var(--warn); color: #fff; }
   .badge.stopped, .badge.rejected { background: var(--bad); color: #fff; }
-  .note { color: var(--warn); font-size: 12px; margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .actions { margin-top: 7px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .chips .badge { cursor: pointer; }
+  .chips .badge.sel { outline: 2px solid var(--accent); }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); }
+  th { font-size: 11px; color: var(--dim); text-align: left; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  th, td { padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  tr.agent { cursor: pointer; }
+  tr.agent:hover td { background: var(--chip); }
+  tr.detail td { background: var(--bg); }
+  .note { color: var(--warn); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 6px; }
   .actions button { font-size: 12px; padding: 2px 7px; }
-  form.row input { flex: 1; }
-  dialog { width: min(900px, 92vw); height: 86vh; padding: 0; border: 1px solid var(--line); border-radius: 9px;
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-bottom: 7px; }
+  .tools { display: flex; gap: 8px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
+  .tools input { flex: 1; }
+  .chart { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-bottom: 10px; }
+  .chart h3 { font-size: 12px; margin: 0 0 2px; display: flex; justify-content: space-between; }
+  .chart svg text { font-size: 10px; fill: var(--dim); }
+  dialog { width: min(960px, 92vw); height: 86vh; padding: 0; border: 1px solid var(--line); border-radius: 9px;
            background: var(--panel); color: var(--text); }
   dialog::backdrop { background: rgba(0, 0, 0, .45); }
   #trace { display: grid; grid-template-rows: auto 1fr; height: 100%; }
@@ -75,17 +96,99 @@
   #events { overflow-y: auto; padding: 10px 14px; }
   .ev { margin-bottom: 8px; }
   .ev .k { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); }
-  .ev pre { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.45 ui-monospace, monospace; }
+  .ev pre, pre.diff { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.45 ui-monospace, monospace; }
   .ev.prompt pre { color: var(--accent); }
   .ev.error pre { color: var(--bad); }
   .ev.tool pre, .ev.tool_result pre, .ev.output pre { color: var(--dim); }
+  /* Overview: categorical slots for lanes, a reserved status set for agent state. */
+  :root { --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --s6:#008a17; --s7:#6a4ce2; --s8:#ec4647;
+          --good:#0aac23; --warning:#fbb315; --critical:#dc3c3d; --neutral:#b3b2ab; }
+  @media (prefers-color-scheme: dark) {
+    :root { --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
+            --neutral:#5c5b55; } }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; min-width: 0; }
+  .tile .l { font-size: 11px; color: var(--dim); }
+  .tile .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; }
+  .tile .s { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sect { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 10px 12px; margin-bottom: 10px; }
+  .sect h3 { font-size: 12px; margin: 0 0 8px; display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--dim); font-weight: 400; }
+  .legend i, .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .lanerow { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; }
+  .lanerow .name { flex: 0 0 62px; font-size: 12px; color: var(--dim); text-align: right; overflow: hidden; text-overflow: ellipsis; }
+  .cells { display: flex; flex-wrap: wrap; gap: 2px; }
+  .cell { width: 11px; height: 11px; border-radius: 2px; cursor: pointer; box-shadow: inset 0 0 0 1.5px var(--neutral); }
+  .cell.running { background: var(--good); box-shadow: none; }
+  .cell.paused, .cell.exhausted { background: var(--warning); box-shadow: none; }
+  .cell.stopped { background: var(--critical); box-shadow: none; }
+  .sect svg text { font-size: 10px; fill: var(--dim); }
+  .sect table { border: 0; }
+  .sect td, .sect th { padding: 3px 6px; }
+  .heat td.c { text-align: center; font-variant-numeric: tabular-nums; border: 2px solid var(--panel); border-radius: 4px; min-width: 34px; }
+  .track { background: var(--chip); border-radius: 4px; height: 8px; min-width: 60px; }
+  .track div { height: 8px; border-radius: 4px; background: var(--s1); }
+  .feed .item { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); font-size: 12px; align-items: baseline; }
+  .feed .item:last-child { border-bottom: 0; }
+  .feed .when { color: var(--dim); font-variant-numeric: tabular-nums; flex: none; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .two .sect { margin-bottom: 0; }
+  /* Narrow windows: the board on top, the swarm panels underneath at full width. */
+  @media (max-width: 1100px) {
+    header { flex-wrap: wrap; row-gap: 6px; }
+    header .stat { flex-basis: 100%; order: 5; }
+    main { grid-template-columns: 150px minmax(0, 1fr); grid-template-rows: minmax(0, 36%) minmax(0, 64%); }
+    aside { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }
+  }
+  /* Replay: the whole run on one screen, redrawn for any moment in time. */
+  aside { container-type: inline-size; }
+  body.wide main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  body.wide nav, body.wide #board { display: none; }
+  body.wide aside { border: 0; grid-column: 1; }
+  .mcbar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; position: sticky; top: -12px; z-index: 5;
+           background: var(--bg); padding: 8px 0; }
+  .mcbar input[type=range] { flex: 1; padding: 0; accent-color: var(--accent); }
+  .mcbar #mcplay { width: 68px; }
+  .mcbar #mcclock { min-width: 96px; }
+  .tiles.eight { grid-template-columns: repeat(4, 1fr); }
+  .mcgrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 10px; }
+  .mcgrid .sect { margin-bottom: 0; min-width: 0; }
+  .mcgrid canvas { display: block; width: 100%; }
+  #mctl { cursor: ew-resize; }
+  #mcnet { cursor: pointer; }
+  .wall { display: flex; flex-wrap: wrap; gap: 3px; }
+  .wall .cell { cursor: default; }
+  .cell.done { background: var(--good); box-shadow: none; }
+  .cell.claimed { background: var(--warning); box-shadow: none; }
+  .tiles.eight .v { font-size: 17px; white-space: nowrap; }
+  .key { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  @container (min-width: 900px) {
+    .mcgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .tiles.eight { grid-template-columns: repeat(8, 1fr); }
+  }
+  .goal { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 132px; overflow-y: auto; }
+  .hero { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .hero .what { flex: 1 1 260px; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hero .track { flex: 1 1 160px; }
+  .hero .track div { background: var(--good); }
+  .codemap rect { cursor: pointer; }
+  .codemap rect:hover { stroke: var(--accent); stroke-width: 2; }
+  .codemap text { pointer-events: none; }
+  .codemap .dir { font-size: 11px; fill: var(--dim); font-weight: 600; }
+  .codemap .file { font-size: 10px; fill: var(--text); }
+  #tip { position: fixed; pointer-events: none; background: var(--text); color: var(--bg); padding: 5px 8px; border-radius: 5px;
+         font-size: 12px; z-index: 20; white-space: pre; display: none; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
 <header>
+  <span id="crumbs" class="row" hidden><a href="/">Projects</a><span class="dim">/</span><select id="pproj" title="Switch project"></select><span class="dim">/</span><select id="prun" title="Switch run"></select><span id="viewing" class="badge" hidden title="This server is not driving this run. Resume it from the projects page to change it.">view only</span></span>
   <h1 id="title">swarm</h1>
   <span class="stat" id="stats"></span>
-  <span class="spacer"></span>
+  <button id="wide" title="Hide the board and give the panels the whole window">Focus</button>
+  <button id="ckpt" title="Save the run as it stands, to fork it from here later">Checkpoint</button>
+  <button id="report">Report</button>
+  <button id="reopen" hidden>Reopen run</button>
   <button data-all="pause">Pause all</button>
   <button data-all="resume">Resume all</button>
 </header>
@@ -95,21 +198,16 @@
     <div id="msgs"></div>
     <form id="composer">
       <div id="replying" hidden></div>
-      <textarea id="text" placeholder="Message (@name notifies an agent)"></textarea>
+      <textarea id="text" placeholder="Message (@name notifies an agent, @all everyone)"></textarea>
       <button class="primary">Send</button>
     </form>
   </section>
   <aside>
-    <h2>Agents</h2><div id="agents"></div>
-    <h2>Merge queue</h2><div id="subs"></div>
-    <h2>Tasks</h2><div id="tasks"></div>
-    <form class="row" id="newtask">
-      <input id="ttitle" placeholder="New task" required>
-      <input id="tlane" placeholder="lane" style="flex: 0 0 80px">
-      <button>Add</button>
-    </form>
+    <div id="tabs"></div>
+    <div id="pane"></div>
   </aside>
 </main>
+<div id="tip"></div>
 <dialog id="dlg"><div id="trace">
   <div class="bar"><b id="tname"></b><button id="tclose">Close</button></div>
   <div id="events"></div>
@@ -120,57 +218,741 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&
 const hash = location.hash.match(/token=([^&]+)/);
 if (hash) { localStorage.swarmToken = hash[1]; history.replaceState(null, "", location.pathname); }
 const token = localStorage.swarmToken;
-let channel = "general", msgs = [], thread = null, seen = {}, state = null, traceAgent = null, traceLast = 0;
+const base = location.pathname.replace(/\/$/, ""), hubKey = base.startsWith("/r/") ? base.slice(3) : "";  // under `swarm hub` the run lives at /r/<key>
+let channel = "general", msgs = [], thread = null, seen = {}, state = null, series = null;
+let proj = null, orgData = null;
+let traceAgent = null, traceLast = 0, tab = localStorage.swarmTab || "overview", openAgent = null, filter = "", statusFilter = "", ov = null;
+const plots = {};
+let sort = {key: "name", dir: 1};
 
-async function api(path, body) {
-  const r = await fetch(path, {
+async function api(path, body, raw) {
+  const r = await fetch((path.startsWith("/api/hub/") ? "" : base) + path, {
     method: body === undefined ? "GET" : "POST",
     headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (raw && r.ok) return r.text();
   const data = await r.json().catch(() => ({}));
   if (!r.ok) { alert(data.detail || r.statusText); throw new Error(data.detail); }
   return data;
 }
 const time = ts => new Date(ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 const label = name => name.startsWith("dm:") ? name.slice(3).split(":").filter(n => n !== "human").join(" + ") || "human" : "# " + name;
-const k = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
+const k = n => n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(Math.round(n * 100) / 100);
+const statusOf = a => a.hold || a.state;
+const badge = s => `<span class="badge ${s}">${esc(String(s).replace("_", " "))}</span>`;
 
-function renderState() {
-  const s = state, run = s.run, lim = s.limits;
+function renderHeader() {
+  const run = state.run, ag = state.agents;
   document.title = "swarm: " + run.name;
   $("title").textContent = "swarm / " + run.name;
-  const mins = Math.floor((Date.now() / 1000 - run.started_at) / 60);
-  const sum = f => s.agents.reduce((a, x) => a + x[f], 0);
-  $("stats").textContent = `${run.integration_branch} @ ${run.head} · ${Math.floor(mins / 60)}h ${mins % 60}m · ` +
-    `${sum("turns")} turns · ${k(sum("tokens_in") + sum("tokens_out"))} tokens · $${sum("usd").toFixed(2)}`;
-  const dms = s.channels.filter(c => c.name.startsWith("dm:")), pub = s.channels.filter(c => !c.name.startsWith("dm:"));
+  $("title").hidden = !!hubKey;
+  const mins = Math.floor(((run.finished_at || Date.now() / 1000) - run.started_at) / 60);
+  const sum = f => ag.reduce((a, x) => a + x[f], 0);
+  const done = run.finished_at ? `finished (${run.finish_reason}) · ` : "";
+  const ev = state.eval ? ` · eval ${k(state.eval.score)}` : "";
+  $("stats").textContent = `${done}${run.integration_branch} @ ${run.head} · ${Math.floor(mins / 60)}h ${mins % 60}m · ` +
+    `${ag.filter(a => a.state === "running").length}/${ag.length} running · ${sum("turns")} turns · ` +
+    `${k(sum("tokens_in") + sum("tokens_out"))} tokens · $${sum("usd").toFixed(2)}${ev}`;
+  $("reopen").hidden = !run.finished_at;
+  const dms = state.channels.filter(c => c.name.startsWith("dm:")), pub = state.channels.filter(c => !c.name.startsWith("dm:"));
   const chan = c => `<div class="chan ${c.name === channel ? "on" : ""}" data-chan="${esc(c.name)}"><span>${esc(label(c.name))}</span>` +
     (c.last > (seen[c.name] ?? 0) ? '<span class="dot"></span>' : "") + "</div>";
-  $("channels").innerHTML = "<h2>Channels</h2>" + pub.map(chan).join("") + "<h2>Direct messages</h2>" + dms.map(chan).join("");
-  $("agents").innerHTML = s.agents.map(a => {
-    const status = a.hold || a.state, cap = lim.max_turns ? " / " + (lim.max_turns + a.extra_turns) : "";
-    return `<div class="card"><div class="row"><b>${esc(a.name)}</b><span class="badge ${status}">${status}</span>
-      <span class="grow dim">${esc(a.harness)}${a.model ? " · " + esc(a.model) : ""}${a.lane ? " · " + esc(a.lane) : ""}</span></div>
-      <div class="dim num">${a.turns}${cap} turns · ${k(a.tokens_in)} in / ${k(a.tokens_out)} out · $${a.usd.toFixed(2)}</div>
+  $("channels").innerHTML = "<h2>Channels</h2>" + pub.map(chan).join("") +
+    (dms.length ? "<h2>Direct messages</h2>" + dms.slice(0, 60).map(chan).join("") : "");
+  const sc = state.sub_counts, waiting = (sc.queued || 0) + (sc.testing || 0) + (sc.in_review || 0) + (sc.awaiting_approval || 0);
+  const tabsDef = [["overview", "Overview", ""], ["project", "Project", ""], ["replay", "Replay", ""], ["org", "Organization", ""], ["agents", "Agents", ag.length], ["queue", "Merge queue", waiting || ""], ["tasks", "Tasks", state.task_counts.open || ""],
+                   ["incidents", "Incidents", state.incident_count || ""], ["charts", "Charts", ""]];
+  $("tabs").innerHTML = tabsDef.map(([id, name, n]) =>
+    `<button data-tab="${id}" class="${tab === id ? "on" : ""}">${name}<span class="count dim">${n}</span></button>`).join("");
+}
+
+function agentsPane() {
+  const lim = state.limits, counts = {};
+  state.agents.forEach(a => counts[statusOf(a)] = (counts[statusOf(a)] || 0) + 1);
+  const f = filter.toLowerCase();
+  const rows = state.agents.filter(a => (!statusFilter || statusOf(a) === statusFilter) &&
+    (!f || a.name.includes(f) || (a.lane || "").includes(f) || a.harness.includes(f) || (a.model || "").includes(f)));
+  const val = a => sort.key === "status" ? statusOf(a) : sort.key === "tokens" ? a.tokens_in + a.tokens_out : a[sort.key];
+  const natural = (x, y) => String(x).localeCompare(String(y), undefined, {numeric: true});
+  const cmp = (x, y) => typeof x === "number" ? x - y : natural(x, y);
+  rows.sort((a, b) => cmp(val(a), val(b)) * sort.dir || natural(a.name, b.name));
+  const head = [["name", "Agent"], ["status", "Status"], ["lane", "Lane"], ["boss", "Reports to"], ["turns", "Turns"], ["tokens", "Tokens"], ["usd", "$"]]
+    .map(([key, name], i) => `<th data-sort="${key}" class="${i > 3 ? "num" : ""}">${name}${sort.key === key ? (sort.dir > 0 ? " ↑" : " ↓") : ""}</th>`).join("");
+  const body = rows.slice(0, 500).map(a => {
+    const cap = lim.max_turns ? "/" + (lim.max_turns + a.extra_turns) : "";
+    let html = `<tr class="agent" data-open="${esc(a.name)}"><td><b>${esc(a.name)}</b></td><td>${badge(statusOf(a))}</td>
+      <td class="dim">${esc(a.lane)}</td><td class="dim">${esc(a.boss)}</td><td class="num">${a.turns}${cap}</td>
+      <td class="num">${k(a.tokens_in + a.tokens_out)}</td><td class="num">${a.usd.toFixed(2)}</td></tr>`;
+    if (a.name === openAgent) html += `<tr class="detail"><td colspan="7">
       ${a.note ? `<div class="note">${esc(a.note)}</div>` : ""}
+      <div class="dim" style="margin-bottom:6px">${esc(a.harness)}${a.model ? " · " + esc(a.model) : ""} · ${k(a.tokens_in)} in / ${k(a.tokens_out)} out · session turn ${a.session_turns}</div>
       <div class="row actions" data-agent="${esc(a.name)}">
         <button data-act="${a.hold ? "resume" : "pause"}">${a.hold ? "Resume" : "Pause"}</button>
         <button data-act="stop">Stop</button><button data-act="grant">+5 turns</button>
-        <button data-act="trace">Trace</button><button data-act="dm">Message</button></div></div>`;
+        <button data-act="reset">New session</button><button data-act="retire">Retire</button>
+        <button data-act="trace">Transcript</button><button data-act="dm">Message</button></div></td></tr>`;
+    return html;
   }).join("");
-  $("subs").innerHTML = s.submissions.map(u => `<div class="card"><div class="row">
-      <span class="badge ${u.status}">${u.status.replace("_", " ")}</span>
-      <span class="grow"><b>${u.id}</b> ${esc(u.title)} <span class="dim">· ${esc(u.agent)}</span></span></div>
-      ${u.detail ? `<div class="dim" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(u.detail)}</div>` : ""}
-      ${u.status === "awaiting_approval" ? `<div class="row actions" data-sub="${u.id}">
-        <button data-rev="approve">Approve</button><button data-rev="reject">Reject</button></div>` : ""}</div>`
-  ).join("") || '<div class="dim">Nothing submitted yet.</div>';
-  $("tasks").innerHTML = s.tasks.map(t => `<div class="row" style="margin-bottom:5px">
-      <span class="badge ${t.status}">${t.status}</span>
-      <span class="grow"><b>${t.id}</b> ${esc(t.title)} <span class="dim">${esc([t.lane, t.owner].filter(Boolean).join(" · "))}</span></span>
-    </div>`).join("") || '<div class="dim">No tasks.</div>';
+  const chips = Object.entries(counts).map(([s, n]) =>
+    `<span class="badge ${s} ${statusFilter === s ? "sel" : ""}" data-status="${s}">${s} ${n}</span>`).join("");
+  return `<div class="tools"><input id="filter" placeholder="Filter by name, lane, harness or model" value="${esc(filter)}">
+      <select id="tpl">${state.run.templates.map(t => `<option>${esc(t)}</option>`).join("")}</select>
+      <input id="tcount" type="number" min="1" value="1" style="flex:0 0 60px"><button id="scale">Add agents</button></div>
+    <div class="chips">${chips}</div>
+    <table><tr>${head}</tr>${body}</table>
+    ${rows.length > 500 ? `<div class="empty">Showing 500 of ${rows.length}. Narrow the filter to see the rest.</div>` : ""}`;
 }
+
+function queuePane() {
+  const chips = Object.entries(state.sub_counts).map(([s, n]) => `<span class="badge ${s}">${s.replace("_", " ")} ${n}</span>`).join("");
+  const need = state.merge.required_reviews;
+  return `<div class="chips">${chips}</div>` + (state.submissions.map(u => `<div class="card"><div class="row">
+      ${badge(u.status)}<span class="grow"><b>${u.id}</b> ${esc(u.title)} <span class="dim">· ${esc(u.agent)}${need ? ` · ${u.approvals}/${need} approvals` : ""}${u.score != null ? " · score " + k(u.score) : ""}</span></span>
+      <span class="actions" data-sub="${u.id}"><button data-rev="diff">Diff</button>
+      ${u.status === "awaiting_approval" ? '<button data-rev="approve">Approve</button><button data-rev="reject">Reject</button>' : ""}</span></div>
+      ${u.detail ? `<div class="dim pre">${esc(u.detail)}</div>` : ""}</div>`).join("") || '<div class="empty">Nothing submitted yet.</div>');
+}
+
+function tasksPane() {
+  const chips = Object.entries(state.task_counts).map(([s, n]) => `<span class="badge ${s}">${s} ${n}</span>`).join("");
+  return `<form class="tools" id="newtask"><input id="ttitle" placeholder="New task" required>
+      <input id="tlane" placeholder="lane" style="flex:0 0 80px"><input id="tdeps" placeholder="after ids" style="flex:0 0 80px"><button>Add</button></form>
+    <div class="chips">${chips}</div>` + (state.tasks.map(t => `<div class="row" style="margin-bottom:5px">${badge(t.status)}
+      <span class="grow"><b>${t.id}</b> ${esc(t.title)} <span class="dim">${esc([t.lane, t.owner, t.deps && "after " + t.deps, t.created_by !== "human" && "by " + t.created_by, t.assigned_by && "assigned by " + t.assigned_by].filter(Boolean).join(" · "))}</span>
+      ${t.result ? `<div class="dim pre">${esc(t.result)}</div>` : ""}</span>
+    </div>`).join("") || '<div class="empty">No tasks.</div>');
+}
+
+function incidentsPane() {
+  return state.incidents.map(i => `<div class="card"><div class="row"><span class="badge rejected">${esc(i.rule)}</span>
+      <span class="grow"><b>${esc(i.agent)}</b> <span class="dim">turn ${i.turn} · ${time(i.ts)}</span></span>
+      <span class="actions" data-agent="${esc(i.agent)}"><button data-act="trace">Transcript</button></span></div>
+      <div class="dim pre">${esc(i.excerpt)}</div></div>`).join("") ||
+    '<div class="empty">No tripwire has fired.</div>';
+}
+
+function spark(title, lines) {
+  const pts = lines.flatMap(l => l.pts);
+  if (!pts.length) return `<div class="chart"><h3>${title}</h3><div class="dim">No data yet.</div></div>`;
+  const W = 420, H = 110, L = 40, R = 8, T = 6, B = 16;
+  const x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0]), x0 + 1e-9);
+  const y0 = Math.min(0, ...pts.map(p => p[1])), y1 = Math.max(...pts.map(p => p[1]), y0 + 1e-9);
+  const px = x => L + (x - x0) / (x1 - x0) * (W - L - R), py = y => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
+  const colors = ["var(--accent)", "var(--bad)", "var(--warn)", "var(--ok)"];
+  const paths = lines.map((l, i) => `<polyline fill="none" stroke="${colors[i]}" stroke-width="1.6" points="${l.pts.map(p => px(p[0]).toFixed(1) + "," + py(p[1]).toFixed(1)).join(" ")}"/>`).join("");
+  const legend = lines.map((l, i) => `<span style="color:${colors[i]}">${l.name} ${l.pts.length ? k(l.pts.at(-1)[1]) : ""}</span>`).join(" &nbsp; ");
+  return `<div class="chart"><h3><span>${title}</span><span>${legend}</span></h3><svg viewBox="0 0 ${W} ${H}" width="100%">
+    <line x1="${L}" x2="${W - R}" y1="${py(y0)}" y2="${py(y0)}" stroke="var(--line)"/><line x1="${L}" x2="${W - R}" y1="${py(y1)}" y2="${py(y1)}" stroke="var(--line)"/>
+    <text x="${L - 5}" y="${py(y1) + 4}" text-anchor="end">${k(y1)}</text><text x="${L - 5}" y="${py(y0) + 3}" text-anchor="end">${k(y0)}</text>
+    <text x="${W - R}" y="${H - 3}" text-anchor="end">${k(x1)} min</text>${paths}</svg></div>`;
+}
+
+function chartsPane() {
+  if (!series) return '<div class="empty">Loading.</div>';
+  const t0 = state.run.started_at, s = series.samples, line = (name, f) => ({name, pts: s.map(p => [(p.ts - t0) / 60, f(p) || 0])});
+  return spark("Agents", [line("running", p => p.running), line("held", p => p.held), line("exhausted", p => p.exhausted)]) +
+    spark("Submissions", [line("merged", p => p.merged), line("rejected", p => p.rejected), line("waiting", p => p.queue + p.in_review)]) +
+    spark("Hidden eval score", [{name: "score", pts: series.evals.map(e => [(e.ts - t0) / 60, e.score])}]) +
+    spark("Tokens", [line("total", p => p.tokens_in + p.tokens_out)]) +
+    spark("Board and tasks", [line("messages", p => p.messages), line("tasks done", p => p.tasks_done)]) +
+    '<div class="dim">Full metrics: <code>swarm report &lt;data dir&gt;</code> writes report.html and metrics.json.</div>';
+}
+
+
+// ---- overview --------------------------------------------------------------------------
+const SLOTS = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7", "--s8"];
+// Color follows the lane, not its rank: lanes are sorted by name and keep their slot. Past eight, lanes share the last slot.
+const laneNames = () => [...new Set(state.agents.map(a => a.lane || "(no lane)"))].sort();
+const laneColor = lane => `var(${SLOTS[Math.min(Math.max(laneNames().indexOf(lane || "(no lane)"), 0), 7)]})`;
+const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "-";
+
+// A line chart with a legend, and a crosshair that reads out every series at the pointer.
+function plot(id, title, lines, unit = "") {
+  const pts = lines.flatMap(l => l.pts);
+  const legend = lines.length > 1 ? `<span class="legend">${lines.map(l => `<span><i style="background:${l.color}"></i>${esc(l.name)}</span>`).join("")}</span>` : "";
+  if (!pts.length) return `<div class="sect"><h3><span>${title}</span></h3><div class="dim">No data yet.</div></div>`;
+  const W = 460, H = 130, L = 40, R = 10, T = 6, B = 18;
+  const x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0]), x0 + 1e-9);
+  const y0 = Math.min(0, ...pts.map(p => p[1])), y1 = Math.max(...pts.map(p => p[1]), y0 + 1e-9);
+  const px = x => L + (x - x0) / (x1 - x0) * (W - L - R), py = y => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
+  plots[id] = {lines, x0, x1, L, R, W, unit};
+  const grid = [0, 0.5, 1].map(f => { const y = y0 + f * (y1 - y0); return `<line x1="${L}" x2="${W - R}" y1="${py(y)}" y2="${py(y)}" stroke="var(--line)"/><text x="${L - 5}" y="${py(y) + 3}" text-anchor="end">${k(y)}</text>`; }).join("");
+  const paths = lines.map(l => `<polyline fill="none" stroke="${l.color}" stroke-width="2" stroke-linejoin="round" points="${l.pts.map(p => px(p[0]).toFixed(1) + "," + py(p[1]).toFixed(1)).join(" ")}"/>` +
+    (l.pts.length && l.pts.length < 3 ? l.pts.map(p => `<circle cx="${px(p[0]).toFixed(1)}" cy="${py(p[1]).toFixed(1)}" r="4" fill="${l.color}" stroke="var(--panel)" stroke-width="2"/>`).join("") : "")).join("");
+  return `<div class="sect"><h3><span>${title}</span>${legend}</h3><svg data-plot="${id}" viewBox="0 0 ${W} ${H}" width="100%">${grid}
+    <text x="${L}" y="${H - 4}">${k(x0)}</text><text x="${W - R}" y="${H - 4}" text-anchor="end">${k(x1)} min</text>${paths}
+    <line class="xh" y1="${T}" y2="${H - B}" stroke="var(--dim)" stroke-dasharray="3 3" visibility="hidden"/></svg></div>`;
+}
+
+// Stacked step areas: how many agents each lane has over time, so the total and the mix are both visible.
+function stack(id, title, lines) {
+  const xs = [...new Set(lines.flatMap(l => l.pts.map(p => p[0])))].sort((a, b) => a - b);
+  if (!xs.length) return `<div class="sect"><h3><span>${title}</span></h3><div class="dim">No data yet.</div></div>`;
+  const at = (l, x) => l.pts.reduce((v, p) => p[0] <= x ? p[1] : v, 0);
+  const W = 460, H = 130, L = 40, R = 10, T = 6, B = 18, x0 = xs[0], x1 = Math.max(xs.at(-1), x0 + 1e-9);
+  const total = Math.max(1, ...xs.map(x => lines.reduce((a, l) => a + at(l, x), 0)));
+  const px = x => L + (x - x0) / (x1 - x0) * (W - L - R), py = y => T + (1 - y / total) * (H - T - B);
+  plots[id] = {lines, x0, x1, L, R, W, unit: "", step: true};
+  let base = xs.map(() => 0);
+  const areas = lines.map(l => {
+    const topv = xs.map((x, i) => base[i] + at(l, x)), up = [], down = [];
+    xs.forEach((x, i) => { if (i) up.push(`${px(x).toFixed(1)},${py(topv[i - 1]).toFixed(1)}`); up.push(`${px(x).toFixed(1)},${py(topv[i]).toFixed(1)}`); });
+    [...xs].reverse().forEach((x, j) => { const i = xs.length - 1 - j; down.push(`${px(x).toFixed(1)},${py(base[i]).toFixed(1)}`); if (i) down.push(`${px(x).toFixed(1)},${py(base[i - 1]).toFixed(1)}`); });
+    base = topv;
+    return `<polygon fill="${l.color}" stroke="var(--panel)" stroke-width="1.5" points="${up.concat(down).join(" ")}"/>`;
+  }).join("");
+  const legend = `<span class="legend">${lines.map(l => `<span><i style="background:${l.color}"></i>${esc(l.name)}</span>`).join("")}</span>`;
+  return `<div class="sect"><h3><span>${title}</span>${legend}</h3><svg data-plot="${id}" viewBox="0 0 ${W} ${H}" width="100%">
+    <line x1="${L}" x2="${W - R}" y1="${py(0)}" y2="${py(0)}" stroke="var(--line)"/><text x="${L - 5}" y="${py(total) + 3}" text-anchor="end">${k(total)}</text><text x="${L - 5}" y="${py(0) + 3}" text-anchor="end">0</text>
+    <text x="${L}" y="${H - 4}">${k(x0)}</text><text x="${W - R}" y="${H - 4}" text-anchor="end">${k(x1)} min</text>${areas}
+    <line class="xh" y1="${T}" y2="${H - B}" stroke="var(--text)" stroke-dasharray="3 3" visibility="hidden"/></svg></div>`;
+}
+
+function overviewPane() {
+  if (!ov || !series) return '<div class="empty">Loading.</div>';
+  const ag = state.agents, t0 = state.run.started_at, sc = state.sub_counts, tc = state.task_counts;
+  const sum = f => ag.reduce((a, x) => a + x[f], 0);
+  const merged = sc.merged || 0, rejected = sc.rejected || 0, waiting = (sc.queued || 0) + (sc.testing || 0) + (sc.in_review || 0) + (sc.awaiting_approval || 0);
+  const tasksAll = Object.values(tc).reduce((a, b) => a + b, 0), tokens = sum("tokens_in") + sum("tokens_out");
+  const failed = ov.causes.reduce((a, c) => a + c.failed, 0), turns = ov.causes.reduce((a, c) => a + c.turns, 0);
+  const tile = (l, v, sub) => `<div class="tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
+  const tiles = `<div class="tiles">
+    ${tile("Agents running", `${ag.filter(a => a.state === "running" && !a.hold).length} / ${ag.length}`, `${ag.filter(a => a.hold).length} held · ${ag.filter(a => a.state === "exhausted").length} out of budget`)}
+    ${tile("Merged", merged, `${pct(merged, merged + rejected)} of decided · ${waiting} waiting`)}
+    ${tile("Hidden eval", state.eval ? k(state.eval.score) : "-", series.evals.length ? `${series.evals.length} evaluations · first ${k(series.evals[0].score)}` : "not configured or not run yet")}
+    ${tile("Tasks done", `${tc.done || 0} / ${tasksAll}`, `${tc.claimed || 0} claimed · ${tc.open || 0} open`)}
+    ${tile("Tokens", k(tokens), `$${sum("usd").toFixed(2)} · ${merged ? k(tokens / merged) + " per merge" : "no merges yet"}`)}
+    ${tile("Turns", turns, `${failed} failed · ${state.incident_count} incidents`)}</div>`;
+
+  const byLane = {};
+  ag.forEach(a => (byLane[a.lane || "(no lane)"] ||= []).push(a));
+  const counts = {};
+  ag.forEach(a => counts[statusOf(a)] = (counts[statusOf(a)] || 0) + 1);
+  const nat = (x, y) => x.name.localeCompare(y.name, undefined, {numeric: true});
+  const map = `<div class="sect"><h3><span>Agents by lane and state</span><span class="legend">
+      <span><i class="cell running"></i>running ${counts.running || 0}</span><span><i class="cell"></i>idle ${counts.idle || 0}</span>
+      <span><i class="cell paused"></i>paused or out of budget ${(counts.paused || 0) + (counts.exhausted || 0)}</span>
+      <span><i class="cell stopped"></i>stopped ${counts.stopped || 0}</span></span></h3>
+    ${laneNames().map(l => `<div class="lanerow"><div class="name" title="${esc(l)}">${esc(l)}</div><div class="cells">${byLane[l].sort(nat).map(a =>
+      `<div class="cell ${statusOf(a)}" data-goto="${esc(a.name)}" data-tip="${esc(a.name)}  ${statusOf(a)}\n${a.turns} turns · ${k(a.tokens_in + a.tokens_out)} tokens${a.note ? "\n" + esc(a.note.slice(0, 90)) : ""}"></div>`).join("")}</div></div>`).join("")}</div>`;
+
+  const smp = series.samples, line = (name, color, f) => ({name, color, pts: smp.map(p => [(p.ts - t0) / 60, f(p) || 0])});
+  const joined = laneNames().map(l => { let n = 0; return {name: l, color: laneColor(l), pts: ov.joined.filter(j => (j.lane || "(no lane)") === l).map(j => [Math.max(0, (j.created - t0) / 60), ++n])}; })
+    .map(l => ({...l, pts: l.pts.length ? [...l.pts, [Math.max(...smp.map(p => (p.ts - t0) / 60), l.pts.at(-1)[0]), l.pts.at(-1)[1]]] : []}));
+  const charts = plot("subs", "Submissions over time", [line("merged", "var(--s1)", p => p.merged), line("rejected", "var(--s2)", p => p.rejected), line("waiting", "var(--s3)", p => p.queue + p.in_review)]) +
+    plot("eval", "Hidden eval score over time", [{name: "score", color: "var(--s1)", pts: series.evals.map(e => [(e.ts - t0) / 60, e.score])}]) +
+    plot("busy", "Agents running a turn", [line("running", "var(--s1)", p => p.running)]) +
+    stack("joined", "Agents in the swarm, by lane", joined);
+
+  const laneRows = ov.lanes.map(l => `<tr><td><i class="sw" style="background:${laneColor(l.lane)}"></i>${esc(l.lane || "(no lane)")}</td>
+    <td class="num">${l.running}/${l.agents}</td><td><div class="track" data-tip="${l.tasks_done} of ${l.tasks} tasks done"><div style="width:${l.tasks ? 100 * l.tasks_done / l.tasks : 0}%"></div></div></td>
+    <td class="num">${l.tasks_done}/${l.tasks}</td><td class="num">${l.merged}</td><td class="num">${l.rejected}</td><td class="num">${k(l.tokens)}</td></tr>`).join("");
+  const lanes = `<div class="sect"><h3><span>Lanes</span></h3><table><tr><th>Lane</th><th class="num">Running</th><th>Tasks</th><th class="num">Done</th>
+    <th class="num">Merged</th><th class="num">Rejected</th><th class="num">Tokens</th></tr>${laneRows}</table></div>`;
+
+  const srcs = [...new Set(ov.matrix.map(m => m.src || "(no lane)"))].sort(), dsts = [...new Set(ov.matrix.map(m => m.dst))].sort();
+  const cell = (a, b) => ov.matrix.find(m => (m.src || "(no lane)") === a && m.dst === b)?.n || 0;
+  const top = Math.max(1, ...ov.matrix.map(m => m.n));
+  const heat = `<div class="sect"><h3><span>Board posts: author's lane (rows) by channel (columns)</span></h3>${srcs.length ? `<table class="heat"><tr><th></th>${dsts.map(d => `<th style="text-align:center">#${esc(d)}</th>`).join("")}</tr>
+    ${srcs.map(a => `<tr><td class="dim">${esc(a)}</td>${dsts.map(b => { const n = cell(a, b); return `<td class="c" data-tip="${esc(a)} agents posted ${n} in #${esc(b)}" style="background:color-mix(in srgb, var(--s1) ${n ? 12 + 70 * n / top : 0}%, transparent)">${n || ""}</td>`; }).join("")}</tr>`).join("")}</table>` : '<div class="dim">No posts yet.</div>'}</div>`;
+
+  const maxT = Math.max(1, ...ov.causes.map(c => c.turns));
+  const causes = `<div class="sect"><h3><span>Why turns ran</span></h3><table>${ov.causes.map(c => `<tr><td>${why[c.cause] || esc(c.cause)}</td>
+    <td style="width:45%"><div class="track" data-tip="${c.turns} turns · ${k(c.tokens || 0)} tokens · ${c.failed} failed"><div style="width:${100 * c.turns / maxT}%"></div></div></td>
+    <td class="num">${c.turns}</td><td class="num dim">${k(c.tokens || 0)}</td></tr>`).join("") || '<tr><td class="dim">No turns yet.</td></tr>'}</table></div>`;
+  const c = ov.comms, comms = `<div class="sect"><h3><span>Board use by agents</span></h3><table>
+    <tr><td>Posts</td><td class="num">${c.posts || 0}</td></tr><tr><td>Replies in threads</td><td class="num">${pct(c.replies || 0, c.posts)}</td></tr>
+    <tr><td>With an @mention</td><td class="num">${pct(c.mentions || 0, c.posts)}</td></tr><tr><td>Direct messages</td><td class="num">${pct(c.dms || 0, c.posts)}</td></tr>
+    <tr><td>Posts per turn</td><td class="num">${turns ? ((c.posts || 0) / turns).toFixed(2) : "-"}</td></tr></table></div>`;
+  const leaders = `<div class="sect"><h3><span>Most merges</span></h3><table>${ov.leaders.map(l => `<tr><td><a data-goto="${esc(l.agent)}" style="cursor:pointer;color:var(--accent)">${esc(l.agent)}</a></td><td class="num">${l.merged}</td></tr>`).join("") || '<tr><td class="dim">None yet.</td></tr>'}</table></div>`;
+  const rej = `<div class="sect"><h3><span>Rejections by reason</span></h3><table>${ov.rejections.map(r => `<tr><td>${esc(r.reason || "other")}</td><td class="num">${r.n}</td></tr>`).join("") || '<tr><td class="dim">None yet.</td></tr>'}</table></div>`;
+  const kinds = {merged: "merged", rejected: "rejected", incident: "rejected", "failed turn": "rejected", "task done": "done", eval: "queued"};
+  const feed = `<div class="sect feed"><h3><span>Recent activity</span></h3>${ov.feed.map(f => `<div class="item"><span class="when">${time(f.ts)}</span>${badge(kinds[f.kind]).replace(/>[^<]*</, ">" + f.kind + "<")}
+    <span class="grow">${f.agent ? `<b>${esc(f.agent)}</b> ` : ""}${esc(f.text)}</span></div>`).join("") || '<div class="dim">Nothing yet.</div>'}</div>`;
+  const goal1 = (state.run.goal || "").trim().split("\n")[0];
+  const hero = `<div class="sect hero"><span class="what" title="${esc(goal1)}">${esc(goal1) || esc(state.run.name)}</span>
+    <div class="track" data-tip="${tc.done || 0} of ${tasksAll} tasks done"><div style="width:${tasksAll ? 100 * (tc.done || 0) / tasksAll : 0}%"></div></div>
+    <span class="dim num">${pct(tc.done || 0, tasksAll)} of tasks</span><button data-tab="project">Project</button></div>`;
+  return hero + tiles + map + charts + lanes + heat + `<div class="two" style="margin-bottom:10px">${causes}${comms}</div><div class="two" style="margin-bottom:10px">${leaders}${rej}</div>` + feed;
+}
+
+// ---- organization ----------------------------------------------------------------------
+// The chart is a tree drawn top down. Reports with no reports of their own are packed into a grid
+// under their manager, so a team of fifty stays readable.
+function orgLayout(W) {
+  const ag = state.agents, kids = {};
+  const nat = (x, y) => x.localeCompare(y, undefined, {numeric: true});
+  ag.forEach(a => (kids[ag.some(b => b.name === a.boss) ? a.boss : ""] ||= []).push(a.name));
+  Object.values(kids).forEach(list => list.sort(nat));
+  const LEVEL = 66;
+  const size = (name, CELL) => {  // width and height of the subtree under `name`, in pixels
+    const all = kids[name] || [], heads = all.filter(c => kids[c]), leaves = all.filter(c => !kids[c]);
+    const cols = Math.max(1, Math.min(leaves.length, heads.length ? 4 : name === "" ? Math.floor(W / CELL) : 8));
+    const ROW = CELL >= 64 ? 44 : 30;  // room for a name above each agent when names are shown
+    const parts = heads.map(h => size(h, CELL)), grid = {w: leaves.length ? cols * CELL : 0, h: Math.ceil(leaves.length / cols) * ROW};
+    return {name, heads, leaves, cols, parts, grid, ROW, CELL, w: Math.max(CELL * 1.5, parts.reduce((a, p) => a + p.w, 0) + grid.w),
+            h: (name === "" ? 0 : LEVEL) + Math.max(grid.h, ...parts.map(p => p.h), 0)};
+  };
+  // Agents sit 30px apart at the least; a small organization is spread out to fill the pane, so names fit.
+  const CELL = Math.max(30, Math.min(96, 30 * W / size("", 30).w));
+  const root = size("", CELL), nodes = [], edges = [];
+  const place = (box, x, y) => {  // x is the left edge of the subtree, y the row of its head
+    const here = {name: box.name, x: x + box.w / 2, y};
+    if (box.name !== "") nodes.push(here);
+    const top = box.name === "" ? y : y + LEVEL;
+    let cx = x + (box.w - box.parts.reduce((a, p) => a + p.w, 0) - box.grid.w) / 2;
+    box.parts.forEach(p => { const child = place(p, cx, top); if (box.name !== "") edges.push([here, child]); cx += p.w; });
+    box.leaves.forEach((leaf, i) => {
+      const child = {name: leaf, x: cx + (i % box.cols + .5) * box.CELL, y: top + Math.floor(i / box.cols) * box.ROW, leaf: true, side: i >= box.cols ? box.CELL / 2 : 0};
+      nodes.push(child);
+      if (box.name !== "") edges.push([here, child]);
+    });
+    return here;
+  };
+  place(root, Math.max(0, (W - root.w) / 2), 22);
+  return {nodes, edges, named: CELL >= 64, w: Math.max(W, root.w), h: root.h + 30};
+}
+
+function orgPane() {
+  if (!orgData) return '<div class="empty">Loading.</div>';
+  const ag = state.agents, by = Object.fromEntries(ag.map(a => [a.name, a])), o = orgData, set = o.settings;
+  const managers = new Set(ag.map(a => a.boss).filter(Boolean)), flat = !managers.size;
+  const work = Object.fromEntries(o.work.map(w => [w.name, w]));
+  const talk = {}, handed = {};
+  o.talk.forEach(t => { const key = [t.src, t.dst].sort().join(" "); talk[key] = (talk[key] || 0) + t.n; });
+  o.handed.forEach(h => { handed[h.src + " " + h.dst] = h; });
+  const L = orgLayout(paneWidth()), top = Math.max(1, ...Object.values(talk));
+  const lines = L.edges.map(([a, b]) => {
+    const n = talk[[a.name, b.name].sort().join(" ")] || 0, h = handed[a.name + " " + b.name];
+    const tipText = `${a.name} manages ${b.name}\n${n} messages between them${h ? `\n${h.n} tasks handed down, ${h.done} done` : ""}`;
+    const mid = b.leaf ? a.y + 22 : (a.y + b.y) / 2;
+    return `<path data-tip="${esc(tipText)}" fill="none" stroke="${n ? "var(--s1)" : "var(--line)"}" stroke-opacity="${n ? .35 + .65 * n / top : 1}" stroke-width="${n ? 1.2 + 2.3 * n / top : 1}"
+      d="M${a.x.toFixed(1)},${a.y + 9} V${mid.toFixed(1)} ${b.side ? `H${(b.x - b.side).toFixed(1)} V${b.y} H${(b.x - 8).toFixed(1)}` : `H${b.x.toFixed(1)} V${b.y - 9}`}"/>`; }).join("");
+  const span = Object.fromEntries([...managers].map(m => [m, ag.filter(a => a.boss === m).length]));
+  const marks = L.nodes.map(n => {
+    const a = by[n.name], w = work[n.name] || {}, st = statusOf(a), lead = managers.has(n.name);
+    const ring = st === "running" ? "var(--good)" : st === "idle" ? "var(--panel)" : "var(--warn)";
+    const tipText = `${a.name}  ${st}${a.lane ? " · " + a.lane : ""}\n${a.boss ? "reports to " + a.boss : "reports to nobody"}${lead ? " · manages " + span[n.name] : ""}\n` +
+      `${w.tasks_done || 0} tasks done · ${w.tasks_open || 0} in hand · ${w.tasks_created || 0} created · ${w.merged || 0} merged\n${a.turns} turns · ${k(a.tokens_in + a.tokens_out)} tokens`;
+    return `<g data-goto="${esc(a.name)}" data-tip="${esc(tipText)}" style="cursor:pointer"><circle cx="${n.x.toFixed(1)}" cy="${n.y}" r="${lead ? 9 : 7}" fill="${laneColor(a.lane)}" stroke="${ring}" stroke-width="2"/>
+      ${lead || L.named ? `<text x="${n.x.toFixed(1)}" y="${n.y - 13}" text-anchor="middle" style="fill:var(--text);font-size:11px;pointer-events:none">${esc(a.name)}</text>` : ""}</g>`; }).join("");
+  const chart = `<div class="sect"><h3><span>Who reports to whom</span><span class="legend">${laneNames().map(l => `<span><i style="background:${laneColor(l)}"></i>${esc(l)}</span>`).join("")}
+      <span><i style="background:none;border:2px solid var(--good);border-radius:50%"></i>running</span><span><i style="background:none;border:2px solid var(--warn);border-radius:50%"></i>held or out of budget</span></span></h3>
+    <div style="overflow-x:auto"><svg width="${L.w}" height="${L.h}" style="display:block">${lines}${marks}</svg></div>
+    <div class="dim" style="font-size:11px;margin-top:4px">${flat ? "This swarm is flat: nobody reports to anybody. " : "A line is a reporting line; it is thicker and blue where the two have exchanged more messages. "}Hover for detail, click an agent to open it.</div></div>`;
+
+  const levelOf = a => { let n = 0, seen = new Set(); while (a && by[a.boss] && !seen.has(a.name)) { seen.add(a.name); a = by[a.boss]; n++; } return n; };
+  const levels = [];
+  ag.forEach(a => { const r = levels[levelOf(a)] ||= {agents: 0, done: 0, created: 0, merged: 0, tokens: 0}, w = work[a.name] || {};
+    r.agents++; r.done += w.tasks_done || 0; r.created += w.tasks_created || 0; r.merged += w.merged || 0; r.tokens += a.tokens_in + a.tokens_out; });
+  const tokens = ag.reduce((x, a) => x + a.tokens_in + a.tokens_out, 0), mgrTokens = ag.filter(a => managers.has(a.name)).reduce((x, a) => x + a.tokens_in + a.tokens_out, 0);
+  const handedAll = o.handed.reduce((x, h) => x + h.n, 0), handedDone = o.handed.reduce((x, h) => x + h.done, 0);
+  const tile = (l, v, sub) => `<div class="tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
+  const tiles = `<div class="tiles">${tile("Levels", o.depth, flat ? "flat: no managers" : `${managers.size} ${managers.size === 1 ? "manager" : "managers"} · ${ag.length - managers.size} without reports`)}
+    ${tile("Span of control", flat ? "-" : (ag.filter(a => a.boss).length / managers.size).toFixed(1), flat ? "no reporting lines" : `reports per manager · widest ${Math.max(...Object.values(span))}`)}
+    ${tile("Manager cost", flat ? "-" : pct(mgrTokens, tokens), flat ? "no managers" : `${k(mgrTokens)} of ${k(tokens)} tokens`)}
+    ${tile("Tasks handed down", handedAll, handedAll ? `${handedDone} done` : "nothing assigned yet")}
+    ${tile("Messages along lines", pct(o.directions.up + o.directions.down, Object.values(o.directions).reduce((a, b) => a + b, 0)), "share that went to a manager or a report")}
+    ${tile("Reorganizations", o.changes.length, o.changes.length ? "hires and moves since the start" : "the starting shape still stands")}</div>`;
+  const rules = [["Who can talk", {open: "anyone to anyone", team: "manager, reports and teammates", chain: "manager and reports only"}[set.comms]],
+    ["Who gets tasks", {open: "agents pick tasks themselves", assigned: "managers assign; reports do not pick", auction: "agents bid; the earliest expected finish wins"}[set.claim]],
+    ["Group decisions", `${o.decide.rule}, ${o.decide.rounds} ${o.decide.rounds === 1 ? "round" : "rounds"}${o.decide.propose ? ", agents may propose" : ""}`],
+    ["Managers may assign to", {reports: "their direct reports", subtree: "anyone below them", anyone: "any agent"}[set.assign]],
+    ["Who reviews work", {anyone: "any other agent", manager: "the author's manager", team: "the author's teammates"}[set.review_by]],
+    ["Agents choose their manager", set.self_organize ? "yes" : "no"], ["Agents hire", set.hire ? `yes, up to ${set.max_agents} agents` : "no"]];
+  const rulesT = `<div class="sect"><h3><span>Rules of this organization</span></h3><table>${rules.map(([a, b]) => `<tr><td class="dim">${a}</td><td>${b}</td></tr>`).join("")}</table></div>`;
+  const ways = [["up", "To a manager"], ["down", "To a report"], ["lateral", "To a teammate"], ["cross", "Across teams"]], maxW = Math.max(1, ...Object.values(o.directions));
+  const waysT = `<div class="sect"><h3><span>Which way messages travel</span></h3><table>${ways.map(([key, name]) => `<tr><td>${name}</td>
+    <td style="width:50%"><div class="track" data-tip="${o.directions[key]} messages ${name.toLowerCase()}"><div style="width:${100 * o.directions[key] / maxW}%"></div></div></td><td class="num">${o.directions[key]}</td></tr>`).join("")}</table>
+    <div class="dim" style="font-size:11px;margin-top:4px">DMs, @mentions and thread replies between agents.</div></div>`;
+  const levelT = `<div class="sect"><h3><span>Work by level</span></h3><table><tr><th>Level</th><th class="num">Agents</th><th class="num">Tasks created</th><th class="num">Tasks done</th><th class="num">Merged</th><th class="num">Tokens</th></tr>
+    ${levels.map((r, i) => `<tr><td>${i === 0 ? "Top" : "Level " + (i + 1)}</td><td class="num">${r.agents}</td><td class="num">${r.created}</td><td class="num">${r.done}</td><td class="num">${r.merged}</td><td class="num">${k(r.tokens)}</td></tr>`).join("")}</table></div>`;
+  const handT = `<div class="sect"><h3><span>Hand-offs</span></h3><table><tr><th>From</th><th>To</th><th class="num">Tasks</th><th class="num">Done</th></tr>${[...o.handed].sort((a, b) => b.n - a.n).slice(0, 12).map(h =>
+    `<tr><td>${esc(h.src)}</td><td>${esc(h.dst)}</td><td class="num">${h.n}</td><td class="num">${h.done}</td></tr>`).join("") || '<tr><td class="dim" colspan="4">No task has been assigned.</td></tr>'}</table></div>`;
+  const names = ag.map(a => a.name).sort((x, y) => x.localeCompare(y, undefined, {numeric: true})), opts = list => list.map(n => `<option>${esc(n)}</option>`).join("");
+  const move = `<div class="sect"><h3><span>Reorganize</span></h3><div class="tools" style="margin:0"><select id="mvagent">${opts(names)}</select><span class="dim" style="align-self:center">reports to</span>
+    <select id="mvboss"><option value="">nobody</option>${opts(names)}</select><button id="move">Move</button></div>
+    ${o.changes.map(c => `<div class="item" style="margin-top:6px"><span class="when">${time(c.ts)}</span> <b>${esc(c.agent)}</b> now reports to ${esc(c.boss || "nobody")} <span class="dim">· by ${esc(c.by)}</span></div>`).join("")}</div>`;
+  const decision = d => { const rounds = [...new Set(d.ballots.map(b => b.round))];
+    const state = d.status === "decided" ? `<span class="badge done">settled</span>` : d.status === "failed" ? `<span class="badge stopped">no decision</span>` : `<span class="badge claimed">round ${d.round} of ${d.rounds}</span>`;
+    const round = r => { const cast = d.ballots.filter(b => b.round === r);
+      return `<div class="dim" style="font-size:11px;margin:8px 0 2px">Round ${r} · ${cast.length} of ${d.voters.length} voted</div><table>${d.options.map((opt, i) => { const n = cast.filter(b => b.choice === i + 1).length, win = d.status === "decided" && d.outcome === i + 1 && r === d.round;
+        return `<tr><td style="width:42%">${win ? "<b>" + esc(opt) + "</b>" : esc(opt)}</td><td><div class="track" data-tip="${esc(cast.filter(b => b.choice === i + 1).map(b => b.agent).join(", ") || "nobody")}"><div style="width:${cast.length ? 100 * n / cast.length : 0}%"></div></div></td><td class="num">${n}</td></tr>`; }).join("")}</table>
+        <details style="margin-top:4px"><summary class="dim" style="font-size:11px;cursor:pointer">Reasons</summary>${cast.map(b => `<div style="margin-top:4px"><b>${esc(b.agent)}</b> chose ${b.choice}<span class="dim">: ${esc(b.why || "no reason given")}</span></div>`).join("")}</details>`; };
+    return `<div class="card"><div class="row"><b class="grow">#${d.id} ${esc(d.question)}</b>${state}</div>
+      <div class="dim" style="font-size:11px">${esc(d.rule)} · opened by ${esc(d.opened_by)}${d.gate ? " · work waited on it" : ""}${d.detail ? " · " + esc(d.detail) : ""}</div>${rounds.map(round).join("") || '<div class="dim" style="margin-top:6px">No votes yet.</div>'}</div>`; };
+  const decideT = `<div class="sect"><h3><span>Group decisions</span><span class="dim" style="font-weight:400">${o.decisions.filter(d => d.status === "decided").length} settled of ${o.decisions.length}</span></h3>
+    ${o.decisions.map(decision).join("") || '<div class="dim" style="margin-bottom:8px">Nothing has been put to a vote.</div>'}
+    <div class="tools" style="margin:8px 0 0"><input id="dq" placeholder="Put a question to the swarm"><input id="dopts" placeholder="Options, separated by |"><select id="drounds" title="More than one round makes a debate">${[1, 2, 3].map(n => `<option value="${n}">${n} ${n === 1 ? "round" : "rounds"}</option>`).join("")}</select><button id="dopen">Ask</button></div></div>`;
+  const auctionT = o.auctions.length ? `<div class="sect"><h3><span>Task auctions</span></h3><table><tr><th>Task</th><th>Bids (turns)</th><th>Went to</th></tr>${o.auctions.map(a => { const bids = JSON.parse(a.bids).sort((x, y) => x.turns - y.turns);
+    return `<tr><td>#${a.id} ${esc(a.title)}</td><td>${bids.map(b => `<span data-tip="${esc(b.why || "no reason given")}">${b.agent === a.owner ? "<b>" + esc(b.agent) + " " + b.turns + "</b>" : esc(b.agent) + " " + b.turns}</span>`).join(", ")}</td><td>${a.assigned_by === "auction" ? esc(a.owner) : '<span class="dim">open</span>'}</td></tr>`; }).join("")}</table>
+    <div class="dim" style="font-size:11px;margin-top:4px">The winner is the agent expected to finish first: its bid plus the bids it already holds.</div></div>` : "";
+  return tiles + chart + `<div class="two" style="margin-bottom:10px">${waysT}${rulesT}</div>` + decideT + auctionT + `<div class="two" style="margin-bottom:10px">${levelT}${handT}</div>` + move;
+}
+
+// ---- project ---------------------------------------------------------------------------
+// What is being built: the files on the integration branch, drawn to size and colored by the lane that built them.
+async function loadProject() {
+  const d = await api("/api/project");
+  d.touch = {};  // path -> merges that changed it, oldest first
+  for (const m of d.merges) for (const f of (m.files || "").split("\n")) if (f) (d.touch[f] ||= []).push(m);
+  d.clash = {};
+  for (const c of d.conflicts) for (const f of (c.detail.split("Merge conflict in: ")[1] || "").split(". Run")[0].split(", ")) if (f) d.clash[f] = (d.clash[f] || 0) + 1;
+  proj = d;
+}
+const dirOf = path => path.includes("/") ? path.slice(0, path.indexOf("/")) : "(top level)";
+const fileLane = (path, T) => {
+  const n = {};
+  for (const m of proj.touch[path] || []) if (!T || m.finished <= T) n[m.lane || "(no lane)"] = (n[m.lane || "(no lane)"] || 0) + 1;
+  return Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+};
+
+// Split a list in two parts of about equal weight along the longer side, then do the same to each part.
+function treemap(items, x, y, w, h, out = []) {
+  if (items.length < 2) { if (items.length) out.push({...items[0], x, y, w, h}); return out; }
+  const total = items.reduce((a, i) => a + i.v, 0);
+  let acc = items[0].v, i = 1;
+  while (i < items.length - 1 && acc + items[i].v <= total / 2) acc += items[i++].v;
+  const f = acc / total;
+  if (w >= h) { treemap(items.slice(0, i), x, y, w * f, h, out); treemap(items.slice(i), x + w * f, y, w * (1 - f), h, out); }
+  else { treemap(items.slice(0, i), x, y, w, h * f, out); treemap(items.slice(i), x, y + h * f, w, h * (1 - f), out); }
+  return out;
+}
+
+function codeMap(W, H, T) {
+  const groups = {};
+  for (const f of proj.files) (groups[dirOf(f.path)] ||= []).push({...f, v: Math.max(f.lines, 4)});
+  const dirs = Object.entries(groups).map(([name, files]) => ({name, files: files.sort((a, b) => b.v - a.v), v: files.reduce((a, f) => a + f.v, 0)})).sort((a, b) => b.v - a.v);
+  let out = "";
+  for (const g of treemap(dirs, 0, 0, W, H)) {
+    out += `<text class="dir" x="${g.x + 4}" y="${g.y + 12}">${esc(g.name)}/ · ${g.files.length} files</text>`;
+    for (const r of treemap(g.files, g.x + 1, g.y + 17, Math.max(1, g.w - 2), Math.max(1, g.h - 18))) {
+      const lane = fileLane(r.path, T), touched = (proj.touch[r.path] || []).filter(m => !T || m.finished <= T), base = r.path.slice(r.path.lastIndexOf("/") + 1);
+      const tipText = `${r.path}\n${r.lines} lines · ${touched.length ? `${touched.length} merges by ${new Set(touched.map(m => m.agent)).size} agents` : "not changed by the swarm" + (T ? " yet" : "")}`;
+      out += `<rect data-file="${esc(r.path)}" data-tip="${esc(tipText)}" x="${(r.x + 1).toFixed(1)}" y="${(r.y + 1).toFixed(1)}" width="${Math.max(1, r.w - 2).toFixed(1)}" height="${Math.max(1, r.h - 2).toFixed(1)}" rx="2"
+        fill="${lane ? laneColor(lane) : "var(--chip)"}" fill-opacity="${lane ? 0.55 : 1}"/>`;
+      if (r.w > 44 && r.h > 15) out += `<text class="file" x="${r.x + 5}" y="${r.y + 13}">${esc(base.length > r.w / 6 ? base.slice(0, Math.max(3, Math.floor(r.w / 6) - 1)) + "…" : base)}</text>`;
+    }
+  }
+  return `<svg class="codemap" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="max-width:100%">${out}</svg>`;
+}
+const mapLegend = () => `<span class="legend">${laneNames().map(l => `<span><i style="background:${laneColor(l)};opacity:.55"></i>${esc(l)}</span>`).join("")}<span><i style="background:var(--chip);box-shadow:inset 0 0 0 1px var(--neutral)"></i>not changed</span></span>`;
+const paneWidth = () => Math.max(300, $("pane").clientWidth - 50);
+
+function projectPane() {
+  if (!proj) return '<div class="empty">Loading.</div>';
+  const lines = proj.files.reduce((a, f) => a + f.lines, 0), authors = new Set(proj.merges.map(m => m.agent)).size;
+  const st = proj.stat.match(/(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/) || [];
+  const tile = (l, v, sub) => `<div class="tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s" title="${esc(sub)}">${esc(sub)}</div></div>`;
+  const tc = state.task_counts, tasksAll = Object.values(tc).reduce((a, b) => a + b, 0);
+  const tiles = `<div class="tiles">${tile("Files", proj.files.length, `${st[1] || 0} changed since ${proj.base}`)}${tile("Lines", k(lines), `+${k(Number(st[2] || 0))} added · -${k(Number(st[3] || 0))} removed`)}
+    ${tile("Merges", proj.merges.length, `by ${authors} agents · ${proj.commits} commits`)}${tile("Tasks done", `${tc.done || 0} / ${tasksAll}`, `${tc.claimed || 0} claimed · ${tc.open || 0} open`)}
+    ${tile("Hidden eval", state.eval ? k(state.eval.score) : "-", state.eval ? "at " + state.eval.sha.slice(0, 10) : "not configured or not run yet")}${tile("Head", proj.head.slice(0, 10), proj.branch)}</div>`;
+  const goal = `<div class="sect"><h3><span>Goal</span><span class="dim" style="font-weight:400">${esc(proj.repo)}</span></h3><div class="goal">${esc(proj.goal.trim()) || '<span class="dim">No goal set.</span>'}</div></div>`;
+  const map = `<div class="sect"><h3><span>The work, file by file</span>${mapLegend()}</h3>${codeMap(paneWidth(), 340)}
+    <div class="dim" style="font-size:11px;margin-top:4px">Area is lines. Color is the lane that merged most changes into the file. Click a file to read it and see who changed it.</div></div>`;
+  const hot = Object.entries(proj.touch).map(([path, ms]) => ({path, n: ms.length, agents: new Set(ms.map(m => m.agent)).size, clash: proj.clash[path] || 0})).sort((a, b) => b.n - a.n).slice(0, 8);
+  const hotT = `<div class="sect"><h3><span>Most changed files</span></h3><table><tr><th>File</th><th class="num">Merges</th><th class="num">Agents</th><th class="num">Conflicts</th></tr>${hot.map(h =>
+    `<tr><td><a data-file="${esc(h.path)}" style="cursor:pointer;color:var(--accent);overflow-wrap:anywhere">${esc(h.path)}</a></td><td class="num">${h.n}</td><td class="num">${h.agents}</td><td class="num">${h.clash || ""}</td></tr>`).join("") || '<tr><td class="dim">Nothing merged yet.</td></tr>'}</table></div>`;
+  const byDir = {};
+  for (const f of proj.files) { const d = byDir[dirOf(f.path)] ||= {files: 0, lines: 0, merges: new Set()}; d.files++; d.lines += f.lines; (proj.touch[f.path] || []).forEach(m => d.merges.add(m.id)); }
+  const dirT = `<div class="sect"><h3><span>Folders</span></h3><table><tr><th>Folder</th><th class="num">Files</th><th class="num">Lines</th><th class="num">Merges</th></tr>${Object.entries(byDir).sort((a, b) => b[1].lines - a[1].lines).slice(0, 8).map(([name, d]) =>
+    `<tr><td>${esc(name)}</td><td class="num">${d.files}</td><td class="num">${k(d.lines)}</td><td class="num">${d.merges.size}</td></tr>`).join("")}</table></div>`;
+  const log = `<div class="sect feed"><h3><span>Merge log</span><span class="dim" style="font-weight:400">latest ${Math.min(40, proj.merges.length)} of ${proj.merges.length}</span></h3>${proj.merges.slice(-40).reverse().map(m => `<div class="item"><span class="when">${time(m.finished)}</span>
+    <span class="grow"><i class="sw" style="background:${laneColor(m.lane)}"></i><b>${esc(m.agent)}</b> ${esc(m.title)} <span class="dim">· ${(n => n + (n === 1 ? " file" : " files"))((m.files || "").split("\n").filter(Boolean).length)}</span></span>
+    <span class="actions" data-sub="${m.id}"><button data-rev="diff">Diff</button></span></div>`).join("") || '<div class="dim">Nothing merged yet.</div>'}</div>`;
+  return tiles + goal + map + `<div class="two" style="margin-bottom:10px">${hotT}${dirT}</div>` + log;
+}
+
+async function openFile(path) {
+  const ms = proj.touch[path] || [];
+  const who = ms.length ? ms.slice().reverse().map(m => `<div class="row" style="margin-bottom:3px"><span class="dim num">${time(m.finished)}</span><span class="grow"><i class="sw" style="background:${laneColor(m.lane)}"></i><b>${esc(m.agent)}</b> ${esc(m.title)}</span>
+    <span class="actions" data-sub="${m.id}"><button data-rev="diff">Diff</button></span></div>`).join("") : '<div class="dim">Not changed by the swarm.</div>';
+  dialog(path, `<h2>Merges that changed it (${ms.length})</h2>${who}<h2>On ${esc(proj.branch)} now</h2><pre class="diff">${esc(await api("/api/project/file?path=" + encodeURIComponent(path), undefined, true))}</pre>`);
+}
+
+// ---- replay ----------------------------------------------------------------------------
+// One clock drives every panel: drag it, play it, or leave it at the live edge.
+const mc = {data: null, t: 0, playing: false, live: false, speed: 120, last: 0, pos: {}, sig: {}, hover: null};
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const upto = (rows, t) => { let lo = 0, hi = rows.length; while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].ts <= t) lo = m + 1; else hi = m; } return lo; };
+const mcEnd = () => mc.data.finished ? mc.data.t1 : Date.now() / 1000;
+const setHtml = (id, key, html) => { if (mc.sig[id] !== key) { mc.sig[id] = key; $(id).innerHTML = html(); } };
+
+function replayShell() {
+  const key = (color, name) => `<span><i class="key" style="background:${color}"></i>${name}</span>`;
+  return `<div id="mc"><div class="mcbar"><button id="mcplay" class="primary">Play</button>
+      <select id="mcspeed" title="Run seconds per second of playback">${[30, 60, 120, 300, 600].map(x => `<option value="${x}" ${x === mc.speed ? "selected" : ""}>${x}x</option>`).join("")}</select>
+      <input id="mcscrub" type="range" min="0" max="1000" value="1000" aria-label="Moment in the run"><span id="mcclock" class="num dim"></span></div>
+    <div class="tiles eight" id="mctiles"></div>
+    <div class="mcgrid">
+      <div class="sect"><h3><span>Who works with whom</span><span class="legend">${key("var(--text)", "message")}${key("var(--good)", "approval")}${key("var(--critical)", "rejection")}</span></h3>
+        <canvas id="mcnet"></canvas><div class="legend" id="mclanes" style="margin-top:6px"></div>
+        <div class="dim" style="font-size:11px;margin-top:4px">One dot per agent, grouped by lane. Ringed dots are in a turn. Dots grow with merges; lines thicken as two agents review or message each other.</div></div>
+      <div class="sect"><h3><span>Every agent's turns</span><span class="legend">${key("var(--text)", "merged")}${key("var(--critical)", "rejected or failed")}</span></h3>
+        <canvas id="mctl"></canvas></div>
+      <div class="sect"><h3><span>Tasks</span><span class="legend" id="mctaskkey"></span></h3><div class="wall" id="mcwall"></div></div>
+      <div class="sect"><h3><span>Where submissions went</span></h3><div id="mcflow"></div></div>
+    </div>
+    <div class="sect"><h3><span>The project taking shape</span><span id="mcmapkey"></span></h3><div id="mcmap"></div></div>
+    <div class="sect feed"><h3><span>What just happened</span></h3><div id="mcfeed"></div></div></div>`;
+}
+
+async function loadReplay() {
+  const d = await api("/api/replay"), first = !mc.data;
+  const nat = (x, y) => (x.lane || "").localeCompare(y.lane || "") || x.name.localeCompare(y.name, undefined, {numeric: true});
+  d.agents.sort(nat);
+  d.row = Object.fromEntries(d.agents.map((a, i) => [a.name, i]));
+  d.feed = [...d.posts.map(p => ({ts: p.ts, kind: "post", agent: p.author, text: `${label(p.channel)}  ${p.text}`})),
+    ...d.subs.filter(u => u.finished).map(u => ({ts: u.finished, kind: u.status, agent: u.agent, text: u.title + (u.reason ? ` (${u.reason})` : "")})),
+    ...d.tasks.filter(t => t.done).map(t => ({ts: t.done, kind: "task done", agent: t.owner, text: t.title})),
+    ...d.incidents.map(i => ({ts: i.ts, kind: "incident", agent: i.agent, text: i.rule})),
+    ...d.evals.map(e => ({ts: e.ts, kind: "eval", agent: "", text: "hidden eval score " + k(e.score)}))].sort((a, b) => a.ts - b.ts);
+  mc.data = d; mc.sig = {}; mc.edgeN = -1; mc.tlKey = "";
+  if (first) { mc.t = d.t1; mc.live = !d.finished; }
+}
+
+function fit(c, h) {
+  const w = c.clientWidth, dpr = devicePixelRatio || 1;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); c.style.height = h + "px"; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [g, w, h];
+}
+
+// Lanes sit on a ring; each lane's agents fill a sunflower disc, so the picture is stable and needs no simulation.
+function mcLayout(W, H) {
+  const d = mc.data, lanes = [...new Set(d.agents.map(a => a.lane))], n = lanes.length;
+  const most = Math.max(...lanes.map(l => d.agents.filter(a => a.lane === l).length)), m = Math.min(W, H);
+  const ry = n > 1 ? m * 0.3 : 0, rx = n > 1 ? Math.min(W * 0.36, ry * 1.7) : 0;
+  const disc = n > 1 ? Math.min(m * 0.19, ry * Math.sin(Math.PI / n) * 0.95) : m * 0.42;
+  mc.pos = {}; mc.laneAt = [];
+  lanes.forEach((l, i) => {
+    const ang = -Math.PI / 2 + 2 * Math.PI * i / n, lx = W / 2 + rx * Math.cos(ang), ly = H / 2 + ry * Math.sin(ang);
+    d.agents.filter(a => a.lane === l).forEach((a, j) => {
+      const r = disc * Math.sqrt((j + 0.5) / most), th = j * 2.39996;
+      mc.pos[a.name] = [lx + r * Math.cos(th), ly + r * Math.sin(th)];
+    });
+    mc.laneAt.push([l || "(no lane)", lx, Math.sin(ang) > 0.1 ? ly + disc + 15 : ly - disc - 7]);  // label on the outer side
+  });
+  mc.netKey = W + "x" + H + "x" + d.agents.length;
+}
+
+function mcStats(T) {
+  const d = mc.data, s = {active: new Set(), turns: {}, merges: {}, posts: {}, merged: 0, rejected: 0, waiting: 0, tokens: 0, out: {}};
+  for (const t of d.turns) {
+    if (t.started > T) break;
+    if (t.ended > T) s.active.add(t.agent); else { s.tokens += t.tokens; s.turns[t.agent] = (s.turns[t.agent] || 0) + 1; }
+  }
+  if (mc.live) state.agents.forEach(a => { if (a.state === "running" && !a.hold) s.active.add(a.name); });
+  for (const u of d.subs) {
+    if (u.ts > T) break;
+    const decided = u.finished && u.finished <= T && (u.status === "merged" || u.status === "rejected");
+    const where = !decided ? "waiting" : u.status === "merged" ? "merged" : "rejected: " + (u.reason || "other");
+    s.out[where] = (s.out[where] || 0) + 1;
+    if (where === "merged") { s.merged++; s.merges[u.agent] = (s.merges[u.agent] || 0) + 1; } else if (decided) s.rejected++; else s.waiting++;
+  }
+  s.nPosts = upto(d.posts, T);
+  for (let i = 0; i < s.nPosts; i++) s.posts[d.posts[i].author] = (s.posts[d.posts[i].author] || 0) + 1;
+  s.joined = d.agents.filter(a => a.created <= T).length;
+  s.done = d.tasks.filter(t => t.done && t.done <= T).length;
+  s.claimed = d.tasks.filter(t => t.claimed && t.claimed <= T && !(t.done && t.done <= T)).length;
+  s.evalAt = d.evals[upto(d.evals, T) - 1];
+  return s;
+}
+
+function drawNet(T, s) {
+  const d = mc.data, [g, W, H] = fit($("mcnet"), 440);
+  if (mc.netKey !== W + "x" + H + "x" + d.agents.length) mcLayout(W, H);
+  const ink = css("--text"), panel = css("--panel"), dim = css("--dim"), good = css("--good"), bad = css("--critical"), neutral = css("--neutral");
+  const lanes = laneNames(), col = Object.fromEntries(lanes.map((l, i) => [l, css(SLOTS[Math.min(i, 7)])]));
+  g.clearRect(0, 0, W, H);
+  const n = upto(d.links, T);
+  if (n !== mc.edgeN) {
+    const m = new Map();
+    for (let i = 0; i < n; i++) { const l = d.links[i], key = l.src < l.dst ? l.src + "|" + l.dst : l.dst + "|" + l.src; m.set(key, (m.get(key) || 0) + 1); }
+    mc.edges = [...m].map(([key, w]) => [...key.split("|"), w]); mc.edgeN = n;
+  }
+  g.strokeStyle = ink; g.lineCap = "round";
+  for (const [a, b, w] of mc.edges) {
+    const p = mc.pos[a], q = mc.pos[b];
+    if (!p || !q) continue;
+    g.globalAlpha = Math.min(0.55, 0.07 + 0.05 * w); g.lineWidth = Math.min(3, 0.6 + 0.3 * w);
+    g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke();
+  }
+  g.globalAlpha = 1;
+  for (const a of d.agents) {
+    const [x, y] = mc.pos[a.name], here = a.created <= T, r = 3 + 1.6 * Math.sqrt(s.merges[a.name] || 0);
+    g.beginPath(); g.arc(x, y, r, 0, 7);
+    if (here) { g.fillStyle = col[a.lane || "(no lane)"]; g.fill(); g.lineWidth = 1.5; g.strokeStyle = panel; g.stroke(); }
+    else { g.lineWidth = 1; g.strokeStyle = neutral; g.stroke(); }
+    if (s.active.has(a.name)) { g.beginPath(); g.arc(x, y, r + 3, 0, 7); g.lineWidth = 1.5; g.strokeStyle = ink; g.stroke(); }
+  }
+  // Traffic from the last moment of playback: a dot travels from the sender to the agent it addressed.
+  const win = Math.max(mc.speed * 1.2, 3);
+  if (mc.playing || mc.live) for (let i = n - 1; i >= 0 && d.links[i].ts > T - win; i--) {
+    const l = d.links[i], p = mc.pos[l.src], q = mc.pos[l.dst], f = (T - l.ts) / win;
+    if (!p || !q) continue;
+    g.beginPath(); g.arc(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, 3.5, 0, 7);
+    g.fillStyle = l.kind === "approve" ? good : l.kind === "reject" ? bad : ink; g.fill(); g.lineWidth = 1.5; g.strokeStyle = panel; g.stroke();
+  }
+  g.fillStyle = dim; g.font = "11px ui-sans-serif, system-ui, sans-serif"; g.textAlign = "center";
+  for (const [name, x, y] of mc.laneAt) g.fillText(name, x, Math.max(10, y));
+  const h = mc.hover;
+  if (h && h.id === "mcnet") {
+    let best = null, bd = 100;
+    for (const a of d.agents) { const [x, y] = mc.pos[a.name], dd = (x - h.x) ** 2 + (y - h.y) ** 2; if (dd < bd) { bd = dd; best = a; } }
+    h.agent = best?.name;
+    if (best) { const [x, y] = mc.pos[best.name]; g.beginPath(); g.arc(x, y, 9, 0, 7); g.lineWidth = 2; g.strokeStyle = css("--accent"); g.stroke(); }
+    h.text = best ? `${best.name}  ${best.lane || ""}\n${best.created > T ? "not started yet" : s.active.has(best.name) ? "in a turn" : "idle"}\n${s.turns[best.name] || 0} turns · ${s.merges[best.name] || 0} merged · ${s.posts[best.name] || 0} posts` : "";
+  }
+}
+
+function drawTimeline(T, end) {
+  const d = mc.data, n = d.agents.length, rh = Math.min(12, Math.max(1.5, 440 / n)), GAP = 5, L = 50, R = 8, TOP = 4, AX = 18;
+  const lanes = [...new Set(d.agents.map(a => a.lane))], H = Math.ceil(TOP + n * rh + (lanes.length - 1) * GAP + AX);
+  const [g, W] = fit($("mctl"), H), x = t => L + (t - d.t0) / Math.max(1, end - d.t0) * (W - L - R);
+  const rowY = i => TOP + i * rh + lanes.indexOf(d.agents[i].lane) * GAP;
+  const key = [W, H, d.turns.length, d.subs.length, Math.round(end / 5), css("--panel")].join("|");
+  if (mc.tlKey !== key) {
+    const off = mc.tlOff ||= document.createElement("canvas"), dpr = devicePixelRatio || 1;
+    off.width = Math.round(W * dpr); off.height = Math.round(H * dpr);
+    const o = off.getContext("2d"); o.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const dim = css("--dim"), line = css("--line"), bad = css("--critical"), ink = css("--text");
+    const names = laneNames(), col = Object.fromEntries(names.map((l, i) => [l, css(SLOTS[Math.min(i, 7)])]));
+    const mins = (end - d.t0) / 60, step = [1, 2, 5, 10, 15, 30, 60, 120, 240].find(v => mins / v <= 8) || 480;
+    o.font = "10px ui-sans-serif, system-ui, sans-serif"; o.fillStyle = dim; o.strokeStyle = line; o.lineWidth = 1;
+    for (let m = 0; m <= mins; m += step) { const px = Math.round(x(d.t0 + m * 60)) + 0.5; o.beginPath(); o.moveTo(px, TOP); o.lineTo(px, H - AX); o.stroke(); o.textAlign = m ? "center" : "left"; o.fillText(m + (m ? "" : " min"), px, H - 5); }
+    lanes.forEach(l => {
+      const rows = d.agents.map((a, i) => a.lane === l ? i : -1).filter(i => i >= 0), y0 = rowY(rows[0]), y1 = rowY(rows.at(-1)) + rh;
+      o.fillStyle = col[l || "(no lane)"]; o.fillRect(L - 7, y0, 3, y1 - y0 - 0.5);
+      o.fillStyle = dim; o.textAlign = "right"; o.fillText((l || "(none)").slice(0, 7), L - 11, (y0 + y1) / 2 + 3);
+    });
+    for (const t of d.turns) {
+      const i = d.row[t.agent]; if (i === undefined) continue;
+      o.fillStyle = t.ok ? col[d.agents[i].lane || "(no lane)"] : bad;
+      o.fillRect(x(t.started), rowY(i), Math.max(1, x(t.ended) - x(t.started) - 0.5), Math.max(1, rh - 0.6));
+    }
+    const mark = Math.max(1.6, Math.min(3, rh / 2));
+    for (const u of d.subs) {
+      const i = d.row[u.agent]; if (i === undefined || !u.finished || (u.status !== "merged" && u.status !== "rejected")) continue;
+      o.beginPath(); o.arc(x(u.finished), rowY(i) + rh / 2, mark, 0, 7); o.fillStyle = u.status === "merged" ? ink : bad; o.fill();
+    }
+    mc.tlKey = key;
+  }
+  g.clearRect(0, 0, W, H); g.drawImage(mc.tlOff, 0, 0, W, H);
+  const px = x(Math.min(T, end));
+  g.globalAlpha = 0.78; g.fillStyle = css("--panel"); g.fillRect(px, 0, W - px, H - AX); g.globalAlpha = 1;
+  g.fillStyle = css("--text"); g.fillRect(Math.round(px) - 0.75, 0, 1.5, H - AX);
+  mc.tl = {L, R, W, TOP, rh, GAP, lanes, end};
+  const h = mc.hover;
+  if (h && h.id === "mctl") {
+    const t = d.t0 + (h.x - L) / (W - L - R) * (end - d.t0);
+    const i = d.agents.findIndex((a, j) => h.y >= rowY(j) && h.y < rowY(j) + rh), a = d.agents[i];
+    const turn = a && d.turns.find(u => u.agent === a.name && u.started <= t && u.ended >= t);
+    h.text = !a || h.x < L ? "" : `${a.name}  at ${mmss(Math.max(0, t - d.t0))}\n` + (turn ? `turn ${turn.turn} · ${why[turn.cause] || turn.cause}${turn.ok ? "" : " · failed"}\n${mmss(turn.ended - turn.started)} long · ${k(turn.tokens)} tokens` : "between turns");
+  }
+}
+const why = {kickoff: "first turn", inbox: "a message arrived", nudge: "reminder about tasks", fresh: "fresh context"};
+
+function drawFlow(s) {
+  const total = Object.values(s.out).reduce((a, b) => a + b, 0);
+  if (!total) return '<div class="dim">Nothing submitted yet.</div>';
+  const order = Object.keys(s.out).sort((a, b) => (a === "merged" ? -1 : b === "merged" ? 1 : a === "waiting" ? 1 : b === "waiting" ? -1 : a.localeCompare(b)));
+  const color = o => o === "merged" ? "var(--good)" : o === "waiting" ? "var(--neutral)" : "var(--critical)";
+  const W = 460, H = 150, X0 = 86, X1 = 300, BW = 12, PAD = 7, scale = (H - 16 - PAD * (order.length - 1)) / total;
+  let src = 8, dst = 8, out = "";
+  const srcTop = 8 + (PAD * (order.length - 1)) / 2;
+  src = srcTop;
+  for (const o of order) {
+    const h = Math.max(1.5, s.out[o] * scale), mid = (X0 + BW + X1) / 2;
+    out += `<path data-tip="${s.out[o]} of ${total} submissions: ${o}" fill="${color(o)}" fill-opacity=".28" d="M${X0 + BW},${src} C${mid},${src} ${mid},${dst} ${X1},${dst} L${X1},${dst + h} C${mid},${dst + h} ${mid},${src + h} ${X0 + BW},${src + h} Z"/>
+      <rect x="${X1}" y="${dst}" width="${BW}" height="${h}" rx="2" fill="${color(o)}"/>
+      <text x="${X1 + BW + 7}" y="${dst + h / 2 + 4}" style="font-size:11px;fill:var(--text)">${s.out[o]} ${esc(o)}</text>`;
+    src += h; dst += h + PAD;
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:220px"><rect x="${X0}" y="${srcTop}" width="${BW}" height="${total * scale}" rx="2" fill="var(--dim)"/>
+    <text x="${X0 - 7}" y="${srcTop + total * scale / 2 + 4}" text-anchor="end" style="font-size:11px;fill:var(--text)">${total} submitted</text>${out}</svg>`;
+}
+
+function mcDraw() {
+  const d = mc.data, end = mcEnd(), T = mc.t, s = mcStats(T), el = T - d.t0;
+  drawNet(T, s); drawTimeline(T, end);
+  $("mcplay").textContent = mc.playing ? "Pause" : "Play";
+  $("mcclock").textContent = `${mmss(el)} / ${mmss(end - d.t0)}${mc.live ? " live" : ""}`;
+  if (!$("mcscrub").matches(":active")) $("mcscrub").value = Math.round(1000 * el / Math.max(1, end - d.t0));
+  const tile = (l, v) => `<div class="tile"><div class="l">${l}</div><div class="v">${v}</div></div>`;
+  const vals = [["Agents joined", `${s.joined} / ${d.agents.length}`], ["In a turn", s.active.size], ["Merged", s.merged], ["Rejected", s.rejected],
+    ["Tasks done", `${s.done} / ${d.tasks.length}`], ["Board posts", s.nPosts], ["Hidden eval", s.evalAt ? k(s.evalAt.score) : "-"], ["Tokens", k(s.tokens)]];
+  setHtml("mctiles", vals.join(), () => vals.map(v => tile(...v)).join(""));
+  setHtml("mclanes", laneNames().join(), () => laneNames().map(l => `<span><i style="background:${laneColor(l)}"></i>${esc(l)}</span>`).join(""));
+  setHtml("mctaskkey", s.done + "|" + s.claimed, () => `<span><i class="cell done"></i>done ${s.done}</span><span><i class="cell claimed"></i>claimed ${s.claimed}</span><span><i class="cell"></i>open ${d.tasks.length - s.done - s.claimed}</span>`);
+  setHtml("mcwall", s.done + "|" + s.claimed + "|" + d.tasks.length, () => d.tasks.map(t => { const st = t.done && t.done <= T ? "done" : t.claimed && t.claimed <= T ? "claimed" : "open";
+    return `<div class="cell ${st}" data-tip="${t.id}  ${esc(t.title)}\n${st}${st !== "open" && t.owner ? " · " + esc(t.owner) : ""}${t.lane ? " · " + esc(t.lane) : ""}"></div>`; }).join("") || '<div class="dim">No tasks.</div>');
+  setHtml("mcflow", JSON.stringify(s.out), () => drawFlow(s));
+  if (proj) { const w = paneWidth(); setHtml("mcmapkey", laneNames().join(), mapLegend); setHtml("mcmap", s.merged + "|" + w + "|" + proj.files.length, () => codeMap(w, 240, T)); }
+  const nf = upto(d.feed, T), kinds = {merged: "merged", rejected: "rejected", incident: "rejected", "task done": "done", eval: "queued", post: ""};
+  setHtml("mcfeed", nf, () => d.feed.slice(Math.max(0, nf - 10), nf).reverse().map(f => `<div class="item"><span class="when">${mmss(f.ts - d.t0)}</span>${badge(kinds[f.kind]).replace(/>[^<]*</, ">" + f.kind + "<")}
+    <span class="grow">${f.agent ? `<b>${esc(f.agent)}</b> ` : ""}${esc(f.text)}</span></div>`).join("") || '<div class="dim">Nothing yet.</div>');
+  const h = mc.hover;
+  if (h?.text) tip(h.text, h.e); else if (h) $("tip").style.display = "none";
+}
+
+function mcFrame(now) {
+  if (!$("mc")) { mc.raf = 0; return; }
+  const dt = Math.min(0.1, (now - mc.last) / 1000); mc.last = now;
+  if (mc.data) {
+    const end = mcEnd();
+    if (mc.live) mc.t = end;
+    else if (mc.playing) { mc.t += dt * mc.speed; if (mc.t >= end) { mc.t = end; mc.playing = false; mc.live = !mc.data.finished; } }
+    mcDraw();
+  }
+  mc.raf = requestAnimationFrame(mcFrame);
+}
+function mcSeek(t) { const d = mc.data; mc.t = Math.min(mcEnd(), Math.max(d.t0, t)); mc.live = false; }
+function mcToggle() {
+  if (!mc.data) return;
+  if (!mc.playing && mc.t >= mcEnd() - 1) mc.t = mc.data.t0;
+  mc.playing = !mc.playing; mc.live = false;
+}
+function mcPointer(e) {
+  const c = e.target, box = c.getBoundingClientRect();
+  mc.hover = {id: c.id, x: e.clientX - box.left, y: e.clientY - box.top, e};
+  if (c.id === "mctl" && e.buttons & 1 && mc.tl) mcSeek(mc.data.t0 + (mc.hover.x - mc.tl.L) / (mc.tl.W - mc.tl.L - mc.tl.R) * (mc.tl.end - mc.data.t0));
+}
+
+const tip = (text, e) => { const el = $("tip"); el.textContent = text; el.style.display = "block";
+  el.style.left = Math.min(e.clientX + 12, innerWidth - el.offsetWidth - 8) + "px"; el.style.top = Math.min(e.clientY + 14, innerHeight - el.offsetHeight - 8) + "px"; };
+document.addEventListener("pointermove", e => {
+  const svg = e.target.closest?.("svg[data-plot]"), mark = e.target.closest?.("[data-tip]");
+  if (e.target.tagName === "CANVAS") return mcPointer(e);
+  mc.hover = null;
+  if (mark) return tip(mark.dataset.tip, e);
+  if (!svg) { $("tip").style.display = "none"; return; }
+  const p = plots[svg.dataset.plot], box = svg.getBoundingClientRect(), vx = (e.clientX - box.left) / box.width * p.W;
+  const x = p.x0 + Math.min(1, Math.max(0, (vx - p.L) / (p.W - p.L - p.R))) * (p.x1 - p.x0);
+  const at = l => l.pts.reduce((best, pt) => pt[0] <= x + 1e-9 ? pt : best, l.pts[0]);
+  const xh = svg.querySelector(".xh"), sx = p.L + (x - p.x0) / (p.x1 - p.x0) * (p.W - p.L - p.R);
+  xh.setAttribute("x1", sx); xh.setAttribute("x2", sx); xh.setAttribute("visibility", "visible");
+  tip(`${x.toFixed(1)} min\n` + p.lines.filter(l => l.pts.length).map(l => `${k(at(l)[1])}${p.unit}  ${l.name}`).join("\n"), e);
+});
+document.addEventListener("pointerleave", () => { mc.hover = null; $("tip").style.display = "none"; }, true);
+$("pane").addEventListener("scroll", () => { mc.hover = null; $("tip").style.display = "none"; });
+document.addEventListener("pointerdown", e => { if (e.target.id === "mctl") mcPointer(e); });
+document.addEventListener("keydown", e => { if (e.key === " " && tab === "replay" && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement?.tagName || "")) { e.preventDefault(); mcToggle(); } });
+
+function renderPane() {
+  if (tab === "replay") {  // drawn by its own animation loop, so the canvases are mounted once and left alone
+    if (!$("mc")) { $("pane").innerHTML = replayShell(); mc.sig = {}; mc.tlKey = ""; mc.netKey = ""; mc.last = performance.now(); if (!mc.raf) mc.raf = requestAnimationFrame(mcFrame); }
+    return;
+  }
+  const active = document.activeElement, keep = active && active.id && $("pane").contains(active) ? [active.id, active.selectionStart] : null;
+  $("pane").innerHTML = {overview: overviewPane, project: projectPane, org: orgPane, agents: agentsPane, queue: queuePane, tasks: tasksPane, incidents: incidentsPane, charts: chartsPane}[tab]();
+  if (keep && $(keep[0])) { $(keep[0]).focus(); try { $(keep[0]).setSelectionRange(keep[1], keep[1]); } catch {} }
+}
+function render() { renderHeader(); renderPane(); }
 
 function renderMsgs(stick) {
   const roots = msgs.filter(m => !m.thread || !msgs.some(r => r.id === m.thread));
@@ -190,7 +972,20 @@ async function pollMsgs(reset) {
   if (msgs.length) seen[channel] = msgs.at(-1).id;
   if (reset || got.length) renderMsgs(stick);
 }
-async function pollState() { state = await api("/api/state"); renderState(); }
+async function pollState() {
+  const typing = ["ttitle", "tlane", "tdeps", "tcount", "mvagent", "mvboss"].includes(document.activeElement?.id) || document.activeElement?.tagName === "SELECT";
+  state = await api("/api/state");
+  await loadTab();
+  renderHeader();
+  if (!typing) renderPane();
+}
+async function loadTab() {
+  if (tab === "charts" || tab === "overview") series = await api("/api/series");
+  if (tab === "overview") ov = await api("/api/overview");
+  if (tab === "org") orgData = await api("/api/org");
+  if ((tab === "project" || tab === "replay") && (!proj || !proj.head.startsWith(state.run.head))) await loadProject();
+  if (tab === "replay" && (!mc.data || !mc.data.finished || !state.run.finished_at)) await loadReplay();
+}
 async function pollTrace() {
   if (!traceAgent) return;
   const got = await api(`/api/agents/${traceAgent}/events?after=${traceLast}`);
@@ -201,53 +996,90 @@ async function pollTrace() {
     `<div class="ev ${e.kind}"><div class="k">turn ${e.turn} · ${e.kind.replace("_", " ")} · ${time(e.ts)}</div><pre>${esc(e.data)}</pre></div>`).join(""));
   if (stick) box.scrollTop = box.scrollHeight;
 }
-function openChannel(name) { channel = name; msgs = []; setThread(null); renderState(); pollMsgs(true); $("text").focus(); }
+function openChannel(name) { channel = name; msgs = []; setThread(null); renderHeader(); pollMsgs(true); $("text").focus(); }
 function setThread(id) {
   thread = id;
   $("replying").hidden = !id;
   $("replying").innerHTML = id ? `Replying in thread ${id} <a data-reply="">cancel</a>` : "";
 }
+function dialog(title, html) { traceAgent = null; $("tname").textContent = title; $("events").innerHTML = html; $("dlg").showModal(); }
 
 document.addEventListener("click", async e => {
-  const t = e.target;
-  if (t.dataset.chan) openChannel(t.dataset.chan);
-  else if (t.closest("[data-chan]")) openChannel(t.closest("[data-chan]").dataset.chan);
-  else if ("reply" in t.dataset) { setThread(Number(t.dataset.reply) || null); $("text").focus(); }
-  else if (t.dataset.all) { await api(`/api/agents/all/${t.dataset.all}`, {}); pollState(); }
-  else if (t.dataset.rev) {
-    const reason = t.dataset.rev === "reject" ? prompt("Reason (sent to the agent):", "") : "";
+  const t = e.target, d = t.dataset;
+  if (d.file) return openFile(d.file);
+  const go = t.closest?.("[data-goto]")?.dataset.goto;
+  if (go) { tab = "agents"; filter = go; statusFilter = ""; openAgent = go; render(); return; }
+  if (d.goto) { tab = "agents"; filter = d.goto; statusFilter = ""; openAgent = d.goto; render(); return; }
+  if (t.closest("[data-chan]")) openChannel(t.closest("[data-chan]").dataset.chan);
+  else if ("reply" in d) { setThread(Number(d.reply) || null); $("text").focus(); }
+  else if (d.tab || t.parentElement?.dataset.tab) { tab = localStorage.swarmTab = d.tab || t.parentElement.dataset.tab; await loadTab(); render(); }
+  else if (t.id === "wide") { localStorage.swarmWide = document.body.classList.toggle("wide") ? "1" : ""; t.textContent = localStorage.swarmWide ? "Show board" : "Focus"; }
+  else if (t.id === "mcplay") mcToggle();
+  else if (t.id === "mcnet" && mc.hover?.agent) { const name = mc.hover.agent; dialog(name + " transcript", ""); traceAgent = name; traceLast = 0; pollTrace(); }
+  else if (d.sort) { sort = {key: d.sort, dir: sort.key === d.sort ? -sort.dir : 1}; renderPane(); }
+  else if (d.status) { statusFilter = statusFilter === d.status ? "" : d.status; renderPane(); }
+  else if (d.all) { await api(`/api/agents/all/${d.all}`, {}); pollState(); }
+  else if (t.id === "report") window.open(URL.createObjectURL(new Blob([await api("/api/report", undefined, true)], {type: "text/html"})));
+  else if (t.id === "ckpt") { const c = await api("/api/checkpoints", {}); t.textContent = `Saved checkpoint ${c.id}`; setTimeout(() => { t.textContent = "Checkpoint"; }, 2500); }
+  else if (t.id === "reopen") { await api("/api/run/reopen", {}); pollState(); }
+  else if (t.id === "dopen") { await api("/api/decisions", {question: $("dq").value, options: $("dopts").value.split("|").map(x => x.trim()).filter(Boolean), rounds: Number($("drounds").value)}); orgData = await api("/api/org"); renderPane(); }
+  else if (t.id === "move") { await api("/api/org/boss", {agent: $("mvagent").value, boss: $("mvboss").value}); pollState(); }
+  else if (t.id === "scale") { await api("/api/scale", {template: $("tpl").value, count: Number($("tcount").value) || 1}); pollState(); }
+  else if (d.rev) {
+    const id = t.parentElement.dataset.sub;
+    if (d.rev === "diff") return dialog("Submission " + id, `<pre class="diff">${esc(await api(`/api/submissions/${id}/diff`, undefined, true))}</pre>`);
+    const reason = d.rev === "reject" ? prompt("Reason (sent to the agent):", "") : "";
     if (reason === null) return;
-    await api(`/api/submissions/${t.parentElement.dataset.sub}/${t.dataset.rev}`, {reason}); pollState();
-  } else if (t.dataset.act) {
-    const name = t.parentElement.dataset.agent, act = t.dataset.act;
+    await api(`/api/submissions/${id}/${d.rev}`, {reason}); pollState();
+  } else if (d.act) {
+    const name = t.parentElement.dataset.agent, act = d.act;
     if (act === "dm") return openChannel("dm:" + [name, "human"].sort().join(":"));
-    if (act === "trace") {
-      traceAgent = name; traceLast = 0; $("tname").textContent = name + " transcript"; $("events").innerHTML = "";
-      $("dlg").showModal(); return pollTrace();
-    }
-    if (act === "stop" && !confirm(`Stop ${name}? This kills its current turn.`)) return;
+    if (act === "trace") { dialog(name + " transcript", ""); traceAgent = name; traceLast = 0; return pollTrace(); }
+    if ((act === "stop" || act === "retire") && !confirm(`${act === "stop" ? "Stop" : "Retire"} ${name}? This kills its current turn.`)) return;
     await api(`/api/agents/${name}/${act}`, act === "grant" ? {turns: 5} : {}); pollState();
+  } else if (t.closest("tr.agent")) { const n = t.closest("tr.agent").dataset.open; openAgent = openAgent === n ? null : n; renderPane(); }
+});
+document.addEventListener("input", e => {
+  if (e.target.id === "filter") { filter = e.target.value; renderPane(); }
+  else if (e.target.id === "mcscrub" && mc.data) mcSeek(mc.data.t0 + e.target.value / 1000 * (mcEnd() - mc.data.t0));
+  else if (e.target.id === "mcspeed") mc.speed = Number(e.target.value);
+});
+document.addEventListener("submit", async e => {
+  e.preventDefault();
+  if (e.target.id === "composer") {
+    const body = $("text").value.trim();
+    if (!body) return;
+    await api("/api/messages", {channel, body, thread});
+    $("text").value = ""; setThread(null); pollMsgs(false);
+  } else if (e.target.id === "newtask") {
+    const deps = $("tdeps").value.split(",").map(s => Number(s.trim())).filter(Boolean);
+    await api("/api/tasks", {title: $("ttitle").value, lane: $("tlane").value.trim(), deps});
+    document.activeElement.blur(); pollState();
   }
 });
 $("tclose").onclick = () => $("dlg").close();
 $("dlg").addEventListener("close", () => { traceAgent = null; });
-$("composer").addEventListener("submit", async e => {
-  e.preventDefault();
-  const body = $("text").value.trim();
-  if (!body) return;
-  await api("/api/messages", {channel, body, thread});
-  $("text").value = ""; setThread(null); pollMsgs(false);
-});
 $("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); } });
-$("newtask").addEventListener("submit", async e => {
-  e.preventDefault();
-  await api("/api/tasks", {title: $("ttitle").value, lane: $("tlane").value.trim()});
-  $("ttitle").value = ""; pollState();
-});
 
-if (!token) document.body.innerHTML = '<p style="padding:24px">Open the dashboard link printed by <code>swarm serve</code>; it carries your operator token.</p>';
+async function crumbs() {
+  const all = await api("/api/hub/projects"), mine = all.find(p => p.runs.some(r => r.key === hubKey));
+  if (!mine) return;
+  const me = mine.runs.find(r => r.key === hubKey);
+  $("pproj").innerHTML = all.map(p => `<option value="${p.id}" ${p === mine ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+  $("prun").innerHTML = mine.runs.map(r => `<option value="${r.key}" ${r === me ? "selected" : ""}>${esc(r.name)}${r.study ? " (" + esc(r.study) + ")" : ""} - ${r.state === "external" ? "running elsewhere" : r.state}</option>`).join("");
+  $("viewing").hidden = me.here;
+  document.body.classList.toggle("viewonly", !me.here);
+  $("crumbs").hidden = false;
+}
+$("pproj").onchange = e => { location.href = "/#p=" + e.target.value; };
+$("prun").onchange = e => { location.href = "/r/" + e.target.value + "/"; };
+
+if (!token && hubKey) location.href = "/";
+else if (!token) document.body.innerHTML = '<p style="padding:24px">Open the dashboard link printed by <code>swarm serve</code>; it carries your operator token.</p>';
 else {
+  if (localStorage.swarmWide) { document.body.classList.add("wide"); $("wide").textContent = "Show board"; }
   pollState().then(() => pollMsgs(true));
+  if (hubKey) { crumbs(); setInterval(crumbs, 10000); }
   setInterval(() => { pollState(); pollMsgs(false); pollTrace(); }, 2000);
 }
 </script>

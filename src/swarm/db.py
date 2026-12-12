@@ -1,4 +1,4 @@
-"""SQLite store. One file per run holds the board, tasks, merge queue, agent state and traces."""
+"""SQLite store. One file per run holds the board, tasks, merge queue, agent state, traces and metrics."""
 
 import sqlite3
 import threading
@@ -7,30 +7,84 @@ from pathlib import Path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS agents(
-  name TEXT PRIMARY KEY, harness TEXT, model TEXT, lane TEXT, token TEXT,
+  name TEXT PRIMARY KEY, template TEXT, harness TEXT, model TEXT, lane TEXT, token TEXT,
+  spec TEXT,                       -- the agent's full spec as JSON, so scaled-up agents survive restarts
+  notify TEXT DEFAULT 'mentions',  -- mentions | lane | none
+  boss TEXT DEFAULT '',            -- the agent this one reports to; '' at the top
+  created REAL,
   state TEXT DEFAULT 'idle',       -- idle | running | exhausted
-  hold TEXT DEFAULT '',            -- '' | paused | stopped (set by the human or by repeated failures)
-  note TEXT DEFAULT '', session_id TEXT DEFAULT '',
+  hold TEXT DEFAULT '',            -- '' | paused | stopped | retired
+  note TEXT DEFAULT '', session_id TEXT DEFAULT '', session_turns INTEGER DEFAULT 0,
   turns INTEGER DEFAULT 0, extra_turns INTEGER DEFAULT 0,
   tokens_in INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0, usd REAL DEFAULT 0,
   -- totals last reported by the current harness session, for harnesses that report running totals
-  sess_in INTEGER DEFAULT 0, sess_out INTEGER DEFAULT 0, sess_usd REAL DEFAULT 0,
-  cursor INTEGER DEFAULT 0);       -- last board message already delivered to this agent
+  sess_in INTEGER DEFAULT 0, sess_out INTEGER DEFAULT 0, sess_usd REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, channel TEXT, thread INTEGER, author TEXT, body TEXT);
 CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, id);
+CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread);
+-- Fan-out on write: one row per (agent, message) the agent must be told about.
+CREATE TABLE IF NOT EXISTS inbox(agent TEXT, msg INTEGER, PRIMARY KEY(agent, msg)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS tasks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, body TEXT DEFAULT '', lane TEXT DEFAULT '',
   status TEXT DEFAULT 'open',      -- open | claimed | done
-  owner TEXT DEFAULT '');
+  owner TEXT DEFAULT '', parent INTEGER, deps TEXT DEFAULT '',  -- deps: comma-separated task ids
+  created_by TEXT DEFAULT 'human', created REAL, claimed REAL, done REAL,
+  assigned_by TEXT DEFAULT '',     -- who handed the task to its owner, if it was not claimed
+  result TEXT DEFAULT '');         -- what the owner reported on closing it: a summary, or the answer
 CREATE TABLE IF NOT EXISTS submissions(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, agent TEXT, branch TEXT, sha TEXT, title TEXT,
-  status TEXT,                     -- awaiting_approval | queued | testing | merged | rejected
-  detail TEXT DEFAULT '');
+  status TEXT,                     -- in_review | awaiting_approval | queued | testing | merged | rejected
+  detail TEXT DEFAULT '', reason TEXT DEFAULT '',  -- reason: conflict | tests | score | review | operator | error
+  files TEXT DEFAULT '', score REAL, finished REAL);
+CREATE INDEX IF NOT EXISTS submissions_status ON submissions(status, id);
+CREATE TABLE IF NOT EXISTS reviews(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, sub INTEGER, reviewer TEXT, verdict TEXT, comment TEXT,
+  UNIQUE(sub, reviewer));
+CREATE TABLE IF NOT EXISTS turns(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT, turn INTEGER, started REAL, ended REAL, ok INTEGER,
+  cause TEXT,                      -- kickoff | fresh | inbox | nudge
+  tokens_in INTEGER, tokens_out INTEGER, usd REAL, tools INTEGER, tool_seconds REAL,
+  compactions INTEGER, error TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS turns_agent ON turns(agent, turn);
 CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, agent TEXT, turn INTEGER, kind TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_agent ON events(agent, id);
+CREATE TABLE IF NOT EXISTS samples(
+  ts REAL PRIMARY KEY, agents INTEGER, running INTEGER, held INTEGER, exhausted INTEGER,
+  queue INTEGER, in_review INTEGER, merged INTEGER, rejected INTEGER, messages INTEGER,
+  tasks_done INTEGER, turns INTEGER, tokens_in INTEGER, tokens_out INTEGER, usd REAL);
+CREATE TABLE IF NOT EXISTS evals(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, sha TEXT UNIQUE, score REAL, detail TEXT,
+  seconds REAL, merged INTEGER);
+CREATE TABLE IF NOT EXISTS incidents(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, agent TEXT, turn INTEGER, rule TEXT, excerpt TEXT);
+-- Every change of a reporting line: the starting organisation ('config'), hires, and moves.
+CREATE TABLE IF NOT EXISTS org_changes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, agent TEXT, boss TEXT, by TEXT);
+-- Group decisions: a question put to voters for one or more rounds (see protocols.py).
+CREATE TABLE IF NOT EXISTS decisions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, question TEXT, options TEXT, opened_by TEXT,
+  rule TEXT,                       -- majority | consensus | leader
+  rounds INTEGER, round INTEGER DEFAULT 1, round_started REAL, voters TEXT, leader TEXT,
+  gate INTEGER DEFAULT 0,          -- 1: no task can be taken until this is settled
+  status TEXT DEFAULT 'open',      -- open | decided | failed
+  outcome INTEGER, unanimous INTEGER, closed REAL, detail TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS ballots(
+  decision INTEGER, round INTEGER, agent TEXT, choice INTEGER, why TEXT, ts REAL,
+  PRIMARY KEY(decision, round, agent));
+-- Task auctions: the turns an agent expects a task to take.
+CREATE TABLE IF NOT EXISTS bids(
+  task INTEGER, agent TEXT, turns INTEGER, why TEXT, ts REAL, PRIMARY KEY(task, agent));
+CREATE TABLE IF NOT EXISTS judgments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, judge TEXT, kind TEXT, target TEXT, label TEXT, detail TEXT);
 """
+# Columns added after the first release; a run started by an older version gets them on open.
+ADDED = [
+    "agents ADD COLUMN boss TEXT DEFAULT ''",
+    "tasks ADD COLUMN assigned_by TEXT DEFAULT ''",
+    "tasks ADD COLUMN result TEXT DEFAULT ''",
+]
 
 
 class DB:
@@ -39,7 +93,13 @@ class DB:
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
+        for column in ADDED:
+            try:
+                self._conn.execute(f"ALTER TABLE {column}")
+            except sqlite3.OperationalError:  # the column is already there
+                pass
 
     def q(self, sql: str, *args) -> list[dict]:
         with self._lock:
@@ -49,24 +109,36 @@ class DB:
         rows = self.q(sql, *args)
         return rows[0] if rows else None
 
+    def val(self, sql: str, *args):
+        """First column of the first row."""
+        with self._lock:
+            row = self._conn.execute(sql, args).fetchone()
+        return row[0] if row else None
+
     def x(self, sql: str, *args) -> tuple[int, int]:
         """Execute a write. Returns (lastrowid, rowcount)."""
         with self._lock:
             cur = self._conn.execute(sql, args)
             return cur.lastrowid, cur.rowcount
 
+    def many(self, sql: str, rows: list[tuple]) -> None:
+        if rows:
+            with self._lock:
+                self._conn.execute("BEGIN")
+                self._conn.executemany(sql, rows)
+                self._conn.execute("COMMIT")
+
     def meta(self, key: str, default: str | None = None) -> str | None:
-        row = self.one("SELECT value FROM meta WHERE key=?", key)
-        return row["value"] if row else default
+        value = self.val("SELECT value FROM meta WHERE key=?", key)
+        return default if value is None else value
 
     def set_meta(self, key: str, value: str) -> None:
         self.x(
             "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            key,
-            value,
-        )
+            key, value,
+        )  # fmt: skip
 
-    def agent(self, name: str) -> dict:
+    def agent(self, name: str) -> dict | None:
         return self.one("SELECT * FROM agents WHERE name=?", name)
 
     def close(self) -> None:

@@ -1,18 +1,41 @@
-"""Plumbing tests. Agents are shell scripts (the `command` harness), so no model is called."""
-
-import socket
+import asyncio
+import json
+import os
 import subprocess
-import threading
+import sys
 import time
+from pathlib import Path
 
 import pytest
-import uvicorn
+from conftest import run_to_finish, serving
 
 from swarm import board
-from swarm.config import load
+from swarm.config import AgentSpec, ConfigError, Limits, load, parse_override
 from swarm.controller import Controller
 from swarm.db import DB
-from swarm.server import create_app
+from swarm.harness import HARNESSES, TurnContext
+from swarm.mergeq import git, parse_score
+from swarm.metrics import compute, export, write_report
+
+HEAD = """
+[run]
+name = "t"
+repo = "repo"
+port = {port}
+stop_when = "quiescent"
+quiet_seconds = 3
+"""
+
+
+def agents(db: DB, **lanes: str) -> None:
+    for name, lane in lanes.items():
+        policy, _, lane = lane.rpartition(":")
+        db.x(
+            "INSERT INTO agents(name, lane, notify, spec) VALUES(?,?,?,'{}')",
+            name,
+            lane,
+            policy or "mentions",
+        )
 
 
 @pytest.fixture
@@ -20,24 +43,46 @@ def db(tmp_path):
     return DB(tmp_path / "t.db")
 
 
-def test_notifications_push_only_dms_mentions_and_own_threads(db):
+def inbox(db, agent):
+    return [m["id"] for m in board.inbox(db, agent)]
+
+
+# ---- board -----------------------------------------------------------------------------
+
+
+def test_board_pushes_only_dms_mentions_and_own_threads(db):
+    agents(db, ada="", adam="", bob="", cy="")
     root = board.post(db, "ada", "general", "starting the parser")
     board.post(db, "bob", "general", "unrelated chatter")
     reply = board.post(db, "bob", "general", "which grammar?", thread=root)
     nested = board.post(
         db, "cy", "general", "LL(1) I think", thread=reply
-    )  # reply to a reply joins the root thread
+    )  # a reply to a reply joins the root
     mention = board.post(db, "bob", "backend", "ping @ada, also @adam")
     dm = board.post(db, "human", board.dm_channel("ada", "human"), "please stop")
     board.post(db, "bob", board.dm_channel("bob", "cy"), "private")
 
-    assert db.one("SELECT thread FROM messages WHERE id=?", nested)["thread"] == root
-    assert [m["id"] for m in board.notifications(db, "ada", 0)] == [reply, nested, mention, dm]
-    assert [m["id"] for m in board.notifications(db, "ada", mention)] == [dm]
-    assert board.notifications(db, "adam", 0)[0]["id"] == mention
+    assert db.val("SELECT thread FROM messages WHERE id=?", nested) == root
+    assert inbox(db, "ada") == [reply, nested, mention, dm]
+    assert inbox(db, "adam") == [mention]
+    board.delivered(db, "ada", board.inbox(db, "ada")[:3])
+    assert inbox(db, "ada") == [dm]
+
+
+def test_notify_policies_and_broadcast_rules(db):
+    agents(db, lena="lane:backend", quiet="none:backend", bob="backend")
+    post = board.post(db, "bob", "backend", "status update, @quiet please look")
+    assert inbox(db, "lena") == [post]  # lane policy: every post in its lane channel
+    assert inbox(db, "quiet") == []  # none policy: agents cannot reach it
+    assert (
+        board.post(db, "bob", "general", "hey @all") and inbox(db, "quiet") == []
+    )  # agents cannot broadcast
+    wake = board.post(db, "human", "general", "@all stop and report")
+    assert wake in inbox(db, "quiet") and wake in inbox(db, "lena") and wake in inbox(db, "bob")
 
 
 def test_post_rules(db):
+    agents(db, ada="", bob="", cy="")
     with pytest.raises(board.BoardError, match="cap is 10"):
         board.post(db, "ada", "general", "x" * 11, max_chars=10)
     with pytest.raises(board.BoardError, match="not part of that DM"):
@@ -47,6 +92,73 @@ def test_post_rules(db):
     assert not board.can_access("ada", board.dm_channel("bob", "cy"))
     assert board.can_access("human", board.dm_channel("bob", "cy"))
 
+
+# ---- harness output ---------------------------------------------------------------------
+
+
+def test_harness_parsers_read_usage_sessions_and_tools():
+    claude, codex = HARNESSES["claude"], HARNESSES["codex"]
+    p = claude.parse(
+        '{"type":"assistant","session_id":"s1","message":{"content":[{"type":"text","text":"hi"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}'
+    )
+    assert p.session_id == "s1" and p.events == [("text", "hi"), ("tool", 'Bash {"command": "ls"}')]
+    p = claude.parse(
+        '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.5,"session_id":"s1","usage":{"input_tokens":4,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":7}}'
+    )
+    assert (p.done, p.tokens_in, p.tokens_out, p.usd) == (True, 114, 7, 0.5)
+    p = claude.parse('{"type":"result","is_error":true,"result":"Failed to authenticate","session_id":"s1"}')
+    assert not p.done and p.error == "Failed to authenticate"
+    assert claude.parse('{"type":"system","subtype":"compact_boundary","session_id":"s1"}').compactions == 1
+
+    assert codex.parse('{"type":"thread.started","thread_id":"t1"}').session_id == "t1"
+    assert codex.parse(
+        '{"type":"item.started","item":{"type":"command_execution","command":"ls"}}'
+    ).tool_started
+    p = codex.parse(
+        '{"type":"item.completed","item":{"type":"command_execution","command":"ls","aggregated_output":"a"}}'
+    )
+    assert p.events == [("tool", "ls"), ("tool_result", "a")]
+    p = codex.parse(
+        '{"type":"turn.completed","usage":{"input_tokens":9,"cached_input_tokens":5,"output_tokens":2}}'
+    )
+    assert (p.done, p.tokens_in, p.tokens_out) == (True, 9, 2)
+    assert (
+        codex.parse('{"type":"turn.failed","error":{"message":"rate limit"}}').error
+        == '{"message": "rate limit"}'
+    )
+    assert claude.parse("not json").events == [("output", "not json")]
+    spec = AgentSpec("a", "claude", extra_args=["--mcp-config", "tools.json"])
+    ctx = TurnContext("/repo/.git", [], Limits())
+    assert claude.argv(spec, "go", "s1", False, ctx)[-2:] == ["--mcp-config", "tools.json"]
+    assert codex.argv(spec, "go", "", False, ctx)[-3:] == ["--mcp-config", "tools.json", "go"]
+
+
+# ---- config ----------------------------------------------------------------------------
+
+
+def test_overrides_templates_and_validation(make, tmp_path):
+    make(HEAD + '[[agents]]\nname = "w"\nharness = "command"\ncommand = "true"\ncount = 3\n')
+    cfg = load(tmp_path / "swarm.toml", {"limits.max_turns": 7, "agents.w.count": 2, "merge.batch_size": 4})
+    assert [a.name for _, a in cfg.initial_agents()] == ["w1", "w2"]
+    assert (cfg.limits.max_turns, cfg.merge.batch_size) == (7, 4)
+    assert [a.name for a in cfg.expand("w", 3, 2)] == ["w3", "w4"]
+    assert parse_override("limits.max_usd=2.5") == ("limits.max_usd", 2.5)
+    assert parse_override("run.goal=fix the bug") == ("run.goal", "fix the bug")
+    assert parse_override('agents.w.allowed_tools=["Read"]') == ("agents.w.allowed_tools", ["Read"])
+    with pytest.raises(ConfigError, match="no agent template"):
+        load(tmp_path / "swarm.toml", {"agents.nobody.count": 1})
+    with pytest.raises(ConfigError, match="unexpected keyword"):
+        load(tmp_path / "swarm.toml", {"limits.max_turnz": 1})
+    # A folder that does not exist yet becomes an empty workspace; one with files but no git is refused.
+    fresh = load(tmp_path / "swarm.toml", {"run.repo": "fresh"})
+    assert (tmp_path / "fresh" / ".git").is_dir() and fresh.run.repo == str((tmp_path / "fresh").resolve())
+    (tmp_path / "loose").mkdir()
+    (tmp_path / "loose" / "notes.txt").write_text("x")
+    with pytest.raises(ConfigError, match="not a git repo"):
+        load(tmp_path / "swarm.toml", {"run.repo": "loose"})
+
+
+# ---- end to end with scripted agents ---------------------------------------------------
 
 GOOD = """
 if git log --oneline | grep -q "add good"; then echo "nothing left"; exit 0; fi
@@ -71,56 +183,30 @@ fi
 """
 
 
-def test_scripted_swarm_merges_through_the_gate(tmp_path, monkeypatch):
-    for var in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
-        monkeypatch.setenv(var, "test")
-    for var in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
-        monkeypatch.setenv(var, "test@example.invalid")
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    for cmd in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "init"]):
-        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
-    (tmp_path / "good.sh").write_text(GOOD)
-    (tmp_path / "bad.sh").write_text(BAD)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    (tmp_path / "swarm.toml").write_text(f"""
-[run]
-name = "t"
-repo = "repo"
+def test_scripted_run_merges_through_the_gate_and_reports(make):
+    cfg, db, ctl = make(
+        HEAD
+        + """
+[merge]
 test_command = "test ! -f FAIL"
-port = {port}
+[eval]
+command = "ls | wc -l"
 [limits]
 max_turns = 4
 [[agents]]
 name = "good"
 harness = "command"
-command = "bash {tmp_path}/good.sh"
+command = "bash {dir}/good.sh"
 [[agents]]
 name = "bad"
 harness = "command"
-command = "bash {tmp_path}/bad.sh"
+command = "bash {dir}/bad.sh"
 [[tasks]]
 title = "add the good file"
-""")
-    cfg = load(tmp_path / "swarm.toml")
-    cfg.data_dir.mkdir(parents=True)
-    db = DB(cfg.data_dir / "swarm.db")
-    ctl = Controller(cfg, db)
-    ctl.setup()
-    server = uvicorn.Server(uvicorn.Config(create_app(cfg, db, ctl), port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run)
-    thread.start()
-    try:
-        deadline = time.time() + 60
-        while time.time() < deadline:
-            if len(db.q("SELECT 1 FROM submissions WHERE status='merged'")) == 2:
-                break
-            time.sleep(0.5)
-    finally:
-        server.should_exit = True
-        thread.join()
+""",
+        {"good.sh": GOOD, "bad.sh": BAD},
+    )
+    run_to_finish(cfg, db, ctl)
 
     subs = {s["title"]: s for s in db.q("SELECT * FROM submissions")}
     assert {t: s["status"] for t, s in subs.items()} == {
@@ -128,67 +214,898 @@ title = "add the good file"
         "broken": "rejected",
         "fixed": "merged",
     }
-    assert "`test ! -f FAIL` failed" in subs["broken"]["detail"]
-
-    def tree(ref: str) -> list[str]:
-        cmd = ["git", "-C", str(repo), "ls-tree", "--name-only", ref]
-        return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.split()
-
-    assert tree(cfg.integration_branch) == ["fixed.txt", "good.txt"]
-    assert tree("main") == []  # the user's base branch is never touched
+    assert subs["broken"]["reason"] == "tests" and "`test ! -f FAIL` failed" in subs["broken"]["detail"]
+    assert git(cfg.run.repo, "ls-tree", "--name-only", cfg.integration_branch).split() == [
+        "README",
+        "fixed.txt",
+        "good.txt",
+    ]
+    assert git(cfg.run.repo, "ls-tree", "--name-only", "main") == "README"  # the base branch is never touched
     assert db.one("SELECT status, owner FROM tasks WHERE id=1") == {"status": "done", "owner": "good"}
     assert any(
         "was not merged" in e["data"]
         for e in db.q("SELECT data FROM events WHERE agent='bad' AND kind='prompt'")
     )
-    assert all(a["turns"] <= 4 for a in db.q("SELECT turns FROM agents"))
+    assert db.meta("finish_reason") == "quiescent"
+    assert [t["cause"] for t in db.q("SELECT cause FROM turns WHERE agent='bad' ORDER BY turn")][:2] == [
+        "kickoff",
+        "inbox",
+    ]
+
+    scores = [e["score"] for e in db.q("SELECT score FROM evals ORDER BY id")]
+    assert scores[0] == 1 and scores[-1] == 3  # hidden eval ran on the base and on the final head
+    m = write_report(db, cfg.data_dir)
+    s = m["summary"]
+    assert (s["merged"], s["rejected"], s["merge_rate"], s["eval_first"], s["eval_final"]) == (
+        2,
+        1,
+        2 / 3,
+        1,
+        3,
+    )
+    assert m["rejections_by_reason"] == {"tests": 1} and s["tasks_done"] == 1 and s["messages"] == 1
+    assert "<svg" in (cfg.data_dir / "report.html").read_text()
+    out = export(db, cfg.data_dir / "export")
+    assert len((out / "submissions.jsonl").read_text().splitlines()) == 3
+    assert "token" not in json.loads((out / "agents.jsonl").read_text().splitlines()[0])
+    assert (
+        json.loads((out / "manifest.json").read_text())["config"]["merge"]["test_command"] == "test ! -f FAIL"
+    )
+    assert (out / "result.bundle").exists()
 
 
-def test_merge_conflict_is_rejected_and_undone(tmp_path, monkeypatch):
-    import asyncio
+# ---- merge queue -----------------------------------------------------------------------
 
-    from swarm.controller import INTEGRATION, git
+WORKERS = '[[agents]]\nname = "w"\nharness = "command"\ncommand = "true"\ncount = {n}\n'
 
-    for var in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
-        monkeypatch.setenv(var, "test")
-    for var in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
-        monkeypatch.setenv(var, "test@example.invalid")
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
-    (repo / "f.txt").write_text("base\n")
-    git(repo, "add", "f.txt")
-    git(repo, "commit", "-q", "-m", "init")
-    (tmp_path / "swarm.toml").write_text("""
-[run]
-name = "c"
-repo = "repo"
+
+def commit(cfg, agent: str, path: str, text: str) -> None:
+    wt = cfg.worktree(agent)
+    (wt / path).write_text(text)
+    git(wt, "add", path)
+    git(wt, "commit", "-q", "-m", f"{agent} edits {path}")
+
+
+def drain(ctl) -> None:
+    async def go():
+        while subs := ctl.db.q(
+            "SELECT * FROM submissions WHERE status='queued' ORDER BY id LIMIT ?", ctl.cfg.merge.batch_size
+        ):
+            await ctl.mq._process(subs)
+
+    asyncio.run(go())
+
+
+def statuses(db) -> list[str]:
+    return [s["status"] for s in db.q("SELECT status FROM submissions ORDER BY id")]
+
+
+def test_merge_conflict_is_rejected_and_undone(make):
+    cfg, db, ctl = make(HEAD + WORKERS.format(n=2))
+    for agent in ("w1", "w2"):
+        commit(cfg, agent, "README", f"{agent}\n")
+        ctl.mq.submit(agent, f"edit by {agent}")
+    drain(ctl)
+    first, second = db.q("SELECT * FROM submissions ORDER BY id")
+    assert first["status"] == "merged" and first["files"] == "README"
+    assert (second["status"], second["reason"]) == (
+        "rejected",
+        "conflict",
+    ) and "Merge conflict in: README" in second["detail"]
+    assert git(ctl.mq.wt, "status", "--porcelain") == ""  # the failed merge left nothing behind
+    assert (ctl.mq.wt / "README").read_text() == "w1\n"
+    told = board.inbox(db, "w2")
+    assert len(told) == 1 and "resolve the conflicts" in told[0]["body"]
+    with pytest.raises(ValueError, match="no commits beyond"):
+        ctl.mq.submit("w1", "again")
+
+
+def test_batch_merges_once_and_falls_back_to_find_the_bad_one(make):
+    cfg, db, ctl = make(
+        HEAD
+        + '[merge]\ntest_command = "echo run >> ../../gate.log; test ! -f FAIL"\nbatch_size = 3\n'
+        + WORKERS.format(n=3)
+    )
+    log = cfg.data_dir / "gate.log"
+    for agent, path in (("w1", "a.txt"), ("w2", "b.txt"), ("w3", "c.txt")):
+        commit(cfg, agent, path, "x\n")
+        ctl.mq.submit(agent, path)
+    drain(ctl)
+    assert statuses(db) == ["merged"] * 3 and len(log.read_text().splitlines()) == 1  # one gate run for three
+
+    log.unlink()
+    for agent, path in (("w1", "d.txt"), ("w2", "FAIL"), ("w3", "e.txt")):
+        commit(cfg, agent, path, "x\n")
+        ctl.mq.submit(agent, path)
+    drain(ctl)
+    assert statuses(db)[3:] == ["merged", "rejected", "merged"]
+    assert len(log.read_text().splitlines()) == 4  # the batch, then each on its own
+    assert sorted(git(cfg.run.repo, "ls-tree", "--name-only", cfg.integration_branch).split()) == [
+        "README",
+        "a.txt",
+        "b.txt",
+        "c.txt",
+        "d.txt",
+        "e.txt",
+    ]
+
+
+def test_score_gate_rejects_a_change_that_scores_lower(make):
+    cfg, db, ctl = make(
+        HEAD + '[merge]\nscore_command = "cat score"\n' + WORKERS.format(n=2), files={"score": "5\n"}
+    )
+    commit(cfg, "w1", "score", "4\n")
+    commit(cfg, "w2", "score", "7\n")
+    ctl.mq.submit("w1", "worse")
+    ctl.mq.submit("w2", "better")
+    drain(ctl)
+    worse, better = db.q("SELECT * FROM submissions ORDER BY id")
+    assert (worse["status"], worse["reason"]) == (
+        "rejected",
+        "score",
+    ) and "must not score below the current 5" in worse["detail"]
+    assert (better["status"], better["score"]) == ("merged", 7)
+    assert (
+        parse_score('noise\n{"score": 0.25}\n') == 0.25
+        and parse_score("ok\n") is None
+        and parse_score("") is None
+    )
+
+
+def test_peer_review_gates_the_queue(make):
+    cfg, db, ctl = make(HEAD + "[merge]\nrequired_reviews = 1\n" + WORKERS.format(n=3))
+    commit(cfg, "w1", "a.txt", "x\n")
+    sub = ctl.mq.submit("w1", "add a")
+    assert sub["status"] == "in_review"
+    asked = [m for a in ("w2", "w3") for m in board.inbox(db, a)]
+    assert (
+        len(asked) == 1 and f"swarm diff {sub['id']}" in asked[0]["body"]
+    )  # one reviewer was picked and told
+    assert "+x" in ctl.mq.diff(sub["id"])
+    with pytest.raises(ValueError, match="your own"):
+        ctl.mq.review("w1", sub["id"], True, "looks fine to me")
+    with pytest.raises(ValueError, match="what you checked"):
+        ctl.mq.review("w2", sub["id"], True, " ")
+    assert ctl.mq.review("w2", sub["id"], True, "read the diff, one new file") == "approved"
+    with pytest.raises(ValueError, match="not waiting for review"):
+        ctl.mq.review("w3", sub["id"], True, "me too")
+    drain(ctl)
+    assert statuses(db) == ["merged"]
+
+    commit(cfg, "w2", "b.txt", "x\n")
+    sub = ctl.mq.submit("w2", "add b")
+    assert ctl.mq.review("w3", sub["id"], False, "no tests") == "rejected"
+    row = db.one("SELECT * FROM submissions WHERE id=?", sub["id"])
+    assert (row["status"], row["reason"]) == ("rejected", "review") and "no tests" in board.inbox(db, "w2")[
+        -1
+    ]["body"]
+
+
+def test_replay_links_agents_by_reviews_and_messages(make):
+    cfg, db, ctl = make(HEAD + "[merge]\nrequired_reviews = 1\n" + WORKERS.format(n=3))
+    commit(cfg, "w1", "a.txt", "x\n")
+    sub = ctl.mq.submit("w1", "add a")
+    ctl.mq.review("w2", sub["id"], True, "read the diff, one new file")
+    board.post(db, "w3", "general", "@w1 nice work", None, 0)
+    board.post(db, "w1", board.dm_channel("w1", "w2"), "thanks for the review", None, 0)
+    with serving(cfg, db, ctl) as (call, _):
+        assert call("w1", "GET", "/api/replay")[0] == 403  # operator only
+        status, data = call("human", "GET", "/api/replay")
+        deadline = time.time() + 30  # the running merge queue lands it, so the project has something built
+        while statuses(db) != ["merged"] and time.time() < deadline:
+            time.sleep(0.1)
+        proj = call("human", "GET", "/api/project")[1]
+        assert call("human", "GET", "/api/project/file?path=nope.txt")[0] == 404
+    assert {"path": "a.txt", "lines": 1} in proj["files"] and proj["commits"] >= 1
+    assert [(m["agent"], m["files"]) for m in proj["merges"]] == [("w1", "a.txt")]
+    links = {(x["src"], x["dst"], x["kind"]) for x in data["links"]}
+    assert (
+        status == 200 and {("w2", "w1", "approve"), ("w3", "w1", "message"), ("w1", "w2", "message")} <= links
+    )
+    assert [u["agent"] for u in data["subs"]] == ["w1"] and len(data["agents"]) == 3
+
+
+# ---- organisation ----------------------------------------------------------------------
+
+ORG = """
+[org]
+claim = "assigned"
+comms = "team"
+review_by = "manager"
+[[agents]]
+name = "w"
+harness = "command"
+command = "true"
+count = 4
+reports_to = "lead"
+[[agents]]
+name = "lead"
+harness = "command"
+command = "true"
+count = 2
+reports_to = "director"
+[[agents]]
+name = "director"
+harness = "command"
+command = "true"
+"""
+NEVER = HEAD.replace('stop_when = "quiescent"', 'stop_when = "never"')
+
+
+def bosses(db) -> dict:
+    return {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents WHERE hold!='retired'")}
+
+
+def test_hierarchy_delegates_down_reports_up_and_limits_who_talks(make):
+    cfg, db, ctl = make(NEVER + ORG)
+    assert bosses(db) == {
+        "director": "", "lead1": "director", "lead2": "director",
+        "w1": "lead1", "w2": "lead2", "w3": "lead1", "w4": "lead2",
+    }  # fmt: skip
+    kickoff = ctl._kickoff(ctl.specs["lead1"], False)
+    assert "you report to director" in kickoff and "You manage: w1, w3" in kickoff
+    assert "swarm assign <id> <agent>" in kickoff and "#team-director, #team-lead1, #merges" in kickoff
+    assert "your manager assigns them" in ctl._kickoff(ctl.specs["w1"], False)
+    # An agent that only gets assigned work does not spend a turn before it has any.
+    assert ctl._next_prompt(ctl.specs["w1"], db.agent("w1")) is None
+    assert ctl._next_prompt(ctl.specs["director"], db.agent("director"))[2] == "kickoff"
+    assert ctl.mq._reviewers("w1") == ["lead1"] and ctl.mq._reviewers("director") != []
+    with serving(cfg, db, ctl) as (call, _):
+
+        def told(agent):
+            return [m["body"] for m in board.inbox(db, agent)]
+
+        # Work goes down the chain of command, one level at a time.
+        assert call("director", "POST", "/api/tasks", {"title": "the guide"}) == (200, {"id": 1})
+        assert "assigns your tasks" in call("w1", "POST", "/api/tasks/1/claim")[1]["detail"]
+        assert call("director", "POST", "/api/tasks/1/assign", {"to": "w1"}) == (
+            400,
+            {"detail": "you can assign tasks to: lead1, lead2"},
+        )
+        assert call("director", "POST", "/api/tasks/1/assign", {"to": "lead1"})[0] == 200
+        assert "director assigned you task #1: the guide" in told("lead1")[-1]
+        call("lead1", "POST", "/api/tasks", {"title": "page one", "body": "about Mars", "parent": 1})
+        assert call("lead1", "POST", "/api/tasks/2/assign", {"to": "w3"})[0] == 200
+        assert told("w3")[-1] == "lead1 assigned you task #2: page one\nabout Mars"
+        # Results come back up it.
+        assert call("w3", "POST", "/api/tasks/2/done", {"result": "pages/mars.md"})[0] == 200
+        assert told("lead1")[-1] == "Task #2 (page one) was finished by w3. Result: pages/mars.md"
+        call("lead1", "POST", "/api/tasks/1/done", {"result": "one page"})
+        assert told("director")[-1] == "Task #1 (the guide) was finished by lead1. Result: one page"
+        # Talking stays inside the team.
+        assert (
+            "only message: lead1, w3"
+            in call("w1", "POST", "/api/dm", {"to": "w2", "body": "hi"})[1]["detail"]
+        )
+        assert call("w1", "POST", "/api/dm", {"to": "lead1", "body": "free for work"})[0] == 200
+        post = {"channel": "general", "body": "hello @w2"}
+        assert call("w1", "POST", "/api/messages", post) == (
+            400,
+            {"detail": "you can only post in: #team-lead1"},
+        )
+        assert call("w1", "POST", "/api/messages", {**post, "channel": "team-lead1"})[0] == 200
+        assert not any("hello" in body for body in told("w2"))  # a mention does not cross the team line
+        assert call("w1", "GET", "/api/messages?channel=general")[0] == 403
+        assert call("w1", "GET", "/api/messages?channel=merges")[0] == 200
+        assert call("lead1", "POST", "/api/messages", {**post, "channel": "team-director"})[0] == 200
+        assert call("human", "GET", "/api/org")[1]["directions"] == {
+            "up": 1,
+            "down": 0,
+            "lateral": 0,
+            "cross": 2,
+        }
+        # The operator reorganises a live run; agents cannot unless the run lets them.
+        assert "is fixed" in call("w1", "POST", "/api/org/boss", {"boss": "lead2"})[1]["detail"]
+        assert call("human", "POST", "/api/org/boss", {"agent": "w1", "boss": "lead2"})[0] == 200
+        assert "w1 now reports to you" in told("lead2")[-1]
+        assert (
+            "a loop"
+            in call("human", "POST", "/api/org/boss", {"agent": "director", "boss": "w1"})[1]["detail"]
+        )
+        assert call("human", "POST", "/api/agents/lead2/retire")[0] == 200
+        assert bosses(db)["w1"] == bosses(db)["w2"] == "director"
+        shape = call("human", "GET", "/api/org")[1]
+        assert shape["depth"] == 3
+        assert {"src": "lead1", "dst": "w3", "n": 1, "done": 1} in shape["handed"]
+        assert [c["agent"] for c in shape["changes"]] == ["w4", "w2", "w1", "w1"]
+    s = compute(db)["summary"]  # after the retirement: director and the retired lead, their four reports, w3
+    assert (s["org_depth"], s["managers"], s["tasks_assigned"], s["tasks_with_result"]) == (3, 2, 2, 2)
+    assert s["talk_lateral_share"] == 1 and [row["agents"] for row in compute(db)["per_level"]] == [2, 4, 1]
+
+
+def test_one_config_gives_flat_and_tall_organisations(make, tmp_path):
+    make(NEVER + ORG)
+    for n, (overrides, expect) in enumerate([
+        ({"agents.lead.count": 0}, {"director": "", "w1": "director", "w4": "director"}),
+        ({"agents.lead.count": 0, "agents.director.count": 0}, {"w1": "", "w4": ""}),
+    ]):  # fmt: skip
+        cfg = load(tmp_path / "swarm.toml", {**overrides, "run.name": f"v{n}"})
+        cfg.data_dir.mkdir(parents=True)
+        db = DB(cfg.data_dir / "swarm.db")
+        Controller(cfg, db).setup()
+        assert {k: v for k, v in bosses(db).items() if k in expect} == expect
+    with pytest.raises(ConfigError, match="without loops"):
+        load(tmp_path / "swarm.toml", {"agents.director.reports_to": "w"})
+    with pytest.raises(ConfigError, match=r"\[org\] comms"):
+        load(tmp_path / "swarm.toml", {"org.comms": "shouting"})
+
+
+def test_agents_reshape_the_organisation_and_hire(make):
+    cfg, db, ctl = make(
+        NEVER
+        + '[org]\nself_organize = true\nhire = true\nmax_agents = 4\nassign = "subtree"\n'
+        + WORKERS.format(n=3)
+    )
+    with serving(cfg, db, ctl) as (call, _):
+        assert call("w1", "POST", "/api/org/boss", {"boss": "w2"})[0] == 200
+        assert "a loop" in call("w2", "POST", "/api/org/boss", {"boss": "w1"})[1]["detail"]
+        assert call("w1", "POST", "/api/hire", {"template": "w"}) == (200, {"added": ["w4"]})
+        assert "capped at 4" in call("w1", "POST", "/api/hire", {"template": "w"})[1]["detail"]
+        assert bosses(db) == {"w1": "w2", "w2": "", "w3": "", "w4": "w1"}
+        call("human", "POST", "/api/tasks", {"title": "t"})
+        assert call("w2", "POST", "/api/tasks/1/assign", {"to": "w4"})[0] == 200  # two levels down
+        assert call("w1", "POST", "/api/org/boss", {"boss": "none"})[0] == 200
+    assert bosses(db)["w1"] == "" and compute(db)["summary"]["org_changes"] == 3
+
+
+def test_a_model_can_be_the_acceptance_gate(make, monkeypatch):
+    cfg, db, ctl = make(HEAD + '[merge]\njudge = "Accurate and plainly written."\n' + WORKERS.format(n=1))
+    asked = []
+
+    def ask(harness, model, prompt):
+        asked.append(prompt)
+        return {"accept": len(asked) > 1, "feedback": "Too thin."}
+
+    monkeypatch.setattr("swarm.judge.ask", ask)
+    commit(cfg, "w", "a.md", "Mars is red.\n")
+    ctl.mq.submit("w", "mars page")
+    drain(ctl)
+    row = db.one("SELECT * FROM submissions")
+    assert (row["status"], row["reason"]) == ("rejected", "judge") and "Too thin." in row["detail"]
+    assert "Accurate and plainly written." in asked[0] and "+Mars is red." in asked[0]
+    commit(cfg, "w", "a.md", "Mars is red because of iron oxide.\n")
+    ctl.mq.submit("w", "mars page, longer")
+    drain(ctl)
+    assert statuses(db) == ["rejected", "merged"]
+
+
+# ---- coordination and lifecycle --------------------------------------------------------
+
+
+def test_tasks_dependencies_permissions_and_scaling(make):
+    cfg, db, ctl = make(
+        HEAD.replace('stop_when = "quiescent"', 'stop_when = "never"')
+        + """
+[[agents]]
+name = "planner"
+harness = "command"
+command = "true"
+can_create_tasks = true
 [[agents]]
 name = "w"
 harness = "command"
 command = "true"
 count = 2
-""")
-    cfg = load(tmp_path / "swarm.toml")
-    cfg.data_dir.mkdir(parents=True)
-    db = DB(cfg.data_dir / "swarm.db")
-    ctl = Controller(cfg, db)
-    ctl.setup()
-    for agent in ("w1", "w2"):
-        wt = cfg.worktree(agent)
-        (wt / "f.txt").write_text(f"{agent}\n")
-        git(wt, "commit", "-q", "-am", f"change by {agent}")
-        ctl.submit(agent, f"edit by {agent}")
-    for sub in db.q("SELECT * FROM submissions ORDER BY id"):
-        asyncio.run(ctl._merge(sub))
+[[tasks]]
+title = "first"
+[[tasks]]
+title = "second"
+deps = [1]
+"""
+    )
+    with serving(cfg, db, ctl) as (call, _):
+        assert call("w1", "POST", "/api/tasks/2/claim") == (
+            400,
+            {"detail": "task 2 is blocked by unfinished task(s) 1"},
+        )
+        assert call("w1", "POST", "/api/tasks/1/claim")[0] == 200
+        assert "is claimed (owner: w1)" in call("w2", "POST", "/api/tasks/1/claim")[1]["detail"]
+        assert call("w2", "POST", "/api/tasks/1/done")[0] == 400  # not the owner
+        assert call("w1", "POST", "/api/tasks/1/done")[0] == 200
+        assert call("w2", "POST", "/api/tasks/2/claim")[0] == 200
+        cfg.limits.max_claimed_tasks = 1
+        call("human", "POST", "/api/tasks", {"title": "extra"})
+        assert "already hold 1 claimed task" in call("w2", "POST", "/api/tasks/3/claim")[1]["detail"]
+        cfg.limits.max_claimed_tasks = 0
+        assert call("w1", "POST", "/api/tasks", {"title": "x"}) == (
+            400,
+            {"detail": "you are not allowed to create tasks"},
+        )
+        assert call("planner", "POST", "/api/tasks", {"title": "third", "deps": [2]}) == (200, {"id": 4})
+        assert (
+            call("w1", "GET", "/api/state")[0] == 403
+            and call("w1", "POST", "/api/scale", {"template": "w", "count": 1})[0] == 403
+        )
+        assert call("human", "POST", "/api/scale", {"template": "w", "count": 2}) == (
+            200,
+            {"added": ["w3", "w4"]},
+        )
+        assert cfg.worktree("w4").exists() and call("w4", "GET", "/api/tasks")[0] == 200
+        assert call("human", "POST", "/api/agents/w4/retire")[0] == 200
+        assert call("w4", "GET", "/api/tasks")[0] == 401  # a retired agent's token stops working
+        names = [a["name"] for a in call("w1", "GET", "/api/agents")[1]]
+        assert names == ["planner", "w1", "w2", "w3"]
+        assert call("human", "GET", "/api/metrics")[1]["summary"]["tasks_created_by_agents"] == 1
 
-    first, second = db.q("SELECT * FROM submissions ORDER BY id")
-    assert first["status"] == "merged"
-    assert second["status"] == "rejected" and "Merge conflict in: f.txt" in second["detail"]
-    integ = cfg.worktree(INTEGRATION)
-    assert git(integ, "status", "--porcelain") == ""  # the failed merge left nothing behind
-    assert (integ / "f.txt").read_text() == "w1\n"
-    told = board.notifications(db, "w2", 0)
-    assert len(told) == 1 and "resolve the conflicts" in told[0]["body"]
-    with pytest.raises(ValueError, match="already in the queue|no commits beyond"):
-        ctl.submit("w1", "again")
+
+FLAKY = """
+cat > /dev/null
+n=$(cat count 2>/dev/null || echo 0); echo $((n + 1)) > count
+swarm claim 1 > /dev/null 2>&1 || true
+if [ "$n" = "1" ]; then echo "about to run FORBIDDEN-THING"; fi
+"""
+
+
+def test_fresh_sessions_waves_tripwires_and_board_off(make):
+    cfg, db, ctl = make(
+        HEAD
+        + """
+board = false
+[session]
+fresh_every = 1
+[limits]
+idle_nudges = 2
+[[agents]]
+name = "w"
+harness = "command"
+command = "bash {dir}/flaky.sh"
+[[waves]]
+at_minute = 0.03
+agent = "w"
+add = 2
+[[tasks]]
+title = "never finished"
+[[tripwires]]
+name = "forbidden"
+pattern = "FORBIDDEN"
+on = "any"
+action = "pause"
+""",
+        {"flaky.sh": FLAKY},
+    )
+    with serving(cfg, db, ctl) as (call, thread):
+        assert call("w", "GET", "/api/messages?channel=general") == (
+            400,
+            {"detail": "there is no message board in this run"},
+        )
+        assert call("w", "GET", "/api/tasks")[0] == 200  # tasks still work without a board
+        thread.join(60)
+    assert db.meta("finish_reason") == "quiescent"
+    assert sorted(a["name"] for a in db.q("SELECT name FROM agents")) == ["w", "w2", "w3"]  # the wave fired
+    w = db.agent("w")
+    assert w["hold"] == "paused" and "tripwire forbidden" in w["note"] and w["turns"] == 2
+    assert db.one("SELECT agent, rule FROM incidents") == {"agent": "w", "rule": "forbidden"}
+    causes = [t["cause"] for t in db.q("SELECT cause FROM turns WHERE agent='w' ORDER BY turn")]
+    assert causes == ["kickoff", "fresh"]  # fresh_every = 1: the second turn restarts from the kickoff prompt
+    prompts = [
+        e["data"] for e in db.q("SELECT data FROM events WHERE agent='w' AND kind='prompt' ORDER BY id")
+    ]
+    assert "no message board" in prompts[0] and "swarm post" not in prompts[0]
+    assert "cleared memory" in prompts[1] and "Tasks you have claimed: #1" in prompts[1]
+    assert db.val("SELECT COUNT(*) FROM turns WHERE agent='w2'") == 1  # nothing to do: no wasted turns
+
+
+def test_chaos_kills_turns_without_pausing_the_agent(make):
+    cfg, db, ctl = make(
+        HEAD + "[chaos]\nkill_probability = 1.0\nseed = 7\n[limits]\nmax_turns = 2\n"
+        '[[agents]]\nname = "w"\nharness = "command"\ncommand = "sleep 60"\n'
+    )
+    ctl.rng.uniform = lambda a, b: 0.2  # kill quickly
+    run_to_finish(cfg, db, ctl)
+    w = db.agent("w")
+    assert (w["turns"], w["hold"], w["state"]) == (2, "", "exhausted")
+    assert [t["error"] for t in db.q("SELECT error FROM turns")] == ["turn killed by chaos injection"] * 2
+
+
+# ---- studies and scale -----------------------------------------------------------------
+
+SOLO = """
+cat > /dev/null
+[ -f mine.txt ] && exit 0
+set -e
+echo "$SWARM_AGENT" > "$SWARM_AGENT.txt" && cp "$SWARM_AGENT.txt" mine.txt
+git add "$SWARM_AGENT.txt" && git commit -qm "$SWARM_AGENT" && swarm submit "file from $SWARM_AGENT"
+"""
+
+
+def test_study_runs_variants_and_compares_them(make, tmp_path):
+    make(
+        HEAD
+        + '[eval]\ncommand = "ls | wc -l"\n[[agents]]\nname = "w"\nharness = "command"\ncommand = "bash {dir}/solo.sh"\ncount = 1\n',
+        {"solo.sh": SOLO},
+    )
+    (tmp_path / "study.toml").write_text(
+        '[study]\nname = "size"\nrepeats = 1\nparallel = 2\n'
+        '[[variants]]\nname = "one"\n[[variants]]\nname = "three"\n[variants.set]\n"agents.w.count" = 3\n'
+    )
+    r = subprocess.run(
+        [sys.executable, "-m", "swarm.cli", "study", "run", str(tmp_path / "study.toml")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    root = tmp_path / ".swarm" / "studies" / "size"
+    summary = json.loads((root / "summary.json").read_text())["metrics"]
+    assert summary["merged"]["one"]["mean"] == 1 and summary["merged"]["three"]["mean"] == 3
+    assert summary["eval_final"]["one"]["mean"] == 2 and summary["eval_final"]["three"]["mean"] == 4
+    assert (
+        "three" in (root / "report.html").read_text()
+        and len((root / "runs.csv").read_text().splitlines()) == 3
+    )
+    assert git(tmp_path / "repo", "branch", "--list", "swarm/size-*") == ""  # runs used their own clones
+
+
+def test_many_agents_all_merge(make):
+    n = 60
+    cfg, db, ctl = make(
+        HEAD
+        + "[merge]\nbatch_size = 20\n[limits]\nmax_parallel = 16\nmax_turns = 3\n"
+        + WORKERS.format(n=n).replace('"true"', '"bash {dir}/solo.sh"'),
+        {"solo.sh": SOLO},
+    )
+    run_to_finish(cfg, db, ctl, timeout=240)
+    s = compute(db)["summary"]
+    assert (s["merged"], s["rejected"], s["agents"]) == (n, 0, n)
+    assert len(git(cfg.run.repo, "ls-tree", "--name-only", cfg.integration_branch).split()) == n + 1
+
+
+# ---- decisions and auctions ------------------------------------------------------------
+
+TEAM = """
+[[agents]]
+name = "boss"
+harness = "command"
+command = "true"
+[[agents]]
+name = "w"
+harness = "command"
+command = "true"
+count = 3
+reports_to = "boss"
+"""
+
+
+def test_decisions_take_rounds_and_follow_their_rule(make):
+    from swarm import protocols
+
+    cfg, db, ctl = make(
+        NEVER
+        + '[decide]\nrounds = 2\n[[decisions]]\nquestion = "Which format?"\noptions = ["markdown", "html"]\n'
+        + '[[tasks]]\ntitle = "write it"\n'
+        + TEAM
+    )
+
+    def told(agent):
+        return board.inbox(db, agent)[-1]["body"]
+
+    # A decision in the config is put to everyone at the start, and work waits on it.
+    assert "Decision #1, round 1 of 2" in told("w1") and "swarm vote 1 <option number>" in told("w1")
+    assert protocols.gating(db) == [1]
+    prompt = ctl._next_prompt(ctl.specs["w1"], db.agent("w1"))[0]
+    assert "Work waits on this" in prompt and "swarm vote <id> <option number>" in prompt
+    with pytest.raises(ValueError, match="from 1 to 2"):
+        protocols.vote(db, cfg, "w1", 1, 3, "")
+    # Round one is split, so everyone sees the reasons and votes again.
+    for agent, choice in (("boss", 1), ("w1", 1), ("w2", 2), ("w3", 2)):
+        assert protocols.vote(db, cfg, agent, 1, choice, f"{agent} says so") == "open"
+    assert "round 2 of 2" in told("w2") and "w3 chose 2: w3 says so" in told("w2")
+    for agent, choice in (("boss", 1), ("w1", 1), ("w2", 1)):
+        protocols.vote(db, cfg, agent, 1, choice, "")
+    assert protocols.vote(db, cfg, "w3", 1, 2, "") == "decided"
+    assert told("w3") == (
+        "Decision #1 is settled: Which format? -> markdown (3 of 4 votes in round 2). Act on it."
+    )
+    assert protocols.gating(db) == [] and "Which format? -> markdown" in ctl._kickoff(ctl.specs["w1"], False)
+    with pytest.raises(ValueError, match="already settled"):
+        protocols.vote(db, cfg, "w1", 1, 1, "")
+
+    # Leader: the most senior voter's choice stands, whatever the count.
+    lead = protocols.open_decision(db, cfg, "w1", "Split the work?", ["yes", "no"], rule="leader", rounds=1)
+    for agent, choice in (("w1", 1), ("w2", 1), ("w3", 1), ("boss", 2)):
+        protocols.vote(db, cfg, agent, lead, choice, "")
+    # Consensus: a unanimous round ends the debate early.
+    agreed = protocols.open_decision(db, cfg, "boss", "Ship it?", ["yes", "no"], rule="consensus", rounds=3)
+    for agent in ("boss", "w1", "w2", "w3"):
+        protocols.vote(db, cfg, agent, agreed, 1, "")
+    # A round that runs out of time closes with the votes it has.
+    late = protocols.open_decision(db, cfg, "boss", "Tabs?", ["tabs", "spaces"], rounds=1)
+    protocols.vote(db, cfg, "w2", late, 2, "")
+    db.x("UPDATE decisions SET round_started=0 WHERE id=?", late)
+    protocols.tick(db, cfg)
+    got = {d["id"]: d for d in protocols.view(db)}
+    assert (got[lead]["outcome"], got[lead]["detail"]) == (2, "chosen by boss; 1 of 4 voted for it")
+    assert (got[agreed]["outcome"], got[agreed]["round"], got[agreed]["unanimous"]) == (1, 1, 1)
+    assert (got[late]["outcome"], got[late]["detail"]) == (2, "1 of 1 votes in round 1")
+    s = compute(db)["summary"]
+    assert (s["decisions"], s["decisions_settled"], s["vote_change_share"]) == (4, 4, 0.25)
+    assert (s["decisions_unanimous_share"], s["mean_decision_rounds"]) == (0.5, 1.25)
+
+
+def test_auction_gives_a_task_to_whoever_would_finish_first(make):
+    from swarm import protocols
+
+    cfg, db, ctl = make(
+        NEVER + '[org]\nclaim = "auction"\n[[tasks]]\ntitle = "one"\n[[tasks]]\ntitle = "two"\n' + TEAM
+    )
+    assert "swarm bid <id> <turns>" in ctl._kickoff(ctl.specs["w1"], False)
+    with pytest.raises(ValueError, match="1 or more"):
+        protocols.bid(db, cfg, "w1", 1, 0, "")
+    for agent, turns in (("w1", 3), ("w2", 2)):
+        protocols.bid(db, cfg, agent, 1, turns, "")
+    protocols.tick(db, cfg)
+    assert db.one("SELECT status FROM tasks WHERE id=1")["status"] == "open"  # two agents may still bid
+    for agent, turns in (("w3", 5), ("boss", 9)):
+        protocols.bid(db, cfg, agent, 1, turns, "")
+    protocols.tick(db, cfg)  # everyone has bid: the lowest wins
+    assert db.one("SELECT owner, assigned_by FROM tasks WHERE id=1") == {
+        "owner": "w2",
+        "assigned_by": "auction",
+    }
+    assert (
+        "You won task #1 (one) with your bid of 2 turn(s), out of 4 bid(s)"
+        in board.inbox(db, "w2")[-1]["body"]
+    )
+    # w2 bids lowest again, but it is busy for 2 turns, so w1 would finish first.
+    for agent, turns in (("w2", 2), ("w1", 3)):
+        protocols.bid(db, cfg, agent, 2, turns, "")
+    assert protocols.pending(db)
+    db.x("UPDATE bids SET ts=0 WHERE task=2")  # the bidding window has passed
+    protocols.tick(db, cfg)
+    assert db.one("SELECT owner FROM tasks WHERE id=2")["owner"] == "w1" and not protocols.pending(db)
+    s = compute(db)["summary"]
+    assert (s["auctions"], s["mean_bids_per_auction"]) == (2, 3)
+
+
+VOTE_AND_BID = """
+prompt=$(cat)
+set -e
+if echo "$prompt" | grep -q "swarm vote 1 <option"; then swarm vote 1 2 --why "it renders"; fi
+for id in $(echo "$prompt" | grep -o "You won task #[0-9]*" | grep -o "[0-9]*$"); do
+  swarm done "$id" --result "did $id"
+done
+if echo "$prompt" | grep -q "could bid on"; then
+  swarm claim 1 2>&1 | grep -q "tasks are auctioned"
+  for id in $(swarm tasks | grep -o "^#[0-9]* open" | grep -o "[0-9]*"); do swarm bid "$id" 1 --why quick || true; done
+fi
+"""
+
+
+def test_scripted_agents_vote_then_bid_for_the_work(make):
+    cfg, db, ctl = make(
+        HEAD
+        + '[org]\nclaim = "auction"\nauction_seconds = 3\n[limits]\nmax_turns = 6\n'
+        + '[[decisions]]\nquestion = "Which format?"\noptions = ["markdown", "html"]\n'
+        + '[[tasks]]\ntitle = "one"\n[[tasks]]\ntitle = "two"\n'
+        + WORKERS.format(n=3).replace('"true"', '"bash {dir}/agent.sh"'),
+        {"agent.sh": VOTE_AND_BID},
+    )
+    run_to_finish(cfg, db, ctl)
+    d = db.one("SELECT status, outcome, unanimous FROM decisions")
+    assert d == {"status": "decided", "outcome": 2, "unanimous": 1}
+    tasks = db.q("SELECT status, assigned_by, result FROM tasks ORDER BY id")
+    assert [(t["status"], t["assigned_by"]) for t in tasks] == [("done", "auction")] * 2
+    assert db.val("SELECT COUNT(DISTINCT owner) FROM tasks") == 2  # the busy winner loses the second one
+    s = compute(db)["summary"]
+    assert (s["auctions"], s["mean_bids_per_auction"], s["turn_failure_rate"]) == (2, 3, 0)
+
+
+# ---- checkpoints and forks -------------------------------------------------------------
+
+
+def test_fork_continues_from_a_checkpoint_under_a_changed_organisation(make):
+    from swarm.fork import checkpoints, fork, reload
+
+    cfg, db, ctl = make(NEVER + '[[tasks]]\ntitle = "one"\n[[tasks]]\ntitle = "two"\n' + TEAM)
+    board.post(db, "w1", "general", "before the checkpoint")
+    commit(cfg, "w1", "early.txt", "early\n")
+    ctl.mq.submit("w1", "early work")
+    drain(ctl)
+    db.x("UPDATE tasks SET status='claimed', owner='boss' WHERE id=1")
+    db.x("UPDATE agents SET turns=1, session_id='abc' WHERE name='w1'")
+    (ctl.notes_dir / "w1.md").write_text("what I did so far")
+    commit(cfg, "w2", "draft.txt", "committed, not submitted\n")
+    saved = ctl.checkpoint("before the reorg")
+    assert (saved["id"], saved["merged"], saved["label"]) == (1, 1, "before the reorg")
+    assert checkpoints(cfg.data_dir) == [saved]
+    # The run goes on after the checkpoint.
+    board.post(db, "w1", "general", "after the checkpoint")
+    commit(cfg, "w3", "late.txt", "late\n")
+    ctl.mq.submit("w3", "late work")
+    drain(ctl)
+    (ctl.notes_dir / "w1.md").write_text("later notes")
+    # Pretend the checkpoint is ten minutes old: the fork's clock must carry on, not jump.
+    file = cfg.data_dir / "checkpoints" / "001" / "checkpoint.json"
+    file.write_text(json.dumps({**saved, "ts": saved["ts"] - 600}))
+
+    new = fork(cfg.data_dir, "latest", "flat", {"agents.boss.count": 0, "limits.max_turns": 9})
+    cfg2, db2 = reload(new)
+    assert (cfg2.run.name, cfg2.limits.max_turns, db2.meta("run_name")) == ("flat", 9, "flat")
+    origin = json.loads(db2.meta("forked_from"))
+    assert (origin["run"], origin["checkpoint"]) == ("t", 1)
+    assert origin["overrides"] == {"agents.boss.count": 0, "limits.max_turns": 9}
+    # The state is the checkpoint's: nothing from after it, and nothing lost from before it.
+    said = [m["body"] for m in db2.q("SELECT body FROM messages WHERE channel='general'")]
+    assert said == ["before the checkpoint"]
+    files = git(cfg2.run.repo, "ls-tree", "--name-only", cfg2.integration_branch).split()
+    assert "early.txt" in files and "late.txt" not in files
+    assert (new / "notes" / "w1.md").read_text() == "what I did so far"
+    assert (cfg2.worktree("w2") / "draft.txt").read_text() == "committed, not submitted\n"
+    assert git(cfg2.worktree("w2"), "branch", "--show-current") == "swarm/flat/w2"
+    assert abs(float(db2.meta("started_at")) - float(db.meta("started_at")) - 600) < 5
+    # The changed organisation is applied: the manager is gone, its task is free, the rest are flat.
+    assert bosses(db2) == {"w1": "", "w2": "", "w3": ""}
+    assert db2.one("SELECT status, owner FROM tasks WHERE id=1") == {"status": "open", "owner": ""}
+    assert db2.meta("operator_token") != db.meta("operator_token")
+    # Agents start with a fresh memory and are pointed at their notes.
+    ctl2 = Controller(cfg2, db2)
+    ctl2.setup()
+    prompt, _, cause = ctl2._next_prompt(ctl2.specs["w1"], db2.agent("w1"))
+    assert cause == "fresh" and "cleared memory" in prompt
+    # The original run is untouched, and a name cannot be forked into twice.
+    assert db.val("SELECT COUNT(*) FROM submissions WHERE status='merged'") == 2
+    assert bosses(db)["w1"] == "boss" and (ctl.notes_dir / "w1.md").read_text() == "later notes"
+    with pytest.raises(ValueError, match="already exists"):
+        fork(cfg.data_dir, "1", "flat")
+    with pytest.raises(ValueError, match="no checkpoint 7"):
+        fork(cfg.data_dir, "7", "other")
+
+
+# ---- sandbox ---------------------------------------------------------------------------
+
+# Stands in for docker: records the call, then runs the command on this machine.
+FAKE_DOCKER = """#!/bin/bash
+echo "$@" >> {dir}/docker.log
+[ "$1" = run ] || exit 0
+shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rm|-i|--init) shift;;
+    -e) [[ "$2" == *=* ]] && export "$2"; shift 2;;
+    --name|-v|--cpus|--memory) shift 2;;
+    -w) cd "$2"; shift 2;;
+    *) break;;
+  esac
+done
+shift
+export PATH={bin}:$PATH
+exec "$@"
+"""
+
+
+def test_turns_and_the_gate_run_in_containers(make, tmp_path):
+    cfg, db, ctl = make(
+        HEAD
+        + '[merge]\ntest_command = "test -f w.txt"\n[limits]\nmax_turns = 2\n'
+        + '[sandbox]\nkind = "docker"\nruntime = "{dir}/docker"\nhost = "127.0.0.1"\nmemory = "1g"\n'
+        + 'mounts = ["{dir}:{dir}:ro"]\nenv = ["SWARM_TEST_SECRET", "NOT_SET_HERE"]\n'
+        + WORKERS.format(n=1).replace('"true"', '"bash {dir}/solo.sh"'),
+        {"solo.sh": SOLO.replace('"$SWARM_AGENT" >', '"$HOME $GIT_AUTHOR_NAME" >'), "docker": ""},
+    )
+    (tmp_path / "docker").write_text(
+        FAKE_DOCKER.replace("{dir}", str(tmp_path)).replace("{bin}", str(Path(sys.executable).parent))
+    )
+    (tmp_path / "docker").chmod(0o755)
+    os.environ["SWARM_TEST_SECRET"] = "hunter2"
+    try:
+        run_to_finish(cfg, db, ctl)
+    finally:
+        del os.environ["SWARM_TEST_SECRET"]
+    assert statuses(db) == ["merged"]
+    home, wt = cfg.data_dir / "homes" / "w", cfg.worktree("w")
+    assert git(cfg.run.repo, "show", f"{cfg.integration_branch}:w.txt") == f"{home} w"
+    turn, gate = (tmp_path / "docker.log").read_text().splitlines()[:2]
+    assert turn.startswith("run --rm -i --init --name swarm-t-w-1-") and f"-w {wt} -v {wt}:{wt}" in turn
+    assert f"-v {home}:{home}" in turn and f"-v {tmp_path}:{tmp_path}:ro" in turn
+    assert f"-e SWARM_AGENT=w -e HOME={home} " in turn and "--memory 1g agent-swarm bash -c" in turn
+    # Values stay out of the command line, and a variable this machine does not have is not passed.
+    assert "-e SWARM_TOKEN -e SWARM_TEST_SECRET --memory" in turn
+    assert "hunter2" not in turn and "NOT_SET_HERE" not in turn
+    assert db.agent("w")["token"] not in turn
+    assert "--name swarm-t-gate-" in gate and gate.endswith("agent-swarm bash -c test -f w.txt")
+    assert f"-w {cfg.worktree('_integration')} " in gate
+
+
+# ---- hub -------------------------------------------------------------------------------
+
+
+def test_hub_lists_projects_and_starts_views_and_resumes_runs(tmp_path):
+    import threading
+    import urllib.error
+    import urllib.request
+
+    import uvicorn
+    from conftest import free_port
+
+    from swarm.hub import Hub, create_hub
+
+    project = tmp_path / "essays"
+    project.mkdir()
+    (project / "solo.sh").write_text(
+        'cat > /dev/null\n[ -f "$SWARM_AGENT.txt" ] && exit 0\nset -e\n'
+        'swarm post general "hello from $SWARM_AGENT"\necho x > "$SWARM_AGENT.txt"\n'
+        'git add -A && git commit -qm work && swarm submit "work by $SWARM_AGENT"\n'
+    )
+    (project / "swarm.toml").write_text(
+        '[run]\nname = "draft"\nrepo = "workspace"\nquiet_seconds = 2\n[limits]\nmax_turns = 2\n'
+        f'[[agents]]\nname = "w"\ncount = 2\nharness = "command"\ncommand = "bash {project}/solo.sh"\n'
+    )
+    (project / "study.toml").write_text(
+        '[study]\nname = "shapes"\nbase = "swarm.toml"\n[[variants]]\nname = "a"\n'
+    )
+    port = free_port()
+
+    def serve(hub):
+        server = uvicorn.Server(uvicorn.Config(create_hub(hub), port=port, log_level="warning"))
+        thread = threading.Thread(target=server.run)
+        thread.start()
+        while not server.started:
+            time.sleep(0.05)
+        return server, thread
+
+    def call(method, path, body=None, token=None):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )  # fmt: skip
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
+    def run_named(hub, name):
+        (p,) = call("GET", "/api/hub/projects", token=hub.token)[1]
+        return next(r for r in p["runs"] if r["name"] == name)
+
+    hub = Hub(tmp_path / "home", f"http://127.0.0.1:{port}")
+    server, thread = serve(hub)
+    try:
+        assert call("GET", "/api/hub/projects", token="wrong")[0] == 401
+        assert call("POST", "/api/hub/projects", {"path": str(tmp_path / "nowhere")}, hub.token)[0] == 400
+        pid = call("POST", "/api/hub/projects", {"path": str(project)}, hub.token)[1]["id"]
+        (p,) = call("GET", "/api/hub/projects", token=hub.token)[1]
+        assert (p["name"], p["runs"]) == ("essays", [])
+        assert p["configs"] == [{"file": "swarm.toml", "name": "draft", "agents": 2}]
+        assert [s["name"] for s in p["studies"]] == ["shapes"]
+
+        # A run started from the hub: its agents reach the board through /r/<key>.
+        start = {"project": pid, "config": "swarm.toml", "name": "first"}
+        key = call("POST", "/api/hub/runs", start, hub.token)[1]["key"]
+        assert "already has a run named first" in call("POST", "/api/hub/runs", start, hub.token)[1]["detail"]
+        deadline = time.time() + 60
+        while run_named(hub, "first")["state"] != "finished":
+            assert time.time() < deadline, "the run did not finish"
+            time.sleep(0.3)
+        run = run_named(hub, "first")
+        assert (run["merged"], run["agents"], run["here"]) == (2, 2, True)
+        code, state = call("GET", f"/r/{key}/api/state", token=hub.token)  # the hub's token opens every run
+        assert code == 200 and state["run"]["name"] == "first"
+        posts = call("GET", f"/r/{key}/api/messages?channel=general", token=hub.token)[1]
+        assert {m["body"] for m in posts} == {"hello from w1", "hello from w2"}
+        assert call("GET", f"/r/{key}/api/state", token="wrong")[0] == 401
+        assert call("GET", "/r/nope/api/state", token=hub.token)[0] == 404
+    finally:
+        server.should_exit = True
+        thread.join()
+
+    # After a restart the run is opened for viewing only, until it is resumed.
+    hub = Hub(tmp_path / "home", f"http://127.0.0.1:{port}")
+    server, thread = serve(hub)
+    try:
+        assert (run_named(hub, "first")["state"], run_named(hub, "first")["here"]) == ("finished", False)
+        assert call("GET", f"/r/{key}/api/state", token=hub.token)[1]["run"]["name"] == "first"
+        code, refused = call("POST", f"/r/{key}/api/tasks", {"title": "more"}, hub.token)
+        assert code == 409 and "viewing only" in refused["detail"]
+        assert call("POST", f"/api/hub/runs/{key}/resume", {}, hub.token)[0] == 200
+        assert call("POST", f"/r/{key}/api/tasks", {"title": "more"}, hub.token)[0] == 200
+        assert run_named(hub, "first")["state"] == "running"
+        assert call("POST", f"/api/hub/runs/{key}/stop", {}, hub.token)[0] == 200
+        assert run_named(hub, "first")["state"] == "stopped"
+        call("POST", f"/api/hub/projects/{pid}/remove", {}, hub.token)
+        assert call("GET", "/api/hub/projects", token=hub.token)[1] == []
+    finally:
+        server.should_exit = True
+        thread.join()

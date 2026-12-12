@@ -1,5 +1,10 @@
-"""`swarm serve <config>` for the operator; every other command is used by agents (and works for
-the operator too) through SWARM_URL and SWARM_TOKEN."""
+"""The `swarm` command.
+
+Operator:  serve, run, status, report, export, study, judge
+Agents:    read, post, dm, search, agents, org, report-to, hire, tasks, task-add, assign, claim, done,
+           submit, reviews, diff, approve, reject   (through SWARM_URL and SWARM_TOKEN, which the
+           controller sets)
+"""
 
 import argparse
 import json
@@ -9,22 +14,21 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 
-def api(method: str, path: str, body: dict | None = None):
+def api(method: str, path: str, body: dict | None = None, raw: bool = False):
     try:
         url, token = os.environ["SWARM_URL"] + path, os.environ["SWARM_TOKEN"]
     except KeyError as e:
         sys.exit(f"swarm: {e.args[0]} is not set")
     req = urllib.request.Request(
-        url,
-        method=method,
-        data=None if body is None else json.dumps(body).encode(),
+        url, method=method, data=None if body is None else json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-    )
+    )  # fmt: skip
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read().decode() if raw else json.load(r)
     except urllib.error.HTTPError as e:
         try:
             detail = json.load(e).get("detail")
@@ -32,7 +36,7 @@ def api(method: str, path: str, body: dict | None = None):
             detail = e.reason
         sys.exit(f"swarm: {detail}")
     except urllib.error.URLError as e:
-        sys.exit(f"swarm: cannot reach the board at {url}: {e.reason}")
+        sys.exit(f"swarm: cannot reach the controller at {url}: {e.reason}")
 
 
 def show(messages: list[dict]) -> None:
@@ -43,34 +47,138 @@ def show(messages: list[dict]) -> None:
         print("(no messages)")
 
 
-def serve(path: str) -> None:
+# ---- operator commands -----------------------------------------------------------------
+
+
+def _load(a):
+    """(config, database) for `serve` and `run`: from a config file, or from an existing run's folder."""
+    from . import fork
+    from .config import load, parse_override
+    from .db import DB
+
+    overrides = dict(parse_override(s) for s in a.set or [])
+    if (Path(a.config) / "swarm.db").exists():  # a run's data directory, e.g. a fork: carry on with it
+        if a.data_dir:
+            raise ValueError("--data-dir applies to a config file, not to an existing run")
+        return fork.reload(Path(a.config).resolve(), overrides)
+    cfg = load(a.config, overrides, a.data_dir)
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    return cfg, DB(cfg.data_dir / "swarm.db")
+
+
+def _open(target: str):
+    """A run's database, given its data directory or its config file."""
+    from .config import load
+    from .db import DB
+
+    path = Path(target)
+    data_dir = path if (path / "swarm.db").exists() else load(path).data_dir
+    if not (data_dir / "swarm.db").exists():
+        sys.exit(f"swarm: no run found at {data_dir}")
+    return DB(data_dir / "swarm.db"), data_dir
+
+
+def serve(a, headless: bool) -> None:
     import uvicorn
 
-    from .config import ConfigError, load
-    from .controller import Controller, SwarmError
-    from .db import DB
+    from .controller import Controller
+    from .metrics import write_report
     from .server import create_app
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
-        cfg = load(path)
-        cfg.data_dir.mkdir(parents=True, exist_ok=True)
-        db = DB(cfg.data_dir / "swarm.db")
+        cfg, db = _load(a)
+        cfg.run.stop_when = cfg.run.stop_when or ("quiescent" if headless else "never")
         ctl = Controller(cfg, db)
         ctl.setup()
-    except (ConfigError, SwarmError, OSError) as e:
+    except (ValueError, OSError) as e:
         sys.exit(f"swarm: {e}")
-    print(f"run:       {cfg.run.name} ({len(cfg.agents)} agents)")
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(cfg, db, ctl), host=cfg.run.host, port=cfg.run.port, log_level="warning")
+    )
+    if headless:
+        ctl.on_finish = lambda: setattr(server, "should_exit", True)
+    print(f"run:       {cfg.run.name} ({len(ctl.specs)} agents)")
     print(f"data:      {cfg.data_dir}")
     print(f"merges to: {cfg.integration_branch} in {cfg.run.repo}")
     print(f"dashboard: {ctl.url}/#token={db.meta('operator_token')}", flush=True)
-    uvicorn.run(create_app(cfg, db, ctl), host=cfg.run.host, port=cfg.run.port, log_level="warning")
+    server.run()
+    if headless:
+        s = write_report(db, cfg.data_dir)["summary"]
+        print(
+            f"finished ({s['finish_reason'] or 'interrupted'}): {s['merged']} merged, {s['rejected']} rejected, "
+            f"{s['turns']} turns, {s['tokens_in'] + s['tokens_out']:,} tokens, eval {s['eval_final']}"
+        )
+        print(f"report:    {cfg.data_dir / 'report.html'}")
+
+
+def status(target: str) -> None:
+    db, data_dir = _open(target)
+    from .metrics import compute
+
+    s = compute(db)["summary"]
+    state = f"finished ({s['finish_reason']})" if s["finish_reason"] else "not finished"
+    print(f"{db.meta('run_name')}: {state}, {s['duration_minutes']:.1f} min, data in {data_dir}")
+    for key in ("agents", "turns", "tokens_in", "tokens_out", "usd", "submissions", "merged", "rejected",
+                "tasks", "tasks_done", "messages", "eval_first", "eval_final", "incidents"):  # fmt: skip
+        print(f"  {key:<14} {s[key]}")
+    for r in db.q(
+        "SELECT CASE WHEN hold!='' THEN hold ELSE state END AS st, COUNT(*) AS n FROM agents GROUP BY st"
+    ):
+        print(f"  agents {r['st']:<10} {r['n']}")
+
+
+# ---- entry point -----------------------------------------------------------------------
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="swarm")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("serve", help="start the controller, board and dashboard").add_argument("config")
+    for name, text in (
+        ("serve", "run with the dashboard until you stop it"),
+        ("run", "run headless until the swarm is finished, then write a report"),
+    ):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("config", help="a config file, or the data directory of an existing run")
+        p.add_argument(
+            "--set",
+            action="append",
+            metavar="KEY=VALUE",
+            help="override a config value, e.g. limits.max_turns=5",
+        )
+        p.add_argument(
+            "--data-dir", help="where the run's state lives (default: .swarm/<run name> next to the config)"
+        )
+    for name, text in (
+        ("status", "summary of a run"),
+        ("report", "write metrics.json and report.html"),
+        ("export", "write the run as JSONL files"),
+    ):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("target", help="the run's data directory or config file")
+        if name == "export":
+            p.add_argument("--out", help="output directory (default: <data dir>/export)")
+    p = sub.add_parser("checkpoints", help="the points a run can be forked from")
+    p.add_argument("target", help="the run's data directory or config file")
+    p = sub.add_parser("fork", help="start a new run from a checkpoint of another, optionally changed")
+    p.add_argument("target", help="the run's data directory or config file")
+    p.add_argument("name", help="the new run's name")
+    p.add_argument("--at", default="latest", help="checkpoint id (default: the latest)")
+    p.add_argument("--set", action="append", metavar="KEY=VALUE", help="change the config for the fork")
+    p = sub.add_parser("hub", help="one page for all your projects: browse, start and stop their runs")
+    p.add_argument("folders", nargs="*", help="project folders to add (they are remembered)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8700)
+    p = sub.add_parser("study", help="run or report a study (variants x repeats)")
+    p.add_argument("action", choices=["run", "report"])
+    p.add_argument("study")
+    p = sub.add_parser("judge", help="label a finished run's traces with an LLM judge")
+    p.add_argument("target")
+    p.add_argument("--rubric", default="mast", help="mast, approaches, or a path to a rubric TOML")
+    p.add_argument("--harness", default="claude", choices=["claude", "codex"])
+    p.add_argument("--model", default="")
+    p.add_argument("--sample", type=int, default=20, help="how many agents or submissions to judge")
+
     p = sub.add_parser("read", help="recent messages in a channel")
     p.add_argument("channel")
     p.add_argument("-n", type=int, default=20)
@@ -82,14 +190,106 @@ def main() -> None:
     p.add_argument("to")
     p.add_argument("text")
     sub.add_parser("search", help="search the board").add_argument("text")
+    sub.add_parser("agents", help="who is in the swarm")
     sub.add_parser("tasks", help="list tasks")
+    p = sub.add_parser("task-add", help="add a task (if you are allowed to)")
+    p.add_argument("title")
+    p.add_argument("--body", default="")
+    p.add_argument("--lane", default="")
+    p.add_argument("--after", default="", help="comma-separated ids of tasks that must be done first")
+    p.add_argument("--parent", type=int)
     sub.add_parser("claim", help="claim an open task").add_argument("id", type=int)
-    sub.add_parser("done", help="mark your task done").add_argument("id", type=int)
+    p = sub.add_parser("done", help="close your task")
+    p.add_argument("id", type=int)
+    p.add_argument("--result", default="", help="what you did and where it is, or the answer")
+    p = sub.add_parser("assign", help="hand a task to an agent you manage")
+    p.add_argument("id", type=int)
+    p.add_argument("to")
+    p = sub.add_parser("bid", help="offer to do an open task, in runs where tasks are auctioned")
+    p.add_argument("id", type=int)
+    p.add_argument("turns", type=int, help="how many turns you expect to need")
+    p.add_argument("--why", default="")
+    sub.add_parser("decisions", help="group decisions: open ones, and what was settled")
+    p = sub.add_parser("propose", help="put a choice to the group")
+    p.add_argument("question")
+    p.add_argument("--option", action="append", required=True, help="give it once per option")
+    p.add_argument("--rounds", type=int, default=0)
+    p = sub.add_parser("vote", help="vote in a group decision")
+    p.add_argument("id", type=int)
+    p.add_argument("choice", type=int, help="the option's number")
+    p.add_argument("--why", default="", help="your reason; the others see it in the next round")
+    sub.add_parser("org", help="who reports to whom")
+    sub.add_parser("report-to", help="choose your manager (or none)").add_argument("boss")
+    p = sub.add_parser("hire", help="add agents who report to you")
+    p.add_argument("template")
+    p.add_argument("--count", type=int, default=1)
     sub.add_parser("submit", help="send your branch to the merge queue").add_argument("title")
+    sub.add_parser("reviews", help="submissions waiting for review")
+    sub.add_parser("diff", help="show a submission's changes").add_argument("id", type=int)
+    for name in ("approve", "reject"):
+        p = sub.add_parser(name, help=f"{name} a submission you reviewed")
+        p.add_argument("id", type=int)
+        p.add_argument("comment")
     a = ap.parse_args()
 
-    if a.cmd == "serve":
-        serve(a.config)
+    if a.cmd in ("serve", "run"):
+        serve(a, headless=a.cmd == "run")
+    elif a.cmd == "checkpoints":
+        from .fork import checkpoints
+
+        db, data_dir = _open(a.target)
+        for c in checkpoints(data_dir):
+            print(
+                f"{c['id']:>3}  minute {c['minute']:<6} {c['merged']} merged, {c['tasks_done']} tasks done, "
+                f"{c['agents']} agents  ({c['label']})"
+            )
+        if not checkpoints(data_dir):
+            print("(no checkpoints; they are saved every [run] checkpoint_minutes while a run is going)")
+    elif a.cmd == "fork":
+        from .config import parse_override
+        from .fork import fork
+
+        db, data_dir = _open(a.target)
+        db.close()
+        try:
+            new = fork(data_dir, a.at, a.name, dict(parse_override(s) for s in a.set or []))
+        except ValueError as e:
+            sys.exit(f"swarm: {e}")
+        print(f"forked into {new}")
+        print(f"next: swarm serve {new}")
+    elif a.cmd == "hub":
+        from . import hub
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        try:
+            hub.serve(a.folders, a.host, a.port)
+        except ValueError as e:
+            sys.exit(f"swarm: {e}")
+    elif a.cmd == "status":
+        status(a.target)
+    elif a.cmd == "report":
+        from .metrics import write_report
+
+        db, data_dir = _open(a.target)
+        write_report(db, data_dir)
+        print(data_dir / "report.html")
+    elif a.cmd == "export":
+        from .metrics import export
+
+        db, data_dir = _open(a.target)
+        print(export(db, Path(a.out) if a.out else data_dir / "export"))
+    elif a.cmd == "study":
+        from .study import report_study, run_study
+
+        try:
+            run_study(a.study) if a.action == "run" else print(report_study(a.study))
+        except ValueError as e:
+            sys.exit(f"swarm: {e}")
+    elif a.cmd == "judge":
+        from .judge import judge
+
+        db, data_dir = _open(a.target)
+        judge(db, data_dir, a.rubric, a.harness, a.model, a.sample)
     elif a.cmd == "read":
         show(api("GET", f"/api/messages?channel={urllib.parse.quote(a.channel.lstrip('#'))}&limit={a.n}"))
     elif a.cmd == "post":
@@ -103,22 +303,104 @@ def main() -> None:
     elif a.cmd == "search":
         for m in api("GET", f"/api/search?q={urllib.parse.quote(a.text)}"):
             print(f"#{m['channel']} [{m['id']}] {m['author']}: {m['body']}")
+    elif a.cmd == "agents":
+        for r in api("GET", "/api/agents"):
+            print(
+                f"{r['name']}  {r['status']}  {r['harness']}"
+                + (f"  lane {r['lane']}" if r["lane"] else "")
+                + (f"  reports to {r['boss']}" if r["boss"] else "")
+            )
+    elif a.cmd == "org":
+        rows = api("GET", "/api/agents")
+
+        def show_team(boss: str, indent: int) -> None:
+            for r in rows:
+                if r["boss"] == boss:
+                    you = "  (you)" if r["name"] == os.environ.get("SWARM_AGENT") else ""
+                    print(f"{'  ' * indent}{r['name']}  {r['status']}{you}")
+                    show_team(r["name"], indent + 1)
+
+        show_team("", 0)
+    elif a.cmd == "bid":
+        api("POST", f"/api/tasks/{a.id}/bid", {"turns": a.turns, "why": a.why})
+        print(f"task {a.id}: you bid {a.turns} turn(s); you will be told if you win it")
+    elif a.cmd == "propose":
+        r = api("POST", "/api/decisions", {"question": a.question, "options": a.option, "rounds": a.rounds})
+        print(f"opened decision {r['id']}; the voters have been asked. Cast your own vote too.")
+    elif a.cmd == "vote":
+        r = api("POST", f"/api/decisions/{a.id}/vote", {"choice": a.choice, "why": a.why})
+        print(
+            f"decision {a.id}: your vote is in" + (" and it is settled" if r["status"] == "decided" else "")
+        )
+    elif a.cmd == "decisions":
+        rows = api("GET", "/api/decisions")
+        for d in rows:
+            state = (
+                f"settled: {d['options'][d['outcome'] - 1]} ({d['detail']})" if d["status"] == "decided"
+                else f"no decision ({d['detail']})" if d["status"] == "failed"
+                else f"open, round {d['round']} of {d['rounds']}, {d['rule']}"
+            )  # fmt: skip
+            print(f"#{d['id']} {d['question']} - {state}")
+            if d["status"] == "open":
+                for i, o in enumerate(d["options"], 1):
+                    n = sum(1 for b in d["ballots"] if b["round"] == d["round"] and b["choice"] == i)
+                    print(f"    {i}. {o}  ({n} so far)")
+        if not rows:
+            print("(no decisions)")
+    elif a.cmd == "report-to":
+        api("POST", "/api/org/boss", {"boss": a.boss.lstrip("@")})
+        print(f"you now report to {a.boss}")
+    elif a.cmd == "hire":
+        r = api("POST", "/api/hire", {"template": a.template, "count": a.count})
+        print(f"hired, reporting to you: {', '.join(r['added'])}")
+    elif a.cmd == "assign":
+        api("POST", f"/api/tasks/{a.id}/assign", {"to": a.to.lstrip("@")})
+        print(f"task {a.id}: assigned to {a.to}")
     elif a.cmd == "tasks":
-        for t in api("GET", "/api/tasks"):
+        rows = api("GET", "/api/tasks")
+        done = {t["id"] for t in rows if t["status"] == "done"}
+        for t in rows:
             owner = f" ({t['owner']})" if t["owner"] else ""
             lane = f" [{t['lane']}]" if t["lane"] else ""
+            waits = [d for d in t["deps"].split(",") if d and int(d) not in done]
+            blocked = f" blocked by {','.join(waits)}" if waits and t["status"] == "open" else ""
             print(
-                f"#{t['id']} {t['status']}{owner}{lane}: {t['title']}"
+                f"#{t['id']} {t['status']}{owner}{lane}{blocked}: {t['title']}"
                 + (f"\n    {t['body']}" if t["body"] else "")
+                + (f"\n    result: {t['result']}" if t["result"] else "")
             )
-    elif a.cmd in ("claim", "done"):
-        api("POST", f"/api/tasks/{a.id}/{a.cmd}")
-        print(f"task {a.id}: {'claimed' if a.cmd == 'claim' else 'done'}")
+        if not rows:
+            print("(no tasks)")
+    elif a.cmd == "task-add":
+        deps = [int(d) for d in a.after.split(",") if d.strip()]
+        r = api(
+            "POST",
+            "/api/tasks",
+            {"title": a.title, "body": a.body, "lane": a.lane, "deps": deps, "parent": a.parent},
+        )
+        print(f"added task {r['id']}")
+    elif a.cmd == "claim":
+        api("POST", f"/api/tasks/{a.id}/claim")
+        print(f"task {a.id}: claimed")
+    elif a.cmd == "done":
+        api("POST", f"/api/tasks/{a.id}/done", {"result": a.result})
+        print(f"task {a.id}: done")
     elif a.cmd == "submit":
         r = api("POST", "/api/submit", {"title": a.title})
         print(f"submission {r['id']} is {r['status'].replace('_', ' ')}. You will be told the result.")
         if r["warning"]:
             print(f"warning: {r['warning']}")
+    elif a.cmd == "reviews":
+        rows = api("GET", "/api/submissions?status=in_review")
+        for s in rows:
+            print(f"{s['id']} by {s['agent']}: {s['title']}")
+        if not rows:
+            print("(nothing is waiting for review)")
+    elif a.cmd == "diff":
+        print(api("GET", f"/api/submissions/{a.id}/diff", raw=True))
+    elif a.cmd in ("approve", "reject"):
+        r = api("POST", f"/api/submissions/{a.id}/{a.cmd}", {"reason": a.comment})
+        print(f"submission {a.id}: {r['result']}")
 
 
 if __name__ == "__main__":

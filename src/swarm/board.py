@@ -1,4 +1,4 @@
-"""Message board rules: channels, threads, DMs, mentions and what counts as a notification."""
+"""Message board rules: channels, threads, DMs, mentions, and who is told about a new message."""
 
 import re
 import time
@@ -7,6 +7,7 @@ from .db import DB
 
 MENTION = re.compile(r"@([a-z][a-z0-9-]*)")
 CHANNEL = re.compile(r"^[a-z][a-z0-9-]*$")
+SYSTEM = {"human", "merge-bot", "swarm"}
 
 
 class BoardError(ValueError):
@@ -27,7 +28,39 @@ def can_access(who: str, channel: str) -> bool:
     return m is None or who in m or who == "human"
 
 
-def post(db: DB, author: str, channel: str, body: str, thread: int | None = None, max_chars: int = 0) -> int:
+def recipients(db: DB, author: str, channel: str, body: str, thread: int | None) -> set[str]:
+    """Agents who get this message pushed into their next prompt.
+
+    DMs go to the other party; public posts go to @mentioned agents, to everyone who wrote in the
+    thread, and to agents whose policy is `lane` when it is their lane's channel. Agents with
+    policy `none` only hear from the operator and the merge queue. Only those two may use @all,
+    so one agent cannot wake the whole swarm.
+    """
+    agents = {r["name"]: r for r in db.q("SELECT name, lane, notify FROM agents WHERE hold!='retired'")}
+    dm = members(channel)
+    if dm is not None:
+        out = set(dm)
+    else:
+        names = set(MENTION.findall(body))
+        out = names & agents.keys()
+        if "all" in names and author in SYSTEM:
+            out |= agents.keys()
+        if thread:
+            out |= {
+                r["author"]
+                for r in db.q("SELECT DISTINCT author FROM messages WHERE id=? OR thread=?", thread, thread)
+            }
+        out |= {n for n, a in agents.items() if a["notify"] == "lane" and a["lane"] == channel}
+    return {
+        n for n in out if n in agents and n != author and (agents[n]["notify"] != "none" or author in SYSTEM)
+    }
+
+
+def post(
+    db: DB, author: str, channel: str, body: str, thread: int | None = None, max_chars: int = 0,
+    reach: set[str] | None = None,
+) -> int:  # fmt: skip
+    """`reach`, when given, is the set of agents the author is allowed to address."""
     body = body.strip()
     if not body:
         raise BoardError("empty message")
@@ -43,38 +76,33 @@ def post(db: DB, author: str, channel: str, body: str, thread: int | None = None
         if not root or root["channel"] != channel:
             raise BoardError(f"message {thread} is not in {channel}")
         thread = root["thread"] or root["id"]  # replying to a reply joins its thread
-    return db.x(
+    to = recipients(db, author, channel, body, thread)
+    if reach is not None:
+        to &= reach
+    msg = db.x(
         "INSERT INTO messages(ts, channel, thread, author, body) VALUES(?,?,?,?,?)",
-        time.time(),
-        channel,
-        thread,
-        author,
-        body,
-    )[0]
+        time.time(), channel, thread, author, body,
+    )[0]  # fmt: skip
+    db.many("INSERT OR IGNORE INTO inbox(agent, msg) VALUES(?,?)", [(a, msg) for a in to])
+    return msg
 
 
-def notifications(db: DB, agent: str, cursor: int, limit: int = 30) -> list[dict]:
-    """Messages after `cursor` that this agent must see: DMs, @mentions, and replies in its threads.
+def tell(db: DB, agent: str, text: str) -> None:
+    """A notice from the swarm itself to one agent: an assignment, a finished task, a new manager."""
+    post(db, "swarm", dm_channel(agent, "swarm"), text)
 
-    Ordinary channel traffic is not pushed. Agents read channels on demand, which keeps a busy
-    board from flooding every agent's context.
-    """
-    mine = {
-        r["t"] for r in db.q("SELECT DISTINCT COALESCE(thread, id) AS t FROM messages WHERE author=?", agent)
-    }
-    out = []
-    for m in db.q("SELECT * FROM messages WHERE id>? AND author!=? ORDER BY id", cursor, agent):
-        dm = members(m["channel"])
-        if dm is not None:
-            hit = agent in dm
-        else:
-            names = set(MENTION.findall(m["body"]))
-            hit = agent in names or "all" in names or (m["thread"] in mine)
-        if hit:
-            out.append(m)
-            if len(out) == limit:
-                break
-    return out
+
+def inbox(db: DB, agent: str, limit: int = 30) -> list[dict]:
+    """Undelivered messages for this agent, oldest first."""
+    return db.q(
+        "SELECT m.* FROM inbox i JOIN messages m ON m.id=i.msg WHERE i.agent=? ORDER BY m.id LIMIT ?",
+        agent,
+        limit,
+    )
+
+
+def delivered(db: DB, agent: str, messages: list[dict]) -> None:
+    db.many("DELETE FROM inbox WHERE agent=? AND msg=?", [(agent, m["id"]) for m in messages])
 
 
 def render(m: dict) -> str:

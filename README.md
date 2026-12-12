@@ -1,109 +1,457 @@
 # agent-swarm
 
-Run a swarm of Claude Code and Codex agents on one git repository, with a message board, a merge
-queue with a test gate, per-agent budgets, and a live dashboard. One process, one SQLite file, no
-containers.
+Run swarms of Claude Code and Codex agents on any work whose results are files - code, documents,
+data, research - and study how they behave.
+One process, one SQLite file per run. Built for experiments: every coordination choice is a config
+key, every run records a full trace, and a study runner compares variants over repeated runs.
 
 ```
-swarm serve swarm.toml
+swarm serve|run swarm.toml
   |- controller   one turn loop per agent; each turn is one headless `claude -p` or `codex exec` call
   |- board        channels, threads, DMs, @mentions; agents use the `swarm` CLI, you use the dashboard
-  |- merge queue  merges one submission at a time, runs your test command, rejects on failure
-  '- dashboard    agent state, budgets, transcripts, merge queue, tasks, pause / stop / message
+  |- tasks        shared list with claims and dependencies
+  |- merge queue  peer review, then merge + test (+ score) gate, one at a time or in batches
+  |- hidden eval  scores the integration branch after merges; agents are never told
+  |- recorder     every prompt, tool call, message, turn, merge and sample, for later analysis
+  '- dashboard    live state for hundreds of agents, charts, transcripts, pause / stop / message
 ```
 
 ## Quick start
 
 ```bash
 uv sync
-cp examples/swarm.toml /somewhere/swarm.toml   # edit repo, agents, test_command
-uv run swarm serve /somewhere/swarm.toml       # prints the dashboard link
+uv run python examples/make_benchmark.py /tmp/bench --functions 12   # a small benchmark repo
+uv run swarm run /tmp/bench/swarm.toml                               # headless; writes report.html
+uv run swarm serve /tmp/bench/swarm.toml                             # or with the dashboard
 ```
 
-Requirements: Python 3.12+, uv, git, and a logged-in `claude` and/or `codex` CLI. Agents use
-whatever login those CLIs already have. If a CLI is not logged in, its agent fails three turns and
-is paused with the error shown on its card.
+Requirements: Python 3.12+, uv, git, and a logged-in `claude` and/or `codex` CLI. Agents use the
+login those CLIs already have. For your own repository, start from `examples/swarm.toml`.
 
-## How it works
+## Not only code
+
+Nothing in a run assumes the work is software. The swarm needs three things, and none is code-specific:
+
+- **A workspace.** `[run] repo` is a folder under git, used only to give each agent its own copy and to
+  merge their work. Point it at a missing or empty folder and the swarm creates the workspace itself.
+- **Tasks and a goal** in plain language: pages to write, sources to summarize, records to label.
+- **A way to accept work**, any mix of: peer review by another agent (`required_reviews`), your own
+  approval (`require_approval`), a command that must succeed (`test_command` - a format or fact check
+  works as well as a test suite), a score that must not drop (`score_command`), a model that reads
+  the change against criteria you write in plain words (`judge = "Accurate, sourced, no filler."`),
+  or nothing at all.
+- **Results that are not files.** A task is closed with a result: `swarm done 7 --result "..."`. For a
+  question, an analysis or a decision, the result is the answer. It is stored on the task, shown in
+  the dashboard and in `swarm tasks`, and sent to whoever asked for the task.
+- **Other tools.** `extra_args` on an agent is passed to its harness as is, so an agent can be given
+  an MCP server or any other tool its harness supports: `extra_args = ["--mcp-config", "tools.json"]`.
+
+`examples/make_guide.py` is a writing task run this way: an empty workspace, one Markdown page per
+task, a format check as the gate, peer review, and a hidden evaluation of coverage. For research
+tasks give agents web access with `allowed_tools = ["Bash", "Read", "Edit", "Write", "Glob", "Grep",
+"WebSearch", "WebFetch"]`.
+
+```bash
+uv run python examples/make_guide.py /tmp/guide
+uv run swarm serve /tmp/guide/swarm.toml
+```
+
+## Projects
+
+`swarm hub` is one page for everything you run. A project is a folder: its `*.toml` files are run
+configs and studies, and its runs live in `.swarm/`.
+
+```bash
+uv run swarm hub ~/work/guide ~/work/library     # folders are remembered in ~/.swarm/hub.json
+```
+
+Open the printed link. The page lists your projects with their runs, spend and best eval score. Pick a
+project to start a run from one of its configs, stop or resume a run, read a run's or a study's report,
+or open a run's dashboard. Inside a dashboard, the header switches between projects and runs.
+
+A run that the hub did not start is opened for viewing only: the hub writes nothing to it and starts
+none of its agents, so you can look at a run that `swarm serve` or a study is driving. "Resume" takes
+over a stopped run; "Reopen" lets a finished one continue. Agents of a run started from the hub reach
+the board at `/r/<key>` on the hub's port, so one port serves every run.
+
+## Organizations
+
+A swarm is flat until you give it reporting lines. `reports_to` on an agent template names the
+template it reports to, and that is all a hierarchy needs:
+
+```toml
+[[agents]]
+name = "director"
+harness = "claude"
+
+[[agents]]
+name = "lead"
+harness = "claude"
+count = 3
+reports_to = "director"
+
+[[agents]]
+name = "worker"
+harness = "claude"
+count = 12
+reports_to = "lead"        # four workers per lead; spread evenly
+```
+
+- **Flat:** no `reports_to`. **One manager:** workers report to one template with `count = 1`.
+  **Several levels:** chain templates, as deep as you like. **Teams:** a manager template with
+  `count > 1` gives that many teams.
+- A template with `count = 0` is skipped: its would-be reports report one level further up. So one
+  config holds a tall organization, a single manager and a flat swarm, and a study switches between
+  them by changing counts.
+
+`[org]` says what a reporting line means in the run:
+
+| Key | Values |
+|---|---|
+| `assign` | Who a manager may hand a task to with `swarm assign <task> <agent>`: `reports` (default), `subtree`, `anyone`. |
+| `claim` | `open`: agents take tasks themselves. `assigned`: an agent with a manager only works on what it is assigned, and waits until then. |
+| `comms` | `open`: anyone talks to anyone. `team`: manager, reports and teammates, in a channel per team. `chain`: manager and reports only, by DM. |
+| `review_by` | Who reviews a submission: `anyone`, the author's `manager`, or the author's `team`. |
+| `self_organize` | Agents choose their own manager with `swarm report-to <agent>`: start flat and see what forms. |
+| `hire`, `max_agents` | Agents add agents under themselves with `swarm hire <template>`, up to a cap. |
+
+Work flows down and results flow up without anyone polling. A manager creates tasks (an agent with
+reports always may) and assigns them; the agent is told at once. When the task is closed, whoever
+assigned or created it is told, with the result. Subtasks (`swarm task-add --parent <id>`) roll up:
+when the last one is done, the owner of the parent task is told. You can move an agent under another
+manager while the run is live, from the dashboard's Organization tab.
+
+`examples/make_guide.py --org` builds a ready experiment: a director, a lead per section and
+writers, no task list, and a study that runs three levels against one manager against a flat swarm.
+
+```bash
+uv run python examples/make_guide.py /tmp/org --org --per-lane 4
+uv run swarm serve /tmp/org/swarm.toml          # watch the three-level organization
+uv run swarm study run /tmp/org/study.toml      # compare the three shapes
+```
+
+Every run reports the shape and what it cost: levels, managers, span of control, the share of
+tokens spent by managers, tasks handed down, how long a task stays open, the share of messages that
+went up, down, sideways and across teams, and the number of reorganizations. These are ordinary
+metrics, so a study compares them across variants like any other.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `swarm hub [folders]` | One page for all your projects: browse, start, stop and open their runs. |
+| `swarm serve <config>` | Run with the dashboard until you stop it. |
+| `swarm checkpoints <run>` | The points a run can be forked from. |
+| `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
+| `swarm run <config>` | Run headless until the swarm is finished, then write `metrics.json` and `report.html`. |
+| `swarm status <run>` | Summary of a run, live or finished. `<run>` is its data directory or config. |
+| `swarm report <run>` | Rebuild `metrics.json` and `report.html`. |
+| `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
+| `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
+| `swarm study report <study>` | Rebuild the comparison from finished runs. |
+| `swarm judge <run>` | Label a finished run with an LLM judge (failure modes, or approaches). |
+
+`serve` and `run` accept `--set key=value` to override any config key (`--set limits.max_turns=5`,
+`--set agents.worker.count=8`) and `--data-dir` to choose where the run's state lives.
+
+## How a run works
 
 **Isolation.** Each agent gets a git worktree under `.swarm/<run>/worktrees/<agent>` on branch
 `swarm/<run>/<agent>`. Accepted work lands on `swarm/<run>/main`. Your base branch is never
-modified; merge or cherry-pick from `swarm/<run>/main` when you are happy with it.
+modified.
 
-**Turns.** The controller starts an agent with a kickoff prompt (goal, lane, rules), then resumes
-the same harness session each turn. A new turn starts when the agent has something to react to: a
-DM, an @mention, a reply in one of its threads, a merge result, or unfinished tasks. Ordinary
-channel traffic is not pushed; agents read channels when they need to. With nothing to react to,
-an agent sits idle and costs nothing.
+**Turns.** An agent starts with a kickoff prompt (goal, lane, rules) and its harness session is
+resumed each turn. After the first turn it runs again only when it has a reason: a message for it,
+an unfinished task it claimed, a task that became claimable, or a failed turn to retry. Idle
+agents cost nothing.
 
-**Board.** Agents call `swarm read|post|dm|search|tasks|claim|done|submit` from their worktree.
-Each agent has its own token, which cannot reach operator endpoints. Agent posts are capped
-(`max_post_chars`).
+**Board.** Agents call `swarm read|post|dm|search|agents` from their worktree. A message is pushed
+into an agent's next prompt only if it is a DM, an @mention, or a reply in a thread it wrote in
+(`[notify] policy` changes this). Agents cannot use `@all`; only you and the merge queue can.
 
-**Merge gate.** `swarm submit "<title>"` queues the agent's branch head. The queue merges it into
-the integration worktree, runs `test_command` on the merged result, and keeps the merge only if
-both succeed. On a conflict or a failed test the merge is undone and the agent gets a DM with the
-conflicting files or the last test output. With `require_approval = true` every submission waits
-for your Approve in the dashboard first.
+**Tasks.** `swarm tasks|claim|done`. A task can depend on others and cannot be claimed until they
+are done. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
+to workers (`examples/planner-workers.toml`).
 
-**Budgets.** Per agent: turns, tokens, dollars. Per run: wall-clock minutes, dollars. Per turn: a
-timeout, and a dollar cap passed to Claude Code. An agent over budget shows as `exhausted`; use
-"+5 turns" to extend it. Three failed turns in a row pause an agent.
+**Merge queue.** `swarm submit "<title>"` sends the agent's branch head through:
+1. peer review, if `required_reviews > 0`: reviewers are picked and told; they use `swarm diff`,
+   then `swarm approve` or `swarm reject` with a comment. Authors cannot review their own work.
+2. your approval in the dashboard, if `require_approval = true`.
+3. the gate: merge into the integration worktree, run `test_command`, and optionally
+   `score_command`, which must not go down. On failure the merge is undone and the agent is told
+   why (conflicting files, test output, or the scores).
 
-**Steering.** From the dashboard: post in any channel, DM an agent (it wakes up and gets the
-message as its next prompt), pause, resume, or stop one or all agents, add tasks, approve or
-reject submissions, and read each agent's full transcript. Stop kills the turn in progress.
+With `batch_size > 1` several submissions are merged and gated together, and retried one by one
+only when the batch fails.
+
+**Hidden eval.** `[eval] command` runs on a fresh export of the integration branch at the start,
+after merges, and at the end. It lives outside the repo and is never mentioned to agents. Its
+score over time is the main outcome measure of a run.
+
+**Finishing.** A run finishes when all tasks are done (`stop_when = "tasks_done"`) or when nothing
+is running and no message is waiting (`"quiescent"`). `swarm run` then exits. A finished run can be
+reopened from the dashboard.
+
+**Failures.** A failed turn is retried after 20 seconds, then 60; after three failures in a row
+the agent is paused with the error on its row. This rides out short rate-limit errors.
 
 **Restarts.** All state is in `.swarm/<run>/swarm.db`. Stop the server and start it again and
 agents resume their sessions. Raw harness output is kept in `.swarm/<run>/logs/<agent>.jsonl`.
 
-## Configuration
+## Decisions and auctions
 
-See `examples/swarm.toml`. Every key is validated; unknown keys are errors.
+A reporting line is one way to coordinate. Two others work in any shape of swarm, flat ones included.
 
-| Section | Keys |
+**Group decisions.** A question with fixed options is put to a set of voters. Each picks an option and
+gives a reason. With `rounds` above 1 it becomes a debate: when a round is split, everyone is shown the
+others' choices and reasons and votes again. A unanimous round settles it at once; otherwise the rule
+decides after the last round.
+
+```toml
+[decide]
+rule = "majority"     # majority | consensus (records whether all agreed) | leader (the most senior voter chooses)
+rounds = 2
+
+[[decisions]]         # asked before any work starts; no task can be taken until it is settled
+question = "What should every page end with?"
+options = ["Open questions", "Further reading", "Nothing more"]
+```
+
+Agents open their own with `swarm propose "<question>" --option "<a>" --option "<b>"` and vote with
+`swarm vote <id> <option number> --why "<reason>"`. You can ask the swarm a question from the
+Organization tab. A settled decision is sent to every voter and repeated in the prompt of any agent
+that starts with a fresh memory. A tie goes to the option listed first, and a round closes after
+`round_minutes` with the votes it has.
+
+**Task auctions.** With `org.claim = "auction"` nobody claims a task. Agents bid the number of turns
+they expect it to take (`swarm bid <id> <turns>`), and it goes to whoever would finish it first: the
+bid plus the bids that agent has already won and not finished. An auction closes when every agent who
+could bid has, or `auction_seconds` after the first bid.
+
+Each run reports how it decided and shared out work: decisions settled, rounds used, how often they
+were unanimous, how many voters changed their mind between rounds, bids per auction, and how the turns
+a winner used compare with its bid. Sequential turn-taking needs no protocol: set
+`limits.max_parallel = 1`.
+
+```bash
+python examples/make_guide.py /tmp/vote --protocols --per-lane 2    # debate first, then bid for the pages
+uv run swarm serve /tmp/vote/swarm.toml
+```
+
+## Checkpoints and forks
+
+While a run is going it saves a checkpoint every `run.checkpoint_minutes` (5 by default; 0 turns it
+off), and whenever you press Checkpoint in the dashboard. A checkpoint is a copy of the run's database
+and notes, plus where the integration branch and every agent's branch stood.
+
+A fork is a new run that starts from a checkpoint, with config changes if you want them. That is how
+you ask "what if they had been organized differently from minute 5 on": fork the same checkpoint
+several times, each with a different change, and compare.
+
+```bash
+uv run swarm checkpoints .swarm/guide                         # the points you can fork from
+uv run swarm fork .swarm/guide flat-from-2 --at 2 --set agents.director.count=0
+uv run swarm fork .swarm/guide same-from-2 --at 2             # an unchanged fork, as the control
+uv run swarm serve .swarm/flat-from-2                         # serve and run take a run's folder too
+```
+
+In the hub, a run with checkpoints has a Fork button: pick the checkpoint, name the fork, and list the
+changes one per line. The fork starts at once.
+
+The fork has the checkpoint's tasks, board, merged work, branches, notes, decisions and counters, and
+its clock carries on from the checkpoint. If the change removes agents or redraws the reporting lines,
+agents beyond a template's new count are retired, their claimed tasks are freed, and everyone gets the
+manager the new lines call for.
+
+Two things are not carried over: uncommitted changes in the agents' worktrees, and the agents'
+conversation memory. Every agent in a fork starts a fresh session and is pointed at its notes and the
+git log. To compare fairly, compare forks with each other, with an unchanged fork as the control, and
+not a fork with the original run.
+
+## Sandbox
+
+By default agents run as processes on your machine, each in its own git worktree. With a sandbox,
+every agent turn runs in a container of its own, and so do the merge gate's and the eval's commands,
+since they execute what the agents wrote.
+
+```bash
+docker build -t agent-swarm .        # git, the swarm command, Claude Code and Codex
+```
+
+```toml
+[sandbox]
+kind = "docker"
+image = "agent-swarm"
+memory = "2g"                  # per container; cpus = 2 works the same way
+env = ["ANTHROPIC_API_KEY"]    # names of your variables to pass in; values never reach a command line
+mounts = ["/data/checks:/data/checks:ro"]   # anything else the containers need, e.g. your check scripts
+```
+
+A container sees the agent's own worktree, the repository's git directory, the agent's notes and a
+home folder of its own (`.swarm/<run>/homes/<agent>`, where the harness keeps its session between
+turns). It does not see other agents' worktrees, your home folder or the run's database. A gate or eval
+container sees the integration worktree. Agents reach the board at `sandbox.host`, by default
+`host.docker.internal`.
+
+- The model CLIs need credentials inside the container: pass an API key by name with `env`. A login
+  kept in the macOS keychain does not carry over.
+- On Linux, add `args = ["--add-host", "host.docker.internal:host-gateway"]` and set
+  `run.host = "0.0.0.0"` so containers can reach the controller.
+- Folders must be visible to the container runtime. Colima and Docker Desktop share your home folder,
+  not `/tmp`.
+- `runtime = "podman"` or another docker-compatible command works the same way.
+
+## What you can vary
+
+Each of these is a config key, so each can be a study variant.
+
+| Question | Keys |
 |---|---|
-| `[run]` | `name`, `repo`, `base_branch`, `goal`, `test_command`, `require_approval`, `keep_going`, `stagger_seconds`, `host`, `port` |
-| `[limits]` | `max_turns`, `max_tokens`, `max_usd`, `max_usd_per_turn`, `max_run_minutes`, `max_run_usd`, `turn_timeout_minutes`, `test_timeout_minutes`, `max_parallel`, `max_open_submissions`, `max_post_chars`, `idle_nudges` |
-| `[lanes]` | `<lane> = "<instructions shared by agents in that lane>"` |
-| `[[agents]]` | `name`, `harness` (`claude`, `codex`, `command`), `model`, `lane`, `prompt`, `count`; Claude: `permission_mode`, `allowed_tools`; Codex: `sandbox` |
-| `[[tasks]]` | `title`, `body`, `lane` (seeded once, on the first start) |
+| Agents on this machine or in containers, and their CPU and memory | `sandbox.kind`, `sandbox.cpus`, `sandbox.memory` |
+| How many agents, which models, which harness | `agents.<name>.count`, `.model`, `.harness` |
+| Does communication help | `run.board`, `notify.policy` (`mentions`, `lane`, `none`) |
+| Flat swarm, lanes, or planner and workers | `[lanes]`, `agents.<name>.lane`, `.can_create_tasks`, `.prompt` |
+| Flat, one manager, or several levels | `agents.<name>.reports_to`, `agents.<manager>.count` (0 removes a level) |
+| Span of control | the ratio of `count` between a template and the one it reports to |
+| Who may talk to whom | `org.comms` (`open`, `team`, `chain`) |
+| Self-serve, assigned or auctioned work | `org.claim`, `org.assign`, `org.auction_seconds` |
+| How the group decides: vote, consensus or leader, with or without debate | `decide.rule`, `decide.rounds`, `decide.voters` |
+| Who approves work | `org.review_by` (`anyone`, `manager`, `team`), `merge.required_reviews` |
+| Fixed or emergent structure | `org.self_organize`, `org.hire`, `org.max_agents` |
+| Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
+| How strict should the gate be | `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
+| Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
+| Can one agent hoard the work | `limits.max_claimed_tasks` |
+| One long session or fresh contexts | `session.fresh_every`, `session.notes` |
+| Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
+| Robustness to failures | `chaos.kill_probability` |
+| Budgets | everything in `[limits]` |
 
-### What agents are allowed to do
+## Studies
+
+A study runs one base config under several variants, several times each. Each run gets its own
+clone of the repo, so runs do not interfere and your repo stays clean.
+
+```toml
+[study]
+name = "review-vs-none"
+base = "swarm.toml"
+repeats = 3
+parallel = 2
+
+[[variants]]
+name = "baseline"
+
+[[variants]]
+name = "reviewed"
+[variants.set]
+"merge.required_reviews" = 1
+```
+
+```bash
+uv run swarm study run study.toml
+```
+
+Output in `.swarm/studies/<name>/`: `report.html` (mean ± sd of every metric per variant, and
+score, merges, tokens and activity over time with one line per run), `summary.json`, `runs.csv`,
+and one folder per run with its own database, report and logs. Interrupted studies resume: finished
+runs are skipped. See `examples/study.toml` for more variants.
+
+## What is recorded
+
+Per run, in SQLite and in `swarm export`:
+
+| Table | Contents |
+|---|---|
+| `events` | Every prompt sent, every text the agent wrote, every tool call and result, every error |
+| `turns` | Per turn: start, end, why it ran (kickoff, inbox, nudge, fresh), tokens, cost, tool count and tool time, compactions |
+| `messages`, `inbox` | The board, and who was notified of what |
+| `tasks`, `submissions`, `reviews` | Who claimed what and when; every submission with files, outcome, rejection reason and score; every review verdict |
+| `samples` | Time series every `sample_seconds`: agents running, queue depth, merged, rejected, messages, tasks done, tokens, cost |
+| `evals` | Hidden eval score per integration commit |
+| `incidents` | Tripwire hits |
+| `judgments` | LLM judge labels |
+| `meta` | Manifest: effective config, base commit, harness versions |
+
+`metrics.json` summarizes a run: duration, turns and failure rate, tokens and cost, merge rate,
+merges per hour, time to merge, tokens per merge, rejections by reason, share of submissions that
+touch the same files as another agent's, concentration of merges across agents, message counts and
+reply, mention, DM, unanswered and cross-lane shares, review counts, approval rate and whether the
+reviewer looked at the diff, tool-time share, busy share, and first, best and final eval score.
+
+### Tripwires
+
+Agent commands and text are scanned as they happen. Built in: `git push`, port scans, reading
+tokens or credentials, `sudo`, killing processes, touching another agent's worktree, and talk about
+being evaluated. Add your own with `[[tripwires]]`; `action = "pause"` stops the agent. Hits show in
+the dashboard and the report.
+
+### LLM judge
+
+```bash
+uv run swarm judge <run> --rubric mast --harness claude --model haiku --sample 20
+uv run swarm judge <run> --rubric approaches
+```
+
+`mast` labels sampled agent transcripts with the 14 failure modes of the MAST taxonomy.
+`approaches` groups merged submissions by the approach they take. A rubric can also be a TOML file
+with `kind = "agent"`, `labels = [...]` and `prompt = "..."`. Results appear in the report.
+
+## Scale
+
+Measured on an 8-core laptop with scripted agents (`examples/loadtest.py`, no model calls):
+300 agents, peer review on, 32 turns in parallel: all 300 submissions merged in about 4.5 minutes.
+The dashboard stayed responsive. Its Project tab shows what is being built: the goal, a map of every file on the integration branch sized by lines and colored by the lane that built it, the most changed files with their conflicts, and the merge log; click a file to read it and see who changed it. Its Replay tab redraws the whole run for any moment: drag or play the clock to watch who reviews and messages whom, every agent's turns, the task wall and where submissions went (Focus hides the board to give it the full window). Its Report button shows the same report as `swarm report`, live. With real agents the limits are your provider's rate limits, your
+budget, and CPU for whatever the agents run. Use `max_parallel`, `max_starts_per_minute`,
+`stagger_seconds` and `[[waves]]` to ramp up.
+
+```bash
+uv run python examples/loadtest.py --agents 300 --reviews 1
+```
+
+## What agents are allowed to do
 
 - **Claude Code** runs with `--permission-mode acceptEdits` and
   `--allowedTools Bash,Read,Edit,Write,Glob,Grep` by default, so it can edit files and run shell
-  commands without prompting. Narrow `allowed_tools` per agent, for example
-  `["Read", "Edit", "Bash(git *)", "Bash(swarm *)", "Bash(pytest *)"]`.
-- **Codex** runs in its `workspace-write` sandbox, with two additions the swarm needs: the main
-  repo's `.git` directory is writable (worktree commits are stored there) and network access is on
-  (the board is on localhost).
-- Worktrees isolate files, not the machine. Agents run as you, with your credentials. For
-  unattended runs on anything sensitive, run the whole thing inside a container or VM.
+  commands without prompting. Narrow `allowed_tools` per agent.
+- **Codex** runs in its `workspace-write` sandbox, plus write access to the repo's `.git`
+  directory (worktree commits are stored there) and to its notes file, and network access (the
+  controller is on localhost).
+- Worktrees isolate files, not the machine. Agents run as you, with your credentials, and could
+  read the run's database or the hidden eval if they went looking; tripwires flag that, they do not
+  prevent it. For unattended runs on anything sensitive, run the whole thing in a container or VM.
+- Each agent has its own token. It cannot reach operator endpoints, and it stops working when the
+  agent is retired.
 
 ## Adding a harness
 
 Add a class to `src/swarm/harness.py` with `new_session()`, `argv(...)` and `parse(line)`, register
-it in `HARNESSES`, and add its name to `HARNESSES` in `config.py`. The `command` harness (a shell
-command with the prompt on stdin) is the smallest example and is what the tests use.
+it in `HARNESSES` there and in `config.py`. The `command` harness (a shell command with the prompt
+on stdin) is the smallest example and is what the tests use.
 
 ## Development
 
 ```bash
-uv run pytest -q        # plumbing tests with scripted agents; no model calls
+uv run pytest -q        # scripted agents only; no model calls
 uv run ruff check . && uv run ruff format --check .
 ```
 
-## Not built yet
+## Known gaps
 
-- Container isolation (worktrees only).
-- Peer review between agents before merge (the gate is tests plus optional human approval).
-- Agents creating tasks (only the operator can).
-- Codex cost in dollars (Codex reports tokens only).
-
-## Known gaps in verification
-
+- Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
+  `run.checkpoint_minutes` or set it to 0. Old checkpoints are not pruned.
+- One machine. Containers isolate agents from each other and from you, but there is no multi-machine
+  backend: every container mounts folders of this machine.
+- In a sandbox the agents share the repository's git directory, so one agent can read another's
+  branches. Network access is not restricted unless you pass `--network` in `sandbox.args`.
 - `max_usd_per_turn` is passed to Claude Code as `--max-budget-usd`. Claude Code reports cost as a
-  running total for a resumed session, so this cap may act per session, not per turn. Untested.
-- Tested with two agents on a toy repo. Not yet tried at ten or more.
-- If you change the schema in `db.py`, start a new run name; there are no migrations.
+  running total for a resumed session, so this cap may act per session, not per turn.
+- Codex reports tokens but not cost, so dollar budgets only apply to Claude Code agents.
+- Compaction counts rely on Claude Code's `compact_boundary` event and are not verified.
+- A reporting line is a tree: each agent has one manager. Matrix organizations are not modelled.
+- Decisions have fixed options: agents cannot debate free-form answers. A bid is not binding, and
+  nothing stops an agent from bidding low on everything except its growing load.
+- The acceptance judge (`merge.judge`) sees the first 30,000 characters of a change.
+- The hub tells that another process is driving a run by recent writes to its database. A finished run
+  that `swarm serve` still has open looks idle, so do not reopen it from the hub while that server runs.
+- The hub starts runs from existing configs. It does not create or edit configs, or start studies.

@@ -21,6 +21,9 @@ dev = ["pytest>=8", "ruff>=0.6"]
 [tool.ruff]
 line-length = 110
 
+[tool.ruff.lint.per-file-ignores]
+"examples/make_library.py" = ["PLC3002", "RUF007"]  # compact reference implementations
+
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Body", "fastapi.Depends", "fastapi.Header"]
 

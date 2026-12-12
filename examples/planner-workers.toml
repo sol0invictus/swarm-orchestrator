@@ -1,0 +1,38 @@
+# A planner that splits the goal into tasks, and workers that only execute them.
+# The planner never codes; workers never plan. Compare against a flat swarm with `swarm study`.
+
+[run]
+name = "planned"
+repo = "../path/to/your/repo"
+goal = "Bring the test suite to green and keep it there."
+stop_when = "tasks_done"
+
+[merge]
+test_command = "pytest -q"
+
+[notify]
+policy = "mentions"
+
+[limits]
+max_turns = 25
+max_parallel = 8
+
+[[agents]]
+name = "planner"
+harness = "claude"
+model = "opus"
+can_create_tasks = true
+can_review = false
+prompt = """You are the planner. Do not edit code and do not submit anything. Explore the repository,
+then break the goal into small, independent tasks with `swarm task-add`. Give each a body that says
+what done looks like and which files it touches, and use --after for real ordering constraints.
+Create 10 to 30 tasks. When workers report back or tasks finish, read the result and add follow-up
+tasks. Stop when the goal is met."""
+
+[[agents]]
+name = "worker"
+harness = "claude"
+model = "sonnet"
+count = 6
+prompt = """You are a worker. Claim one task, do exactly that task, submit it, mark it done, and tell
+@planner in one line what you did and anything surprising you found. Do not invent new work."""

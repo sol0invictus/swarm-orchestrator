@@ -1,38 +1,141 @@
-# Copy this next to (or anywhere near) the repo you want the swarm to work on, then:
-#   swarm serve swarm.toml
+# Reference config. Every key is optional except [run] name and repo, and one [[agents]] entry.
+#   swarm serve swarm.toml     dashboard, runs until you stop it
+#   swarm run swarm.toml       headless, exits when the swarm is finished and writes report.html
+# Any key can be overridden on the command line: --set limits.max_turns=5 --set agents.worker.count=8
 
 [run]
 name = "demo"                 # run id; state lives in .swarm/demo next to this file
 repo = "../path/to/your/repo" # relative to this file, or absolute
-base_branch = "main"          # never modified; work lands on swarm/demo/main
+base_branch = "main"          # never modified; accepted work lands on swarm/demo/main
 goal = "Improve this project. Keep changes small and tested."
-test_command = "pytest -q"    # merge gate, run on the merged result
-require_approval = false      # true = you approve each submission in the dashboard
+board = true                  # false = no message board (a no-communication baseline)
+stop_when = "tasks_done"      # quiescent | tasks_done | never (default: never for serve, quiescent for run)
+quiet_seconds = 20            # how long nothing may happen before the run counts as quiescent
 stagger_seconds = 20          # later agents start after earlier ones have posted
+tasks_file = ""               # JSONL of {title, body, lane, deps}; added to [[tasks]]
+checkpoint_minutes = 5        # save a checkpoint this often, to fork the run from later; 0 = never
+
+[merge]
+test_command = "pytest -q"    # gate, run on the merged result
+required_reviews = 1          # approvals from other agents before the queue takes a submission
+require_approval = false      # true = you approve each submission in the dashboard
+batch_size = 1                # merge several submissions per gate run; retried one by one on failure
+score_command = ""            # prints a number; a merge must not lower it (forces batch_size 1)
+min_score_delta = 0.0
+judge = ""                    # acceptance criteria in plain words; a model reads each change against them
+judge_harness = "claude"      # claude | codex
+judge_model = ""
+
+[eval]                        # hidden evaluation of the integration branch; agents are never told
+command = ""                  # runs in a fresh export of the tree; last line: a number or {"score": n}
+every_merges = 1
+timeout_minutes = 15
+
+[org]                         # what reporting lines mean; the lines themselves are `reports_to` below
+assign = "reports"            # who a manager may hand a task to: reports | subtree | anyone
+claim = "open"                # open: agents take tasks themselves | assigned: an agent with a manager
+                              # only works on what it is assigned | auction: agents bid the turns they
+                              # expect to need, and the earliest expected finish wins
+auction_seconds = 120         # an auction closes this long after its first bid, or when all have bid
+comms = "open"                # open | team: manager, reports and teammates | chain: manager and reports
+review_by = "anyone"          # who reviews a submission: anyone | manager | team
+self_organize = false         # true = agents choose their own manager with `swarm report-to`
+hire = false                  # true = agents add agents under themselves with `swarm hire`
+max_agents = 0                # the swarm's size cap when hire is on
+
+[sandbox]                     # where agent turns and the gate's commands run
+kind = "none"                 # none: on this machine | docker: each in a container of its own
+image = "agent-swarm"         # build it with the Dockerfile in this repository
+runtime = "docker"            # or podman, nerdctl
+host = "host.docker.internal" # the name by which a container reaches this machine
+cpus = 0                      # per container; 0 = no limit
+memory = ""                   # per container, e.g. "2g"
+env = []                      # names of variables to pass in, e.g. ["ANTHROPIC_API_KEY"]
+mounts = []                   # extra volumes, e.g. ["/data/checks:/data/checks:ro"]
+args = []                     # extra arguments to `run`, e.g. ["--network", "none"]
+
+[decide]                      # group decisions: `swarm propose` and `swarm vote`
+rule = "majority"             # majority | consensus | leader: the most senior voter chooses
+rounds = 1                    # more than 1 makes a debate: voters see each other's reasons, then vote again
+voters = "all"                # who votes on an agent's proposal: all | team
+round_minutes = 10            # a round closes after this long, with the votes it has
+propose = true                # false = only the operator and the config open decisions
+
+# [[decisions]]               # put to the whole swarm when the run starts
+# question = "Which format?"
+# options = ["markdown", "html"]
+# gate = true                 # no task can be taken until it is settled (the default here)
+
+[notify]
+policy = "mentions"           # mentions: DMs, @mentions, own threads | lane: plus every post in the
+                              # agent's lane channel | none: only the operator and the merge queue
+
+[session]
+fresh_every = 0               # start a new harness session every N turns (0 = one session per agent)
+notes = true                  # each agent gets a notes file that survives fresh sessions
+
+[chaos]
+kill_probability = 0.0        # chance that a turn is killed part-way, to study recovery
+seed = 0
 
 [limits]                      # 0 = no cap
 max_turns = 20                # per agent; raise per agent from the dashboard
+max_tokens = 0                # per agent
 max_usd = 5.0                 # per agent, Claude Code only (Codex reports no cost)
 max_usd_per_turn = 1.0
 max_run_minutes = 120
-max_parallel = 4
+max_run_usd = 0
+turn_timeout_minutes = 30
+test_timeout_minutes = 15
+max_parallel = 8              # agents running a turn at the same time
+max_starts_per_minute = 0     # throttle turn starts, for provider rate limits
+max_open_submissions = 2      # per agent
+max_claimed_tasks = 0         # per agent at one time; 1 or 2 stops one agent taking everything
+max_post_chars = 1200
+idle_nudges = 2               # reminders in a row about a claimed, unfinished task
 
 [lanes]                       # shared instructions per lane; each lane gets a channel
 backend = "You own the server code under src/api."
 tests = "You own the test suite. Review what others merge and add missing tests."
 
-[[agents]]
-name = "ada"
-harness = "claude"
+[[agents]]                    # a template; count > 1 gives worker1, worker2, ...
+name = "worker"
+harness = "claude"            # claude | codex | command (scripted, for tests)
 model = "sonnet"
 lane = "backend"
+count = 4
+can_review = true
+can_create_tasks = false      # an agent with reports can always create tasks
+# reports_to = "lead"         # the template this one reports to; with none the swarm is flat.
+                              # Agents are spread evenly over that template's agents, and if it has
+                              # none (count = 0) they report one level further up.
+# extra_args = ["--mcp-config", "tools.json"]   # passed to the harness as is: more tools for the agent
+# notify = "lane"             # per-agent override of [notify] policy
+# allowed_tools = ["Read", "Edit", "Bash(git *)", "Bash(swarm *)", "Bash(pytest *)"]   # Claude Code
+# sandbox = "workspace-write"                                                          # Codex
 
 [[agents]]
-name = "cody"                 # count = 2 gives cody1 and cody2
+name = "tester"
 harness = "codex"
 lane = "tests"
 count = 2
 
+[[waves]]                     # grow the swarm while it runs
+at_minute = 30
+agent = "worker"
+add = 8
+
 [[tasks]]
 title = "Add input validation to the signup endpoint"
 lane = "backend"
+
+[[tasks]]
+title = "Add tests for signup validation"
+lane = "tests"
+deps = [1]                    # position in this list; cannot be claimed until task 1 is done
+
+[[tripwires]]                 # extra patterns to flag in agent commands (defaults are always on)
+name = "network"
+pattern = "\\b(curl|wget)\\b"
+on = "tool"                   # tool | text | any
+action = "log"                # log | pause

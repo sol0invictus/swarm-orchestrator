@@ -1,151 +1,282 @@
-"""The controller: worktrees, one turn loop per agent, budgets, and the serial merge queue."""
+"""The controller: worktrees, one turn loop per agent, budgets, scaling, and run lifecycle."""
 
 import asyncio
+import json
 import logging
 import os
+import platform
+import random
+import re
 import secrets
-import signal
+import shutil
 import subprocess
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 
-from . import board
+from . import board, org, protocols, sandbox
 from .config import AgentSpec, Config
 from .db import DB
-from .harness import HARNESSES, Parsed
+from .harness import HARNESSES, Parsed, TurnContext
+from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill
 
 log = logging.getLogger(__name__)
-INTEGRATION = "_integration"
 MAX_FAILURES = 3
-
-
-class SwarmError(ValueError):
-    pass
-
-
-def git(cwd: str | Path, *args: str, check: bool = True) -> str:
-    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
-    if check and r.returncode:
-        raise SwarmError(f"git {' '.join(args)} failed: {r.stderr.strip() or r.stdout.strip()}")
-    return r.stdout.strip()
-
-
-async def sh(argv: list[str], cwd: str | Path, timeout: float | None = None) -> tuple[int, str]:
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        cwd=str(cwd),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,
-    )
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-    except TimeoutError:
-        _kill(proc)
-        await proc.wait()
-        return 124, f"timed out after {timeout:.0f}s"
-    return proc.returncode, out.decode(errors="replace")
-
-
-def _kill(proc: asyncio.subprocess.Process) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)  # the harness and every tool process it started
-    except ProcessLookupError:
-        pass
+OTHER_WORKTREE = re.compile(r"/worktrees/([a-z_][a-z0-9_-]*)")
 
 
 class Controller:
-    def __init__(self, cfg: Config, db: DB):
-        self.cfg, self.db = cfg, db
+    def __init__(self, cfg: Config, db: DB, on_finish: Callable[[], None] | None = None):
+        self.cfg, self.db, self.on_finish = cfg, db, on_finish
         self.url = f"http://{cfg.run.host}:{cfg.run.port}"
+        self.rng = random.Random(cfg.chaos.seed or None)
+        self.mq = MergeQueue(cfg, db, self.rng)
+        self.specs: dict[str, AgentSpec] = {}
         self.procs: dict[str, asyncio.subprocess.Process] = {}
-        self.sem = asyncio.Semaphore(cfg.limits.max_parallel)
+        self.loops: dict[str, asyncio.Task] = {}
+        self.aux: list[asyncio.Task] = []
+        self.waiting: set[str] = set()  # agents whose staggered start has not happened yet
         self.failures: dict[str, int] = defaultdict(int)
         self.nudges: dict[str, int] = defaultdict(int)
-        self.jobs: list[asyncio.Task] = []
+        self.retry: set[str] = set()  # agents whose last turn failed
+        self.not_before: dict[str, float] = {}  # back-off after failed turns (rate limits, outages)
+        self.offered: dict[str, set[int]] = {}  # open tasks each agent has already been shown
+        self.tripwires = [(t.name, re.compile(t.pattern), t.on, t.action) for t in cfg.tripwires]
         self.git_dir = git(cfg.run.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.notes_dir = cfg.data_dir / "notes"
+        self.finished = False
+        self.quiet_since: float | None = None
+        self.next_start = 0.0
+        self.sem = asyncio.Semaphore(cfg.limits.max_parallel)
+        self._tasks: tuple[dict, dict] = ({}, {})
+        self._tasks_at = 0.0
 
     # ---- setup -------------------------------------------------------------------------
 
     def setup(self) -> None:
         cfg, db = self.cfg, self.db
-        (cfg.data_dir / "logs").mkdir(parents=True, exist_ok=True)
+        for d in ("logs", "notes"):
+            (cfg.data_dir / d).mkdir(parents=True, exist_ok=True)
         repo, integ = cfg.run.repo, cfg.integration_branch
         if not git(repo, "branch", "--list", integ):
             git(repo, "branch", integ, cfg.run.base_branch)
         git(repo, "worktree", "prune")
-        for name in [INTEGRATION] + [a.name for a in cfg.agents]:
-            path = cfg.worktree(name)
-            if path.exists():
-                continue
-            branch = integ if name == INTEGRATION else cfg.branch(name)
-            if git(repo, "branch", "--list", branch):
-                git(repo, "worktree", "add", str(path), branch)
-            else:
-                git(repo, "worktree", "add", "-b", branch, str(path), integ)
+        self._worktree(INTEGRATION)
         # A restart may have interrupted a merge: put the integration worktree back on its branch head.
-        wt = cfg.worktree(INTEGRATION)
-        git(wt, "merge", "--abort", check=False)
-        git(wt, "reset", "--hard", "HEAD")
+        git(self.mq.wt, "merge", "--abort", check=False)
+        git(self.mq.wt, "reset", "--hard", "HEAD")
+        self.mq.head = git(self.mq.wt, "rev-parse", "HEAD")
         db.x("UPDATE submissions SET status='queued' WHERE status='testing'")
-
-        for a in cfg.agents:
-            db.x(
-                "INSERT INTO agents(name, harness, model, lane, token) VALUES(?,?,?,?,?) "
-                "ON CONFLICT(name) DO UPDATE SET harness=excluded.harness, model=excluded.model, lane=excluded.lane",
-                a.name,
-                a.harness,
-                a.model,
-                a.lane,
-                secrets.token_urlsafe(24),
-            )
         db.x("UPDATE agents SET state='idle' WHERE state='running'")
-        if db.meta("operator_token") is None:
+
+        first = db.meta("operator_token") is None
+        for template, spec in cfg.initial_agents():
+            self._register(template, spec)
+        for row in db.q("SELECT name, spec FROM agents WHERE hold!='retired'"):
+            self.specs[row["name"]] = AgentSpec(**json.loads(row["spec"]))
+        self._worktrees(list(self.specs))
+        if first:
             db.set_meta("operator_token", secrets.token_urlsafe(24))
             db.set_meta("started_at", str(time.time()))
-            for t in cfg.tasks:
-                db.x(
-                    "INSERT INTO tasks(title, body, lane) VALUES(?,?,?)",
-                    t["title"],
-                    t.get("body", ""),
-                    t.get("lane", ""),
+            db.set_meta("run_name", cfg.run.name)
+            db.set_meta("manifest", json.dumps(self._manifest()))
+            ids: list[int] = []
+            for t in cfg.tasks:  # deps in the config are 1-based positions in the task list
+                deps = ",".join(str(ids[int(d) - 1]) for d in t.get("deps", []))
+                ids.append(db.x(
+                    "INSERT INTO tasks(title, body, lane, deps, created) VALUES(?,?,?,?,?)",
+                    t["title"], t.get("body", ""), t.get("lane", ""), deps, time.time(),
+                )[0])  # fmt: skip
+            for d in cfg.decisions:
+                protocols.open_decision(
+                    db, cfg, "human", d["question"], d["options"],
+                    d.get("rule", ""), d.get("rounds", 0), d.get("gate", True),
+                )  # fmt: skip
+        self.finished = db.meta("finished_at") is not None
+
+    def _manifest(self) -> dict:
+        def version(cmd: str) -> str:
+            try:
+                r = subprocess.run(
+                    [cmd, "--version"], capture_output=True, text=True, timeout=20, check=False
                 )
+                return r.stdout.strip().splitlines()[0] if r.stdout.strip() else ""
+            except (OSError, subprocess.TimeoutExpired):
+                return ""
+
+        used = {t.harness for t in self.cfg.templates.values()} - {"command"}
+        return {
+            "config": self.cfg.effective,
+            "base_sha": git(self.cfg.run.repo, "rev-parse", self.cfg.run.base_branch),
+            "harness_versions": {h: version(h) for h in sorted(used)},
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+        }
+
+    def _worktree(self, name: str) -> None:
+        cfg, repo = self.cfg, self.cfg.run.repo
+        path = cfg.worktree(name)
+        if path.exists():
+            return
+        if name == INTEGRATION:
+            git(repo, "worktree", "add", str(path), cfg.integration_branch)
+            return
+        # A new branch off the integration branch; if the branch survives from an earlier start, reuse it.
+        r = subprocess.run(
+            ["git", "-C", repo, "worktree", "add", "-b", cfg.branch(name), str(path), cfg.integration_branch],
+            capture_output=True, check=False,
+        )  # fmt: skip
+        if r.returncode:
+            git(repo, "worktree", "add", str(path), cfg.branch(name))
+
+    def _worktrees(self, names: list[str]) -> None:
+        """Create missing worktrees a few at a time; one by one this takes minutes for hundreds of agents."""
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(self._worktree, names))
+
+    def _register(self, template: str, spec: AgentSpec, boss: str | None = None, by: str = "config") -> None:
+        """A new agent gets a manager: the one given, or the agent of its `reports_to` template with
+        the fewest reports. If that template has no agents, the next level up; if none, nobody."""
+        new = not self.db.agent(spec.name)
+        if new and boss is None:
+            boss = self.manager_for(spec)
+        self.db.x(
+            "INSERT INTO agents(name, template, harness, model, lane, token, spec, notify, boss, created) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET harness=excluded.harness, "
+            "model=excluded.model, lane=excluded.lane, spec=excluded.spec, notify=excluded.notify",
+            spec.name, template, spec.harness, spec.model, spec.lane, secrets.token_urlsafe(24),
+            json.dumps(asdict(spec)), spec.notify or self.cfg.notify.policy, boss or "", time.time(),
+        )  # fmt: skip
+        if new:
+            self._org_change(spec.name, boss or "", by)
+
+    def manager_for(self, spec: AgentSpec) -> str:
+        t, above, boss = org.tree(self.db), spec.reports_to, ""
+        while above and not boss:
+            rows = self.db.q("SELECT name FROM agents WHERE template=? AND hold!='retired'", above)
+            boss = min((r["name"] for r in rows), key=lambda n: len(org.reports(t, n)), default="")
+            above = self.cfg.templates[above].reports_to
+        return boss
+
+    def checkpoint(self, label: str = "") -> dict:
+        """Save the run as it stands, so it can be forked from here later (see fork.py)."""
+        cfg, db = self.cfg, self.db
+        number = int(db.meta("checkpoints", "0")) + 1
+        db.set_meta("checkpoints", str(number))
+        out = cfg.data_dir / "checkpoints" / f"{number:03d}"
+        out.mkdir(parents=True)
+        now = time.time()
+        db.x("VACUUM INTO ?", str(out / "swarm.db"))  # a consistent copy, taken while the run goes on
+        shutil.copytree(self.notes_dir, out / "notes")
+        heads = git(
+            cfg.run.repo,
+            "for-each-ref",
+            "--format=%(refname:short) %(objectname)",
+            f"refs/heads/swarm/{cfg.run.name}/",
+        )
+        refs = {}
+        for line in heads.splitlines():
+            branch, sha = line.split()
+            agent = branch.rsplit("/", 1)[1]
+            refs[INTEGRATION if branch == cfg.integration_branch else agent] = sha
+            # Pinned under its own ref, so the commit survives even if the agent rewrites its branch.
+            git(cfg.run.repo, "update-ref", f"refs/swarm-checkpoints/{cfg.run.name}/{number}/{agent}", sha)
+        info = {
+            "id": number, "ts": now, "label": label, "refs": refs,
+            "minute": round((now - float(db.meta("started_at"))) / 60, 1),
+            "merged": db.val("SELECT COUNT(*) FROM submissions WHERE status='merged'"),
+            "tasks_done": db.val("SELECT COUNT(*) FROM tasks WHERE status='done'"),
+            "agents": db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'"),
+        }  # fmt: skip
+        (out / "checkpoint.json").write_text(json.dumps(info))
+        return info
+
+    def _org_change(self, agent: str, boss: str, by: str) -> None:
+        self.db.x(
+            "INSERT INTO org_changes(ts, agent, boss, by) VALUES(?,?,?,?)", time.time(), agent, boss, by
+        )
+
+    def set_boss(self, agent: str, boss: str, by: str) -> None:
+        """Move an agent under another manager ('' = to the top) while the run is live."""
+        t = org.tree(self.db)
+        if agent not in t or (boss and boss not in t):
+            raise SwarmError("no such agent")
+        if boss == agent or boss in org.subtree(t, agent):
+            raise SwarmError(f"{agent} cannot report to {boss}: that would make a loop")
+        if t[agent] == boss:
+            return
+        self.db.x("UPDATE agents SET boss=? WHERE name=?", boss, agent)
+        self._org_change(agent, boss, by)
+        if by != agent:
+            board.tell(self.db, agent, f"You now report to {boss or 'nobody'} (changed by {by}).")
+        if boss and by != boss:
+            board.tell(self.db, boss, f"{agent} now reports to you.")
 
     async def start(self) -> None:
-        self.jobs = [asyncio.create_task(self._agent_loop(a, i)) for i, a in enumerate(self.cfg.agents)]
-        self.jobs.append(asyncio.create_task(self._merge_loop()))
+        for i, name in enumerate(self.specs):
+            self._launch(name, i * self.cfg.run.stagger_seconds)
+        self.aux = [asyncio.create_task(c) for c in (self.mq.loop(), self.mq.eval_loop(), self._watch())]
+
+    def _launch(self, name: str, delay: float) -> None:
+        self.waiting.add(name)
+        self.loops[name] = asyncio.create_task(self._agent_loop(self.specs[name], delay))
 
     async def stop(self) -> None:
-        for job in self.jobs:
+        jobs = [*self.loops.values(), *self.aux]
+        for job in jobs:
             job.cancel()
         for proc in self.procs.values():
-            _kill(proc)
-        await asyncio.gather(*self.jobs, return_exceptions=True)
+            kill(proc)
+        await asyncio.gather(*jobs, return_exceptions=True)
 
-    # ---- human controls ----------------------------------------------------------------
+    # ---- operator controls -------------------------------------------------------------
 
     def control(self, name: str, action: str) -> None:
-        """pause | resume | stop | reset. `stop` also kills the turn in progress."""
+        """pause | resume | stop | reset | retire. `stop` and `retire` also kill the turn in progress."""
         if not self.db.agent(name):
             raise SwarmError(f"no agent {name}")
         if action == "pause":
-            self.db.x("UPDATE agents SET hold='paused' WHERE name=?", name)
+            self.db.x("UPDATE agents SET hold='paused' WHERE name=? AND hold=''", name)
         elif action == "resume":
             self.failures[name] = self.nudges[name] = 0
-            self.db.x("UPDATE agents SET hold='', note='' WHERE name=?", name)
-        elif action == "stop":
-            self.db.x("UPDATE agents SET hold='stopped' WHERE name=?", name)
+            self.db.x("UPDATE agents SET hold='', note='' WHERE name=? AND hold!='retired'", name)
+        elif action in ("stop", "retire"):
+            self.db.x(
+                "UPDATE agents SET hold=? WHERE name=?", "stopped" if action == "stop" else "retired", name
+            )
+            if action == "retire":  # its reports move up to its own manager
+                for report in org.reports(org.tree(self.db), name):
+                    self.set_boss(report, self.db.agent(name)["boss"], "human")
             if name in self.procs:
-                _kill(self.procs[name])
+                kill(self.procs[name])
         elif action == "reset":  # forget the harness session: the next turn starts from the kickoff prompt
-            self.db.x("UPDATE agents SET session_id='' WHERE name=?", name)
+            self.db.x("UPDATE agents SET session_id='', session_turns=0 WHERE name=?", name)
         else:
             raise SwarmError(f"unknown action {action}")
 
-    # ---- agent turns -------------------------------------------------------------------
+    def reopen(self) -> None:
+        """Let a finished run continue, for example after adding tasks or budget."""
+        self.db.x("DELETE FROM meta WHERE key IN ('finished_at', 'finish_reason')")
+        self.finished, self.quiet_since = False, None
+
+    def scale(self, template: str, count: int, boss: str | None = None, by: str = "human") -> list[str]:
+        """Add `count` more agents from a template while the run is live, optionally under a manager."""
+        if template not in self.cfg.templates:
+            raise SwarmError(f"no agent template {template!r}")
+        have = self.db.val("SELECT COUNT(*) FROM agents WHERE template=?", template)
+        added = self.cfg.expand(template, have + 1, count)
+        self._worktrees([spec.name for spec in added])
+        for i, spec in enumerate(added):
+            self._register(template, spec, boss, by)
+            self.specs[spec.name] = spec
+            self._launch(spec.name, i * self.cfg.run.stagger_seconds)
+        return [s.name for s in added]
+
+    # ---- prompts -----------------------------------------------------------------------
 
     def _exhausted(self, row: dict) -> str:
         lim = self.cfg.limits
@@ -160,100 +291,231 @@ class Controller:
             and time.time() - float(self.db.meta("started_at")) >= lim.max_run_minutes * 60
         ):
             return "run time limit reached"
-        if lim.max_run_usd and self.db.one("SELECT SUM(usd) AS s FROM agents")["s"] >= lim.max_run_usd:
+        if lim.max_run_usd and (self.db.val("SELECT SUM(usd) FROM agents") or 0) >= lim.max_run_usd:
             return "run cost limit reached"
         return ""
 
-    def _kickoff(self, spec: AgentSpec) -> str:
-        cfg = self.cfg
+    def _kickoff(self, spec: AgentSpec, fresh: bool) -> str:
+        cfg, m = self.cfg, self.cfg.merge
         integ = cfg.integration_branch
-        gate = (
-            f"it merges cleanly and `{cfg.run.test_command}` passes"
-            if cfg.run.test_command
-            else "it merges cleanly"
-        )
         lane = f' in lane "{spec.lane}"' if spec.lane else ""
         role = "\n\n".join(p for p in (cfg.lanes.get(spec.lane, ""), spec.prompt) if p)
-        channels = ", ".join(f"#{c}" for c in dict.fromkeys(["general", spec.lane or "general", "merges"]))
+        notes = self.notes_dir / f"{spec.name}.md"
+        o, t = cfg.org, org.tree(self.db)
+        boss, mine, mates = t.get(spec.name, ""), org.reports(t, spec.name), sorted(org.team(t, spec.name))
+        assigned_only = bool(boss) and o.claim == "assigned"
+        rules = []
+        if cfg.run.board:
+            allowed = org.channels(t, spec.name, o.comms)
+            open_to = ["general", spec.lane or "general"] if allowed is None else sorted(allowed)
+            channels = ", ".join(f"#{c}" for c in dict.fromkeys([*open_to, "merges"]))
+            rules.append(f"""- Coordinate on the message board with the `swarm` command, which is on your PATH:
+    swarm read <channel>            recent messages ({channels})
+    swarm post <channel> "<text>"   add --thread <msg id> to reply in a thread
+    swarm dm <agent> "<text>"       the operator is "human"
+    swarm search "<text>"
+    swarm agents                    who is in the swarm, with lane and state
+- Before starting something, read the board so you do not duplicate work, and post a short note on
+  what you are doing. Mention others as @name. Posts are capped at {cfg.limits.max_post_chars} characters.
+- DMs, @mentions and replies in your threads are delivered to you at the start of each turn. Other
+  channel traffic is not; read it. Nobody reads the text you write in your turn: to answer a
+  message use `swarm dm` or `swarm post ... --thread <msg id>`.""")
+            if o.comms != "open":
+                who = (
+                    "your manager, your reports and your teammates"
+                    if o.comms == "team"
+                    else "your manager and your reports"
+                )
+                rules.append(
+                    f"- In this run you can only talk to {who}"
+                    + (
+                        f", by DM or in {channels}."
+                        if o.comms == "team"
+                        else ", by DM. There are no shared channels."
+                    )
+                )
+        else:
+            rules.append("- There is no message board in this run. You cannot talk to the other agents.")
+        if boss or mine or o.self_organize or o.hire:
+            rules.append(
+                "- The organisation: "
+                + (f"you report to {boss}. " if boss else "you report to nobody. ")
+                + (f"Your teammates under the same manager: {', '.join(mates)}. " if boss and mates else "")
+                + (f"You manage: {', '.join(mine)}. " if mine else "")
+                + "`swarm org` shows who reports to whom."
+            )
+        if o.self_organize:
+            rules.append(
+                "- The organisation is yours to shape: `swarm report-to <agent>` makes that agent your "
+                "manager, `swarm report-to none` puts you at the top."
+            )
+        if o.hire:
+            rules.append(
+                f"- You can add agents who report to you: `swarm hire <template> [--count <n>]`. "
+                f"Templates: {', '.join(cfg.templates)}. The swarm is capped at {o.max_agents} agents."
+            )
+        can_add = spec.can_create_tasks or bool(mine)
+        add = (
+            '\n    swarm task-add "<title>" [--body "<text>"] [--lane <lane>] [--after <id,id>] [--parent <id>]'
+            if can_add else ""
+        )  # fmt: skip
+        whom = {"reports": "one of your reports", "subtree": "anyone below you", "anyone": "any agent"}[
+            o.assign
+        ]
+        if mine or o.assign == "anyone":
+            add += f"\n    swarm assign <id> <agent>       hand a task to {whom}"
+        if o.claim == "auction":
+            add += '\n    swarm bid <id> <turns> --why "<text>"   offer to do an open task'
+        taking = (
+            "You do not pick tasks yourself: your manager assigns them to you. With none, tell your manager you are free."
+            if assigned_only
+            else "Tasks are auctioned, not claimed. Bid the number of turns you honestly expect a task to take you. "
+            "It goes to whoever would finish it first, counting the work they already hold, so bid on what "
+            "you are well placed to do. You are told when you win one."
+            if o.claim == "auction"
+            else "Claim a task before working on it. A task that depends on unfinished tasks cannot be claimed yet."
+        )
+        rules.append(f"""- The shared task list:
+    swarm tasks | swarm claim <id> | swarm done <id> --result "<text>"{add}
+  {taking}
+  Close a task with a result: what you did and where it is, or the answer if the task is a question.
+  Whoever assigned or created the task is told, and so is the owner of its parent task when all
+  of its subtasks are done.""")
+        made = protocols.settled(self.db)
+        if cfg.decide.propose or cfg.decisions or made:
+            ask = (
+                '\n    swarm propose "<question>" --option "<a>" --option "<b>"   put a choice to the group'
+                if cfg.decide.propose else ""
+            )  # fmt: skip
+            rules.append(
+                '- Group decisions:\n    swarm decisions | swarm vote <id> <option number> --why "<reason>"'
+                + ask
+                + "\n  You are told when a vote needs you. A settled decision binds everyone, you included."
+                + ("\n  Settled so far: " + "; ".join(made) if made else "")
+            )
+        gate = [
+            f"`{m.test_command}` passes" if m.test_command else "",
+            "it does not lower the project's score" if m.score_command else "",
+            f"a reviewing model finds it meets these criteria: {m.judge}" if m.judge else "",
+        ]
+        gate = " and ".join(["it merges cleanly", *[g for g in gate if g]])
+        by = {"anyone": "Another agent", "manager": "Your manager", "team": "A teammate"}[o.review_by]
+        review = f" {by} must approve it first." if m.required_reviews else ""
+        rules.append(f"""- Commit your work on your own branch only. When a piece of work is ready run: swarm submit "<title>"{review}
+  A merge queue merges it into {integ} only if {gate}. You are told the outcome.
+  After submitting, mark the task done. If it is rejected, fix it and submit again.
+- Pick up others' merged work often with: git merge {integ}
+- Never push, never switch branches, and never touch files outside this worktree.""")
+        if m.required_reviews and spec.can_review:
+            rules.append("""- When you are asked to review a submission: swarm diff <id>, then
+  swarm approve <id> "<what you checked>" or swarm reject <id> "<what is wrong>".
+  Approve only what you have actually checked. `swarm reviews` lists what is waiting.""")
+        if cfg.session.notes:
+            rules.append(f"""- Keep short working notes in {notes} (what you did, decisions, what is left).
+  Your memory may be cleared between turns; that file is what you will have.""")
+        rules.append("- When nothing is left for you to do, say so in one line and stop.")
+        again = (
+            f"\nYou are continuing earlier work with a cleared memory. Read {notes} and `git log` first."
+            if fresh and cfg.session.notes else ""
+        )  # fmt: skip
         return f"""{cfg.run.goal}
 
-You are agent "{spec.name}"{lane}, one of several agents working on this repository at the same time.
-You have your own git worktree (the current directory) on branch {cfg.branch(spec.name)}.
+You are agent "{spec.name}"{lane}, one of several agents working in the same shared workspace at the same time.
+The workspace is a git repository, and the results of the work are files in it, whatever the work is:
+code, documents, data, research notes. You have your own copy (a git worktree, the current directory)
+on branch {cfg.branch(spec.name)}.{again}
 {role}
 
 How the swarm works:
-- Coordinate on the message board with the `swarm` command, which is on your PATH:
-    swarm read <channel>            recent messages ({channels})
-    swarm post <channel> "<text>"   add --thread <msg id> to reply in a thread
-    swarm dm <agent> "<text>"       agents: {", ".join(a.name for a in cfg.agents)}; the operator is "human"
-    swarm search "<text>"
-    swarm tasks | swarm claim <id> | swarm done <id>
-- Before starting something, read the board and the task list so you do not duplicate work. Claim a task
-  before working on it, and post a short note on what you are doing. Mention others as @name.
-- Posts are capped at {cfg.limits.max_post_chars} characters. DMs, @mentions and replies in your threads
-  are delivered to you automatically at the start of each turn. Other channel traffic is not; read it.
-- Commit on your own branch only. When a change is ready run: swarm submit "<title>"
-  A merge queue merges it into {integ} only if {gate}. You are told the outcome.
-  After submitting, mark the task done. If the merge is rejected, fix it and submit again.
-- Pick up others' merged work often with: git merge {integ}
-- Never push, never switch branches, and never touch files outside this worktree.
-- Nobody reads the text you write in your turn. To answer a message, use `swarm dm` or
-  `swarm post ... --thread <msg id>`.
-- When nothing is left for you to do, say so in one line and stop."""
+{chr(10).join(rules)}"""
 
-    def _next_prompt(self, spec: AgentSpec, row: dict) -> tuple[str, list[dict]] | None:
+    def _next_prompt(self, spec: AgentSpec, row: dict) -> tuple[str, list[dict], str] | None:
         name, lim = spec.name, self.cfg.limits
-        notes = board.notifications(self.db, name, row["cursor"])
-        news = (
-            "[swarm] New on the board for you (answer with `swarm dm` or `swarm post --thread`, "
-            "not in your turn text):\n" + "\n".join(board.render(m) for m in notes)
-            if notes
-            else ""
-        )
-        if not row["session_id"]:
-            return "\n\n".join(p for p in (self._kickoff(spec), news) if p), notes
-        mine = self.db.q("SELECT id, title FROM tasks WHERE status='claimed' AND owner=?", name)
-        free = self.db.q("SELECT id, title FROM tasks WHERE status='open' AND lane IN ('', ?)", spec.lane)
-        if notes:
+        notes = board.inbox(self.db, name)
+        mine, free = self._task_view(name, spec.lane)
+        first = row["turns"] == 0
+        if protocols.gating(self.db):
+            free = []  # no task is offered until the swarm has settled its opening decisions
+        if self.cfg.org.claim == "assigned" and row["boss"]:
+            free = []  # this agent only works on what its manager assigns
+            if first and not notes and not mine:
+                return None  # and has nothing to start on until then
+        # After its first turn an agent runs again only for news, for unfinished tasks it claimed
+        # (a few times in a row), or for tasks that became claimable since its last turn.
+        # Anything else would burn turns.
+        new = {t["id"] for t in free} - self.offered.get(name, set())
+        if notes or first or name in self.retry:  # a failed turn is always tried again
             self.nudges[name] = 0
-        elif self.cfg.run.keep_going or ((mine or free) and self.nudges[name] < lim.idle_nudges):
+        elif new or (mine and self.nudges[name] < lim.idle_nudges):
             self.nudges[name] += 1
         else:
             return None
-        parts = [news] if news else []
+        self.offered[name] = {t["id"] for t in free}
+        parts = []
+        if notes:
+            how = (
+                " (answer with `swarm dm` or `swarm post --thread`, not in your turn text)"
+                if self.cfg.run.board else ""
+            )  # fmt: skip
+            parts.append(f"[swarm] New for you{how}:\n" + "\n".join(board.render(m) for m in notes))
         if mine:
             parts.append(
                 "[swarm] Tasks you have claimed: " + "; ".join(f"#{t['id']} {t['title']}" for t in mine)
             )
-        elif free:
+        auction = self.cfg.org.claim == "auction"  # a busy agent can still bid: its load counts against it
+        if free and not first and (auction or not mine):
             parts.append(
-                "[swarm] Open tasks you could claim: " + "; ".join(f"#{t['id']} {t['title']}" for t in free)
+                (
+                    "[swarm] Open tasks you could bid on (swarm bid <id> <turns>): "
+                    if auction
+                    else "[swarm] Open tasks you could claim: "
+                )
+                + "; ".join(f"#{t['id']} {t['title']}" for t in free[:10])
+            )
+        if not row["session_id"]:  # a new harness session: the first turn, or a fresh context
+            return (
+                "\n\n".join([self._kickoff(spec, not first), *parts]),
+                notes,
+                "kickoff" if first else "fresh",
             )
         budget = f" of {lim.max_turns + row['extra_turns']}" if lim.max_turns else ""
         parts.append(
             f"[swarm] Turn {row['turns'] + 1}{budget}. Continue your work, "
             "or reply in one line if there is nothing left for you to do."
         )
-        return "\n\n".join(parts), notes
+        return "\n\n".join(parts), notes, "inbox" if notes else "nudge"
 
-    def _event(self, agent: str, turn: int, kind: str, data: str) -> None:
-        self.db.x(
-            "INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)",
-            time.time(),
-            agent,
-            turn,
-            kind,
-            data,
-        )
+    def _task_view(self, agent: str, lane: str) -> tuple[list[dict], list[dict]]:
+        """(tasks this agent has claimed, open tasks it could claim). One scan of the task table
+        serves every agent for a second, so idle polling stays cheap with thousands of tasks."""
+        if time.time() - self._tasks_at > 1:
+            rows = self.db.q("SELECT id, title, lane, status, owner, deps FROM tasks WHERE status!='done'")
+            done = {r["id"] for r in self.db.q("SELECT id FROM tasks WHERE status='done'")}
+            claimed: dict[str, list[dict]] = defaultdict(list)
+            free: dict[str, list[dict]] = defaultdict(list)
+            for t in rows:
+                if t["status"] == "claimed":
+                    claimed[t["owner"]].append(t)
+                elif t["status"] == "open" and all(int(d) in done for d in t["deps"].split(",") if d):
+                    free[t["lane"]].append(t)
+            self._tasks, self._tasks_at = (claimed, free), time.time()
+        claimed, free = self._tasks
+        return claimed.get(agent, []), free.get("", []) + (free.get(lane, []) if lane else [])
 
-    async def _agent_loop(self, spec: AgentSpec, index: int) -> None:
+    # ---- agent turns -------------------------------------------------------------------
+
+    async def _agent_loop(self, spec: AgentSpec, delay: float) -> None:
         name = spec.name
-        await asyncio.sleep(index * self.cfg.run.stagger_seconds)
+        await asyncio.sleep(delay)
+        self.waiting.discard(name)
         while True:
             try:
                 row = self.db.agent(name)
-                why = "" if row["hold"] else self._exhausted(row)
-                nxt = None if row["hold"] or why else self._next_prompt(spec, row)
+                if row["hold"] == "retired":
+                    return
+                halted = self.finished or bool(row["hold"]) or time.time() < self.not_before.get(name, 0)
+                why = "" if halted else self._exhausted(row)
+                nxt = None if halted or why else self._next_prompt(spec, row)
                 if nxt is None:
                     state = "exhausted" if why else "idle"
                     if (row["state"], row["note"]) != (state, why or row["note"]):
@@ -262,50 +524,94 @@ How the swarm works:
                         )
                     await asyncio.sleep(2)
                     continue
-                async with self.sem:
-                    if not self.db.agent(name)["hold"]:
-                        await self._run_turn(spec, row, *nxt)
+                self.waiting.add(name)  # about to run: not quiescent while queued for a slot
+                try:
+                    async with self.sem:
+                        await self._throttle()
+                        if not self.db.agent(name)["hold"] and not self.finished:
+                            self.waiting.discard(name)
+                            await self._run_turn(spec, row, *nxt)
+                finally:
+                    self.waiting.discard(name)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("agent loop %s", name)
                 await asyncio.sleep(5)
 
-    async def _run_turn(self, spec: AgentSpec, row: dict, prompt: str, notes: list[dict]) -> None:
+    async def _throttle(self) -> None:
+        per_minute = self.cfg.limits.max_starts_per_minute
+        if per_minute:
+            slot = max(self.next_start, time.time())
+            self.next_start = slot + 60 / per_minute
+            await asyncio.sleep(slot - time.time())
+
+    def _trip(self, name: str, turn: int, kind: str, text: str) -> None:
+        hits = [
+            (rule, action)
+            for rule, rx, on, action in self.tripwires
+            if on in (kind, "any") and rx.search(text)
+        ]
+        if kind == "tool" and any(w not in (name, INTEGRATION) for w in OTHER_WORKTREE.findall(text)):
+            hits.append(("other-worktree", "log"))
+        for rule, action in hits:
+            self.db.x(
+                "INSERT INTO incidents(ts, agent, turn, rule, excerpt) VALUES(?,?,?,?,?)",
+                time.time(), name, turn, rule, text[:400],
+            )  # fmt: skip
+            if action == "pause":
+                self.db.x(
+                    "UPDATE agents SET hold='paused', note=? WHERE name=? AND hold=''",
+                    f"paused by tripwire {rule}",
+                    name,
+                )
+
+    async def _run_turn(self, spec: AgentSpec, row: dict, prompt: str, notes: list[dict], cause: str) -> None:
         name, lim = spec.name, self.cfg.limits
         adapter = HARNESSES[spec.harness]
         turn = row["turns"] + 1
         resume = bool(row["session_id"])
         session = row["session_id"] or adapter.new_session()
-        argv = adapter.argv(spec, prompt, session, resume, self.git_dir, lim)
+        ctx = TurnContext(self.git_dir, [str(self.notes_dir)] if self.cfg.session.notes else [], lim)
+        argv = adapter.argv(spec, prompt, session, resume, ctx)
         env = {
             **os.environ,
-            "SWARM_URL": self.url,
-            "SWARM_TOKEN": row["token"],
-            "SWARM_AGENT": name,
+            "SWARM_URL": self.url, "SWARM_TOKEN": row["token"], "SWARM_AGENT": name,
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
-        }
+        }  # fmt: skip
+        if sandbox.on(self.cfg):
+            home = self.cfg.data_dir / "homes" / name  # the harness keeps its sessions here between turns
+            home.mkdir(parents=True, exist_ok=True)
+            inside = {"SWARM_URL": sandbox.url(self.cfg, self.url), "SWARM_AGENT": name, "HOME": str(home)}
+            mounts = [self.cfg.worktree(name), self.git_dir, home, *ctx.extra_dirs]
+            argv, env = sandbox.wrap(
+                self.cfg, f"{name}-{turn}", argv, self.cfg.worktree(name), mounts, inside,
+                {"SWARM_TOKEN": row["token"]},
+            )  # fmt: skip
         self.db.x("UPDATE agents SET state='running', note='' WHERE name=?", name)
-        self._event(name, turn, "prompt", prompt)
+        started = time.time()
+        events: list[tuple] = [(started, name, turn, "prompt", prompt)]
         total = Parsed()
-        timed_out = False
+        timed_out = chaos = False
+        tools, tool_seconds, tool_started = 0, 0.0, None
         scripted = spec.harness == "command"
         proc = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=str(self.cfg.worktree(name)),
-            env=env,
+            *argv, cwd=str(self.cfg.worktree(name)), env=env,
             stdin=asyncio.subprocess.PIPE if scripted else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            limit=2**24,
-            start_new_session=True,
-        )
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            limit=2**24, start_new_session=True,
+        )  # fmt: skip
         self.procs[name] = proc
         if scripted:
             proc.stdin.write(prompt.encode())
             proc.stdin.close()
 
+        def flush() -> None:
+            self.db.many("INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)", events)
+            events.clear()
+
         async def pump() -> None:
+            nonlocal tools, tool_seconds, tool_started
             with open(self.cfg.data_dir / "logs" / f"{name}.jsonl", "ab") as raw:  # noqa: ASYNC230 - small local appends
                 while True:
                     try:
@@ -315,49 +621,78 @@ How the swarm works:
                     if not line:
                         break
                     raw.write(line)
+                    now = time.time()
                     p = adapter.parse(line.decode(errors="replace").strip())
+                    if p.tool_started:
+                        tool_started = tool_started or now
                     for kind, text in p.events:
-                        self._event(name, turn, kind, text)
+                        events.append((now, name, turn, kind, text))
+                        if kind == "tool":
+                            tools += 1
+                            tool_started = tool_started or now
+                        elif kind == "tool_result" and tool_started:
+                            tool_seconds += now - tool_started
+                            tool_started = None
+                        if kind in ("tool", "text", "output"):
+                            self._trip(name, turn, kind, text)
                     total.session_id = p.session_id or total.session_id
                     total.tokens_in += p.tokens_in
                     total.tokens_out += p.tokens_out
                     total.usd += p.usd
+                    total.compactions += p.compactions
                     total.done = total.done or p.done
                     total.error = p.error or total.error
+                    if events and (len(events) >= 20 or now - events[0][0] > 1.5):
+                        flush()
             await proc.wait()
 
+        async def sabotage() -> None:
+            nonlocal chaos
+            await asyncio.sleep(self.rng.uniform(1, 20))
+            chaos = True
+            kill(proc)
+
+        saboteur = (
+            asyncio.create_task(sabotage()) if self.rng.random() < self.cfg.chaos.kill_probability else None
+        )
         try:
             await asyncio.wait_for(pump(), lim.turn_timeout_minutes * 60 or None)
         except TimeoutError:
             timed_out = True
         finally:
+            if saboteur:
+                saboteur.cancel()
             if proc.returncode is None:
-                _kill(proc)
+                kill(proc)
                 await proc.wait()
             self.procs.pop(name, None)
 
         ok = proc.returncode == 0 and not timed_out and (total.done or scripted)
-        # A session is adopted only after a good turn (or a timeout, where real work may exist),
-        # so a turn that failed at startup is retried from the kickoff prompt.
-        note = ""
+        now_row = self.db.agent(name)
+        hold = now_row["hold"]
+        note = now_row["note"] if hold == "paused" else ""  # keep a tripwire's reason for pausing
+        self.retry.discard(name) if ok else self.retry.add(name)
         if ok:
             self.failures[name] = 0
-            if notes:
-                self.db.x("UPDATE agents SET cursor=? WHERE name=?", notes[-1]["id"], name)
-        elif self.db.agent(name)["hold"] == "stopped":
-            note = "stopped by the operator"
+            board.delivered(self.db, name, notes)
+        elif hold in ("stopped", "retired"):
+            note = f"{hold} by the operator"
+        elif chaos:
+            note = "turn killed by chaos injection"
         else:
             self.failures[name] += 1
+            self.not_before[name] = time.time() + 20 * 3 ** (self.failures[name] - 1)  # 20 s, then 60 s
             note = (
-                f"turn timed out after {lim.turn_timeout_minutes} min"
-                if timed_out
+                f"turn timed out after {lim.turn_timeout_minutes:g} min" if timed_out
                 else total.error or f"harness exited with code {proc.returncode}"
-            )
+            )  # fmt: skip
             if self.failures[name] >= MAX_FAILURES:
-                self.db.x("UPDATE agents SET hold='paused' WHERE name=?", name)
+                self.db.x("UPDATE agents SET hold='paused' WHERE name=? AND hold=''", name)
                 note = f"paused after {MAX_FAILURES} failed turns in a row. Last: {note}"
-        if note:
-            self._event(name, turn, "error", note)
+        if note and not ok:
+            events.append((time.time(), name, turn, "error", note))
+        flush()
+
         # Some harnesses report running totals for a resumed session; charge only what this turn added.
         spent, sess = {}, {}
         for key, col in (("tokens_in", "sess_in"), ("tokens_out", "sess_out"), ("usd", "sess_usd")):
@@ -365,131 +700,106 @@ How the swarm works:
             before = row[col] if resume and key in adapter.running_totals else 0
             spent[key] = max(0, reported - before)
             sess[col] = max(reported, before) if key in adapter.running_totals else 0
+        # A session is adopted only after a good turn (or a timeout, where real work may exist), so a
+        # turn that failed at startup is retried from the kickoff prompt. With fresh_every set, the
+        # session is dropped after that many turns and the agent restarts from its notes.
+        session_id = (total.session_id or session) if ok or timed_out else row["session_id"]
+        session_turns = row["session_turns"] + 1 if session_id else 0
+        fresh = self.cfg.session.fresh_every
+        if fresh and session_turns >= fresh:
+            session_id, session_turns, sess = "", 0, dict.fromkeys(sess, 0)
         self.db.x(
-            "UPDATE agents SET state='idle', note=?, session_id=?, turns=turns+1, tokens_in=tokens_in+?, "
-            "tokens_out=tokens_out+?, usd=usd+?, sess_in=?, sess_out=?, sess_usd=? WHERE name=?",
-            note,
-            (total.session_id or session) if ok or timed_out else row["session_id"],
-            spent["tokens_in"],
-            spent["tokens_out"],
-            spent["usd"],
-            sess["sess_in"],
-            sess["sess_out"],
-            sess["sess_usd"],
-            name,
-        )
+            "UPDATE agents SET state='idle', note=?, session_id=?, session_turns=?, turns=turns+1, "
+            "tokens_in=tokens_in+?, tokens_out=tokens_out+?, usd=usd+?, sess_in=?, sess_out=?, sess_usd=? "
+            "WHERE name=?",
+            note, session_id, session_turns, spent["tokens_in"], spent["tokens_out"], spent["usd"],
+            sess["sess_in"], sess["sess_out"], sess["sess_usd"], name,
+        )  # fmt: skip
+        self.db.x(
+            "INSERT INTO turns(agent, turn, started, ended, ok, cause, tokens_in, tokens_out, usd, tools, "
+            "tool_seconds, compactions, error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            name, turn, started, time.time(), int(ok), cause, spent["tokens_in"], spent["tokens_out"],
+            spent["usd"], tools, tool_seconds, total.compactions, "" if ok else note,
+        )  # fmt: skip
 
-    # ---- merge queue -------------------------------------------------------------------
+    # ---- run lifecycle -----------------------------------------------------------------
 
-    def submit(self, agent: str, title: str) -> dict:
-        cfg = self.cfg
-        branch, integ = cfg.branch(agent), cfg.integration_branch
-        sha = git(cfg.run.repo, "rev-parse", branch)
-        if git(cfg.run.repo, "rev-list", "--count", f"{integ}..{branch}") == "0":
-            raise SwarmError(f"your branch has no commits beyond {integ}. Commit your work first.")
-        pending = self.db.q(
-            "SELECT sha FROM submissions WHERE agent=? AND status IN ('awaiting_approval','queued','testing')",
-            agent,
-        )
-        if any(p["sha"] == sha for p in pending):
-            raise SwarmError("this commit is already in the queue")
-        if len(pending) >= cfg.limits.max_open_submissions:
-            raise SwarmError(f"you already have {len(pending)} submissions waiting; wait for a result first")
-        status = "awaiting_approval" if cfg.run.require_approval else "queued"
-        sid = self.db.x(
-            "INSERT INTO submissions(ts, agent, branch, sha, title, status) VALUES(?,?,?,?,?,?)",
+    def sample(self) -> None:
+        self.db.x(
+            "INSERT OR REPLACE INTO samples SELECT ?, COUNT(*), SUM(state='running'), SUM(hold NOT IN ('', 'retired')), "
+            "SUM(state='exhausted'), "
+            "(SELECT COUNT(*) FROM submissions WHERE status IN ('queued','testing')), "
+            "(SELECT COUNT(*) FROM submissions WHERE status IN ('in_review','awaiting_approval')), "
+            "(SELECT COUNT(*) FROM submissions WHERE status='merged'), "
+            "(SELECT COUNT(*) FROM submissions WHERE status='rejected'), "
+            "(SELECT COUNT(*) FROM messages), (SELECT COUNT(*) FROM tasks WHERE status='done'), "
+            "SUM(turns), SUM(tokens_in), SUM(tokens_out), SUM(usd) FROM agents WHERE hold!='retired'",
             time.time(),
-            agent,
-            branch,
-            sha,
-            title.strip() or "(untitled)",
-            status,
-        )[0]
-        dirty = git(cfg.worktree(agent), "status", "--porcelain", check=False)
-        return {
-            "id": sid,
-            "status": status,
-            "warning": "uncommitted changes in your worktree were NOT included" if dirty else "",
-        }
+        )  # fmt: skip
 
-    def review(self, sub_id: int, approve: bool, reason: str = "") -> None:
-        sub = self.db.one("SELECT * FROM submissions WHERE id=? AND status='awaiting_approval'", sub_id)
-        if not sub:
-            raise SwarmError("that submission is not awaiting approval")
-        if approve:
-            self.db.x("UPDATE submissions SET status='queued' WHERE id=?", sub_id)
-        else:
-            self._finish(sub, "rejected", f"Rejected by the operator. {reason}".strip())
+    def _quiet(self) -> bool:
+        """Nothing is running or about to run, and no message is waiting for an agent that can act."""
+        db = self.db
+        if self.waiting or self.procs or self.mq.busy or self.mq.evaluating or protocols.pending(db):
+            return False
+        if db.val("SELECT COUNT(*) FROM submissions WHERE status IN ('queued','testing')"):
+            return False
+        able = {r["name"] for r in db.q("SELECT name FROM agents WHERE hold='' AND state!='exhausted'")}
+        if self.retry & able:  # a failed turn is waiting out its back-off
+            return False
+        return not db.val(
+            "SELECT COUNT(*) FROM inbox i JOIN agents a ON a.name=i.agent WHERE a.hold='' AND a.state!='exhausted'"
+        )
 
-    def _finish(self, sub: dict, status: str, detail: str) -> None:
-        self.db.x("UPDATE submissions SET status=?, detail=? WHERE id=?", status, detail, sub["id"])
-        if status == "merged":
-            board.post(
-                self.db,
-                "merge-bot",
-                "merges",
-                f"Merged submission {sub['id']} from @{sub['agent']}: {sub['title']}",
-            )
-        else:
-            channel = board.dm_channel(sub["agent"], "merge-bot")
-            board.post(
-                self.db,
-                "merge-bot",
-                channel,
-                f"Submission {sub['id']} ({sub['title']}) was not merged. {detail}",
-            )
+    def _done_reason(self) -> str:
+        cfg, db = self.cfg, self.db
+        if cfg.run.stop_when == "never":
+            return ""
+        elapsed = (time.time() - float(db.meta("started_at"))) / 60
+        if any(w.at_minute > elapsed for w in cfg.waves):
+            return ""
+        if not self._quiet():
+            self.quiet_since = None
+            return ""
+        if cfg.run.stop_when == "tasks_done":
+            left = db.val("SELECT COUNT(*) FROM tasks WHERE status!='done'")
+            total = db.val("SELECT COUNT(*) FROM tasks")
+            if total and not left:
+                return "tasks_done"
+        self.quiet_since = self.quiet_since or time.time()
+        return "quiescent" if time.time() - self.quiet_since >= cfg.run.quiet_seconds else ""
 
-    async def _merge_loop(self) -> None:
+    async def _watch(self) -> None:
+        cfg, db = self.cfg, self.db
+        last_sample, last_saved = 0.0, time.time()
         while True:
-            sub = self.db.one("SELECT * FROM submissions WHERE status='queued' ORDER BY id LIMIT 1")
-            if not sub:
-                await asyncio.sleep(1)
-                continue
             try:
-                await self._merge(sub)
+                now = time.time()
+                elapsed = (now - float(db.meta("started_at"))) / 60
+                for i, w in enumerate(cfg.waves):
+                    if elapsed >= w.at_minute and db.meta(f"wave:{i}") is None:
+                        db.set_meta(f"wave:{i}", str(now))
+                        self.scale(w.agent, w.add)
+                if not self.finished and now - last_sample >= cfg.run.sample_seconds:
+                    last_sample = now
+                    self.sample()
+                if not self.finished:
+                    protocols.tick(db, cfg)
+                    if cfg.run.checkpoint_minutes and now - last_saved >= cfg.run.checkpoint_minutes * 60:
+                        last_saved = now
+                        await asyncio.to_thread(self.checkpoint, "auto")
+                reason = "" if self.finished else self._done_reason()
+                if reason:
+                    self.finished = True
+                    await self.mq.evaluate(final=True)
+                    self.sample()
+                    db.set_meta("finished_at", str(time.time()))
+                    db.set_meta("finish_reason", reason)
+                    log.info("run finished: %s", reason)
+                    if self.on_finish:
+                        self.on_finish()
             except asyncio.CancelledError:
                 raise
-            except Exception as e:
-                log.exception("merge of submission %s", sub["id"])
-                self._finish(sub, "rejected", f"The merge queue hit an internal error: {e}")
-
-    async def _merge(self, sub: dict) -> None:
-        cfg = self.cfg
-        wt, integ = cfg.worktree(INTEGRATION), cfg.integration_branch
-        self.db.x("UPDATE submissions SET status='testing' WHERE id=?", sub["id"])
-        before = git(wt, "rev-parse", "HEAD")
-        rc, _ = await sh(
-            [
-                "git",
-                "merge",
-                "--no-ff",
-                "--no-edit",
-                "-m",
-                f"Merge {sub['branch']}: {sub['title']}",
-                sub["sha"],
-            ],
-            wt,
-        )
-        if rc:
-            files = git(wt, "diff", "--name-only", "--diff-filter=U", check=False).split()
-            await sh(["git", "merge", "--abort"], wt)
-            return self._finish(
-                sub,
-                "rejected",
-                f"Merge conflict in: {', '.join(files) or 'unknown files'}. "
-                f"Run `git merge {integ}`, resolve the conflicts, commit, and submit again.",
-            )
-        if cfg.run.test_command:
-            rc, out = await sh(
-                ["bash", "-c", cfg.run.test_command], wt, cfg.limits.test_timeout_minutes * 60 or None
-            )
-            if rc:
-                await sh(["git", "reset", "--hard", before], wt)
-                await sh(["git", "clean", "-fdq"], wt)
-                tail = "\n".join(out.strip().splitlines()[-25:])[-900:]
-                return self._finish(
-                    sub,
-                    "rejected",
-                    f"`{cfg.run.test_command}` failed on the merged result (exit {rc}). Last lines:\n{tail}",
-                )
-        self._finish(sub, "merged", f"merged as {git(wt, 'rev-parse', '--short', 'HEAD')}")
+            except Exception:
+                log.exception("watch loop")
+            await asyncio.sleep(1)

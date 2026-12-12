@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>swarm: projects</title>
+<style>
+  :root { --bg:#f6f6f4; --panel:#fff; --line:#e2e1dc; --text:#1c1c1a; --dim:#6d6c66; --accent:#2f5fd0;
+          --ok:#1f8a4c; --warn:#b26a00; --bad:#c0392b; --chip:#eeede8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161615; --panel:#1f1f1d; --line:#33332f; --text:#ecebe6; --dim:#9a998f; --accent:#7ea2ff;
+            --ok:#4cc27f; --warn:#e0a040; --bad:#f07060; --chip:#2a2a27; } }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.45 ui-sans-serif, system-ui, sans-serif;
+         display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; align-items: baseline; gap: 14px; padding: 10px 18px; background: var(--panel);
+           border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 14px; margin: 0; }
+  header .stat { color: var(--dim); font-variant-numeric: tabular-nums; }
+  main { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: 0; }
+  nav { overflow-y: auto; padding: 14px 12px; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  #view { overflow-y: auto; padding: 20px 26px 40px; }
+  #view > div { max-width: 1240px; }
+  h2 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 0 0 10px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button, select { font: inherit; color: var(--text); background: var(--chip); border: 1px solid var(--line);
+           border-radius: 5px; padding: 4px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+          border-radius: 5px; padding: 5px 8px; min-width: 0; }
+  .dim { color: var(--dim); }
+  .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .item { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 6px; cursor: pointer; }
+  .item:hover { background: var(--chip); }
+  .item.on { background: var(--accent); color: #fff; }
+  .item.on .dim { color: inherit; opacity: .8; }
+  .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
+  #add { margin-top: auto; padding-top: 14px; display: grid; gap: 6px; }
+  .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+  .head h1 { font-size: 22px; margin: 0; line-height: 1.2; }
+  .path { font: 12px ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .tile, .sect, .pcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .tile { padding: 10px 12px; min-width: 0; }
+  .tile .l { font-size: 11px; color: var(--dim); }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; }
+  .tile .s { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sect { padding: 14px 16px; margin-bottom: 16px; }
+  .sect.flush { padding: 0; overflow-x: auto; }
+  .sect.flush h3 { padding: 14px 16px 0; }
+  table { width: 100%; border-collapse: collapse; }
+  th { font-size: 11px; color: var(--dim); text-align: left; font-weight: 600; white-space: nowrap; }
+  th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { padding-left: 16px; }
+  th:last-child, td:last-child { padding-right: 16px; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: color-mix(in srgb, var(--chip) 55%, transparent); }
+  td.run { white-space: nowrap; }
+  td.run div { font-size: 12px; }
+  td.acts { white-space: nowrap; text-align: right; }
+  td.acts button { font-size: 12px; padding: 2px 8px; margin-left: 4px; }
+  .badge { font-size: 11px; padding: 1px 8px; border-radius: 9px; background: var(--chip); color: var(--dim); white-space: nowrap; }
+  .badge.running { background: var(--ok); color: #fff; }
+  .badge.external { background: none; border: 1px solid var(--ok); color: var(--ok); }
+  .badge.stopped { background: none; border: 1px solid var(--warn); color: var(--warn); }
+  .track { display: inline-block; vertical-align: middle; width: 48px; height: 6px; border-radius: 3px; background: var(--chip); margin-right: 8px; overflow: hidden; }
+  .track div { height: 100%; background: var(--accent); border-radius: 3px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .pcard { padding: 14px 16px; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+  .pcard:hover { border-color: var(--accent); }
+  .pcard .top { display: flex; align-items: center; gap: 8px; }
+  .pcard .top b { font-size: 15px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pcard .path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pcard .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .pcard .facts b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .pcard .facts span { font-size: 11px; color: var(--dim); }
+  .pcard .last { font-size: 12px; color: var(--dim); border-top: 1px solid var(--line); padding-top: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .empty { color: var(--dim); padding: 16px; }
+  dialog { width: min(520px, 92vw); padding: 18px 20px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--text); }
+  dialog::backdrop { background: rgba(0, 0, 0, .45); }
+  dialog form { display: grid; gap: 12px; }
+  dialog h3 { margin: 0; font-size: 15px; }
+  dialog label { display: grid; gap: 4px; font-size: 12px; color: var(--dim); }
+  dialog textarea { font: 12px/1.5 ui-monospace, monospace; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; resize: vertical; }
+  #err { color: var(--bad); font-size: 12px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<header><h1>swarm</h1><span class="stat" id="stats"></span></header>
+<main>
+  <nav>
+    <div id="list"></div>
+    <form id="add">
+      <h2>Add a project</h2>
+      <input id="path" placeholder="Folder with a swarm.toml" autocomplete="off" spellcheck="false">
+      <button>Add folder</button>
+      <div id="err"></div>
+    </form>
+  </nav>
+  <section id="view"><div id="top"></div><div id="start"></div><div id="rest"></div></section>
+</main>
+<dialog id="fdlg"><form id="fform"><input type="hidden" id="fkey">
+  <h3 id="ftitle">Fork</h3>
+  <label>From checkpoint<select id="fat"></select></label>
+  <label>New run's name<input id="fname" placeholder="for example: flat-from-5" autocomplete="off" spellcheck="false" required></label>
+  <label>Changes for the fork, one per line (optional)<textarea id="fset" rows="4" spellcheck="false" placeholder='org.claim = "auction"&#10;agents.director.count = 0&#10;agents.writer.model = "sonnet"'></textarea></label>
+  <div class="dim">The fork starts at once from the checkpoint's state: the same tasks, board, merged work and notes. Agents start with a fresh memory and read their notes. Uncommitted work is not carried over.</div>
+  <div id="ferr" style="color:var(--bad)"></div>
+  <div class="form" style="justify-content:flex-end"><button type="button" id="fcancel">Cancel</button><button class="primary" id="fgo">Start fork</button></div>
+</form></dialog>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const hash = location.hash.match(/token=([^&]+)/), want = location.hash.match(/p=([^&]+)/);
+if (hash) localStorage.swarmToken = hash[1];
+if (want) localStorage.swarmProject = want[1];
+if (hash || want) history.replaceState(null, "", location.pathname);
+const token = localStorage.swarmToken;
+let projects = [], sel = localStorage.swarmProject || "", drawn = "", formFor = "";
+
+async function api(path, body, raw) {
+  const r = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (raw && r.ok) return r.text();
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+const k = n => n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(Math.round(n * 100) / 100);
+const usd = n => "$" + n.toFixed(2);
+const sum = (rows, f) => rows.reduce((a, r) => a + (r[f] || 0), 0);
+const live = r => r.state === "running" || r.state === "external";
+const stateName = r => r.state === "external" ? "running elsewhere" : r.state;
+const badge = r => `<span class="badge ${r.state}" title="${r.state === "finished" ? "Finished: " + esc(r.finish_reason) : r.state === "external" ? "Another process is driving this run" : r.state === "stopped" ? "Interrupted before it finished" : "Running on this server"}">${stateName(r)}</span>`;
+const ago = ts => { const s = Date.now() / 1000 - ts; return !ts || s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
+const length = r => { const s = !r.started_at ? 0 : (r.finished_at || (live(r) ? Date.now() / 1000 : r.last_turn) || r.started_at) - r.started_at; return s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h"; };
+const tile = (l, v, s) => `<div class="tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
+const best = runs => runs.reduce((b, r) => r.eval != null && (b == null || r.eval > b) ? r.eval : b, null);
+
+function renderList() {
+  const row = (id, name, sub, on) => `<div class="item ${sel === id ? "on" : ""}" data-sel="${id}"><span class="dot ${on ? "live" : ""}"></span><span class="name">${esc(name)}</span><span class="dim num">${sub}</span></div>`;
+  $("list").innerHTML = "<h2>Projects</h2>" + row("", "All projects", projects.length, projects.some(p => p.runs.some(live))) +
+    projects.map(p => row(p.id, p.name, p.runs.length, p.runs.some(live))).join("");
+  const runs = projects.flatMap(p => p.runs);
+  $("stats").textContent = `${projects.length} projects · ${runs.length} runs · ${runs.filter(live).length} running · ${k(sum(runs, "tokens"))} tokens · ${usd(sum(runs, "usd"))}`;
+}
+
+function home() {
+  const runs = projects.flatMap(p => p.runs);
+  $("start").innerHTML = ""; formFor = "";
+  $("rest").innerHTML = "";
+  if (!projects.length) {
+    $("top").innerHTML = `<div class="head"><div><h1>No projects yet</h1></div></div>
+      <div class="sect">A project is a folder that holds a swarm config. Add one with the box on the left, or start the hub with folders:
+      <pre>swarm hub ~/work/my-project ~/work/another</pre></div>`;
+    return;
+  }
+  const card = p => { const last = p.runs[0], b = best(p.runs);
+    return `<div class="pcard" data-sel="${p.id}"><div><div class="top"><span class="dot ${p.runs.some(live) ? "live" : ""}"></span><b>${esc(p.name)}</b></div>
+      <div class="path" title="${esc(p.path)}">${esc(p.path)}</div></div>
+      <div class="facts"><div><b>${p.runs.length}</b><span>runs</span></div><div><b>${b == null ? "-" : k(b)}</b><span>best eval</span></div>
+        <div><b>${k(sum(p.runs, "tokens"))}</b><span>tokens</span></div><div><b>${usd(sum(p.runs, "usd"))}</b><span>spent</span></div></div>
+      <div class="last">${last ? `Latest: ${esc(last.name)} · ${stateName(last)} · ${ago(last.started_at)}` : "No runs yet"}</div></div>`; };
+  $("top").innerHTML = `<div class="head"><div><h1>All projects</h1><div class="dim">Pick a project to see its runs, start a new one, or open a run's dashboard.</div></div></div>
+    <div class="tiles">${tile("Projects", projects.length, `${projects.filter(p => p.runs.some(live)).length} with a run in progress`)}
+      ${tile("Runs", runs.length, `${runs.filter(r => r.state === "finished").length} finished`)}
+      ${tile("Running now", runs.filter(live).length, `${sum(runs.filter(live), "agents")} agents at work`)}
+      ${tile("Tokens", k(sum(runs, "tokens")), "across every run")}
+      ${tile("Spent", usd(sum(runs, "usd")), "as reported by the agents")}</div>
+    <div class="cards">${projects.map(card).join("")}</div>`;
+}
+
+function project(p) {
+  const runs = p.runs, b = best(runs), done = runs.filter(r => r.state === "finished");
+  $("top").innerHTML = `<div class="head"><div><h1>${esc(p.name)}</h1><div class="path">${esc(p.path)}</div></div>
+      <button data-remove="${p.id}" title="Take this project off the list. Its files are not touched.">Remove from list</button></div>
+    <div class="tiles">${tile("Runs", runs.length, `${done.length} finished`)}
+      ${tile("Running now", runs.filter(live).length, `${sum(runs.filter(live), "agents")} agents at work`)}
+      ${tile("Best eval", b == null ? "-" : k(b), b == null ? "no run has an eval score" : "highest final score of any run")}
+      ${tile("Merged", sum(runs, "merged"), `${sum(runs, "rejected")} rejected`)}
+      ${tile("Tokens", k(sum(runs, "tokens")), "across this project's runs")}
+      ${tile("Spent", usd(sum(runs, "usd")), "as reported by the agents")}</div>`;
+  if (formFor !== p.id + JSON.stringify(p.configs)) {
+    formFor = p.id + JSON.stringify(p.configs);
+    $("start").innerHTML = `<div class="sect"><h3>Start a run</h3>` + (p.configs.length ? `<form class="form" id="go">
+        <select id="config">${p.configs.map(c => `<option value="${esc(c.file)}" data-name="${esc(c.name)}">${esc(c.file)} - ${c.agents} agents</option>`).join("")}</select>
+        <input id="rname" placeholder="Run name" size="22" autocomplete="off" spellcheck="false">
+        <button class="primary">Start run</button><span class="dim">The agents start at once and use tokens until the run finishes.</span></form><div id="goerr" style="color:var(--bad);margin-top:6px"></div>`
+      : `<span class="dim">This folder has no run config. Put a swarm.toml in it to start runs from here.</span>`) + `</div>`;
+    if (p.configs.length) $("rname").placeholder = p.configs[0].name;
+  }
+  const row = r => { const acts = [
+      r.state === "running" ? `<button data-act="stop" data-key="${r.key}" data-name="${esc(r.name)}">Stop</button>` : "",
+      r.state === "stopped" ? `<button data-act="resume" data-key="${r.key}" data-name="${esc(r.name)}">Resume</button>` : "",
+      r.state === "finished" && !r.here ? `<button data-act="resume" data-key="${r.key}" data-name="${esc(r.name)}" title="Let this finished run continue, for example after adding tasks">Reopen</button>` : "",
+      r.checkpoints.length ? `<button data-fork="${r.key}" title="Start a new run from one of this run's checkpoints, optionally with changes">Fork</button>` : "",
+      `<button data-report="${r.key}">Report</button>`, `<a href="/r/${r.key}/"><button class="primary">Open</button></a>`].join("");
+    return `<tr><td class="run"><a href="/r/${r.key}/"><b>${esc(r.name)}</b></a><div class="dim">${r.study ? `study ${esc(r.study)} · ` : ""}${r.forked_from ? `fork of ${esc(r.forked_from.run)} at minute ${r.forked_from.minute} · ` : ""}started ${ago(r.started_at)}</div></td><td>${badge(r)}</td>
+      <td class="num">${r.agents}</td><td class="num"><span class="track"><div style="width:${r.tasks ? 100 * r.tasks_done / r.tasks : 0}%"></div></span>${r.tasks_done}/${r.tasks}</td>
+      <td class="num">${r.merged}</td><td class="num">${r.eval == null ? "-" : k(r.eval)}</td><td class="num">${k(r.tokens)}</td><td class="num">${usd(r.usd)}</td>
+      <td class="num dim">${length(r)}</td><td class="acts">${acts}</td></tr>`; };
+  $("rest").innerHTML = `<div class="sect flush"><h3>Runs</h3>` + (runs.length ? `<table><thead><tr><th>Run</th><th>Status</th><th class="num">Agents</th><th class="num">Tasks done</th>
+      <th class="num">Merged</th><th class="num">Eval</th><th class="num">Tokens</th><th class="num">Spent</th><th class="num">Length</th><th></th></tr></thead>
+      <tbody>${runs.map(row).join("")}</tbody></table>` : `<div class="empty">No runs yet. Start one above.</div>`) + `</div>` +
+    (p.studies.length ? `<div class="sect flush"><h3>Studies</h3><table><thead><tr><th>Study</th><th>Compares</th><th class="num">Repeats</th><th class="num">Runs so far</th><th></th></tr></thead><tbody>
+      ${p.studies.map(s => `<tr><td><b>${esc(s.name)}</b> <span class="dim">${esc(s.file)}</span></td><td>${s.variants.map(esc).join(", ")}</td><td class="num">${s.repeats}</td>
+        <td class="num">${runs.filter(r => r.study === s.name).length}</td><td class="acts">${s.report ? `<button data-study="${esc(s.name)}">Report</button>` : `<span class="dim">no report yet</span>`}</td></tr>`).join("")}</tbody></table></div>` : "");
+}
+
+function render() {
+  if (sel && !projects.some(p => p.id === sel)) sel = localStorage.swarmProject = "";
+  renderList();
+  const p = projects.find(p => p.id === sel);
+  p ? project(p) : home();
+}
+async function poll(force) {
+  const next = await api("/api/hub/projects"), text = JSON.stringify(next);
+  projects = next;
+  if (force || text !== drawn) { drawn = text; render(); }
+}
+const openHtml = html => window.open(URL.createObjectURL(new Blob([html], {type: "text/html"})));
+
+document.addEventListener("click", async e => {
+  const t = e.target, pick = t.closest("[data-sel]"), d = t.dataset;
+  try {
+    if (d.remove) { await api(`/api/hub/projects/${d.remove}/remove`, {}); sel = ""; await poll(true); }
+    else if (d.act) {
+      const ask = d.act === "stop" ? `Stop ${d.name}? Turns in progress are cut off. You can resume it later.` : `Resume ${d.name}? Its agents start working again and use tokens.`;
+      if (confirm(ask)) { t.disabled = true; await api(`/api/hub/runs/${d.key}/${d.act}`, {}); await poll(true); }
+    }
+    else if (d.fork) {
+      const run = projects.flatMap(p => p.runs).find(r => r.key === d.fork);
+      $("fkey").value = run.key; $("ftitle").textContent = "Fork " + run.name; $("fname").value = ""; $("fset").value = ""; $("ferr").textContent = "";
+      $("fat").innerHTML = [...run.checkpoints].reverse().map(c => `<option value="${c.id}">#${c.id} · minute ${c.minute} · ${c.merged} merged, ${c.tasks_done} tasks done${c.label === "auto" ? "" : " · " + esc(c.label)}</option>`).join("");
+      $("fdlg").showModal();
+    }
+    else if (t.id === "fcancel") $("fdlg").close();
+    else if (d.report) openHtml(await api(`/r/${d.report}/api/report`, undefined, true));
+    else if (d.study) openHtml(await api(`/api/hub/projects/${sel}/studies/${d.study}`, undefined, true));
+    else if (pick) { sel = localStorage.swarmProject = pick.dataset.sel; $("view").scrollTop = 0; render(); }
+  } catch (err) { alert(err.message); poll(true); }
+});
+document.addEventListener("change", e => { if (e.target.id === "config") $("rname").placeholder = e.target.selectedOptions[0].dataset.name; });
+document.addEventListener("submit", async e => {
+  e.preventDefault();
+  if (e.target.id === "add") {
+    $("err").textContent = "";
+    try { sel = localStorage.swarmProject = (await api("/api/hub/projects", {path: $("path").value.trim()})).id; $("path").value = ""; await poll(true); }
+    catch (err) { $("err").textContent = err.message; }
+  } else if (e.target.id === "fform") {
+    const button = $("fgo");
+    $("ferr").textContent = ""; button.disabled = true;
+    try { await api(`/api/hub/runs/${$("fkey").value}/fork`, {checkpoint: $("fat").value, name: $("fname").value.trim(), set: $("fset").value}); $("fdlg").close(); await poll(true); }
+    catch (err) { $("ferr").textContent = err.message; }
+    button.disabled = false;
+  } else if (e.target.id === "go") {
+    const button = e.target.querySelector("button");
+    $("goerr").textContent = ""; button.disabled = true;
+    try { await api("/api/hub/runs", {project: sel, config: $("config").value, name: $("rname").value.trim()}); $("rname").value = ""; await poll(true); }
+    catch (err) { $("goerr").textContent = err.message; }
+    button.disabled = false;
+  }
+});
+
+if (!token) document.body.innerHTML = '<p style="padding:24px">Open the link printed by <code>swarm hub</code>; it carries your operator token.</p>';
+else { poll(true).catch(err => { $("top").innerHTML = `<div class="sect">${esc(err.message)}</div>`; }); setInterval(() => poll().catch(() => {}), 3000); }
+</script>
+</body>
+</html>

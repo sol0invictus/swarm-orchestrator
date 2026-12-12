@@ -1,0 +1,375 @@
+"""The merge queue: peer review, operator approval, serial or batched merging behind a test
+and score gate, and the hidden evaluation of the integration branch."""
+
+import asyncio
+import json
+import logging
+import os
+import random
+import shlex
+import shutil
+import signal
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+
+from . import board, judge, org, sandbox
+from .config import Config
+from .db import DB
+
+log = logging.getLogger(__name__)
+INTEGRATION = "_integration"
+PENDING = ("in_review", "awaiting_approval", "queued", "testing")
+
+
+class SwarmError(ValueError):
+    pass
+
+
+def git(cwd: str | Path, *args: str, check: bool = True) -> str:
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+    if check and r.returncode:
+        raise SwarmError(f"git {' '.join(args)} failed: {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout.strip()
+
+
+def kill(proc: asyncio.subprocess.Process) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)  # the process and everything it started
+    except ProcessLookupError:
+        pass
+
+
+async def sh(
+    argv: list[str], cwd: str | Path, timeout: float | None = None, env: dict | None = None
+) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *argv, cwd=str(cwd), env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+    )  # fmt: skip
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        kill(proc)
+        await proc.wait()
+        return 124, f"timed out after {timeout:.0f}s"
+    return proc.returncode, out.decode(errors="replace")
+
+
+def parse_score(text: str) -> float | None:
+    """The last non-empty output line: a number, or JSON with a "score" field."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    try:
+        value = json.loads(lines[-1])
+    except ValueError:
+        return None
+    if isinstance(value, dict):
+        value = value.get("score")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def tail(text: str) -> str:
+    return "\n".join(text.strip().splitlines()[-25:])[-900:]
+
+
+class MergeQueue:
+    def __init__(self, cfg: Config, db: DB, rng: random.Random):
+        self.cfg, self.db, self.rng = cfg, db, rng
+        self.busy = False  # a merge is in progress
+        self.evaluating = False
+        self.wt = cfg.worktree(INTEGRATION)
+        self.head = ""  # integration branch head, kept here so the dashboard never shells out to git
+
+    # ---- submitting and reviewing ------------------------------------------------------
+
+    def _reviewers(self, author: str) -> list[str]:
+        """Who may review this author's work. `[org] review_by` narrows it to the author's nearest
+        manager or to their teammates; if none of those can review, anyone may."""
+        rows = self.db.q("SELECT name, lane, spec FROM agents WHERE hold='' AND name!=?", author)
+        names = [r["name"] for r in rows if json.loads(r["spec"]).get("can_review", True)]
+        mode = self.cfg.org.review_by
+        if mode == "anyone":
+            return names
+        t = org.tree(self.db)
+        near = (
+            [b for b in org.chain(t, author) if b in names][:1] if mode == "manager" else org.team(t, author)
+        )
+        return [n for n in names if n in near] or names
+
+    def _after_review(self) -> str:
+        return "awaiting_approval" if self.cfg.merge.require_approval else "queued"
+
+    def submit(self, agent: str, title: str) -> dict:
+        cfg, m = self.cfg, self.cfg.merge
+        branch, integ = cfg.branch(agent), cfg.integration_branch
+        sha = git(cfg.run.repo, "rev-parse", branch)
+        if git(cfg.run.repo, "rev-list", "--count", f"{integ}..{branch}") == "0":
+            raise SwarmError(f"your branch has no commits beyond {integ}. Commit your work first.")
+        marks = ",".join("?" * len(PENDING))
+        pending = self.db.q(
+            f"SELECT sha FROM submissions WHERE agent=? AND status IN ({marks})", agent, *PENDING
+        )
+        if any(p["sha"] == sha for p in pending):
+            raise SwarmError("this commit is already in the queue")
+        if len(pending) >= cfg.limits.max_open_submissions:
+            raise SwarmError(f"you already have {len(pending)} submissions waiting; wait for a result first")
+        title = title.strip() or "(untitled)"
+        reviewers = self._reviewers(agent) if m.required_reviews else []
+        status = "in_review" if reviewers else self._after_review()
+        files = git(cfg.run.repo, "diff", "--name-only", f"{integ}...{sha}", check=False)
+        sid = self.db.x(
+            "INSERT INTO submissions(ts, agent, branch, sha, title, status, files) VALUES(?,?,?,?,?,?,?)",
+            time.time(), agent, branch, sha, title, status, files,
+        )[0]  # fmt: skip
+        if reviewers:
+            picked = self.rng.sample(reviewers, min(m.required_reviews, len(reviewers)))
+            board.post(
+                self.db, "merge-bot", "reviews",
+                f"Submission {sid} from @{agent}: {title}. Reviewers: {' '.join('@' + r for r in picked)}. "
+                f'Read it with `swarm diff {sid}`, then `swarm approve {sid} "<what you checked>"` '
+                f'or `swarm reject {sid} "<what is wrong>"`.',
+            )  # fmt: skip
+        dirty = git(cfg.worktree(agent), "status", "--porcelain", check=False)
+        return {
+            "id": sid, "status": status,
+            "warning": "uncommitted changes in your worktree were NOT included" if dirty else "",
+        }  # fmt: skip
+
+    def diff(self, sub_id: int) -> str:
+        sub = self.db.one("SELECT * FROM submissions WHERE id=?", sub_id)
+        if not sub:
+            raise SwarmError(f"no submission {sub_id}")
+        text = git(self.cfg.run.repo, "diff", f"{self.cfg.integration_branch}...{sub['sha']}", check=False)
+        head = f"Submission {sub_id} by {sub['agent']}: {sub['title']} [{sub['status']}]\n"
+        return head + (
+            text[:40000] + ("\n... [diff truncated]" if len(text) > 40000 else "") or "(empty diff)"
+        )
+
+    def review(self, reviewer: str, sub_id: int, approve: bool, comment: str) -> str:
+        """A peer verdict. One rejection sends the submission back; enough approvals queue it."""
+        sub = self.db.one("SELECT * FROM submissions WHERE id=? AND status='in_review'", sub_id)
+        if not sub:
+            raise SwarmError(f"submission {sub_id} is not waiting for review")
+        if reviewer == sub["agent"]:
+            raise SwarmError("you cannot review your own submission")
+        if reviewer not in self._reviewers(sub["agent"]):
+            raise SwarmError("you are not a reviewer")
+        if not comment.strip():
+            raise SwarmError("say what you checked, or what is wrong")
+        try:
+            self.db.x(
+                "INSERT INTO reviews(ts, sub, reviewer, verdict, comment) VALUES(?,?,?,?,?)",
+                time.time(), sub_id, reviewer, "approve" if approve else "reject", comment.strip(),
+            )  # fmt: skip
+        except sqlite3.IntegrityError:
+            raise SwarmError("you already reviewed this submission") from None
+        if not approve:
+            self._finish(sub, "rejected", f"Rejected in review by {reviewer}: {comment.strip()}", "review")
+            return "rejected"
+        need = min(self.cfg.merge.required_reviews, len(self._reviewers(sub["agent"])))
+        have = self.db.val("SELECT COUNT(*) FROM reviews WHERE sub=? AND verdict='approve'", sub_id)
+        if have >= need:
+            self.db.x("UPDATE submissions SET status=? WHERE id=?", self._after_review(), sub_id)
+            return "approved"
+        return f"recorded ({have} of {need} approvals)"
+
+    def operator_review(self, sub_id: int, approve: bool, reason: str = "") -> None:
+        sub = self.db.one("SELECT * FROM submissions WHERE id=? AND status='awaiting_approval'", sub_id)
+        if not sub:
+            raise SwarmError("that submission is not awaiting approval")
+        if approve:
+            self.db.x("UPDATE submissions SET status='queued' WHERE id=?", sub_id)
+        else:
+            self._finish(sub, "rejected", f"Rejected by the operator. {reason}".strip(), "operator")
+
+    def _finish(
+        self, sub: dict, status: str, detail: str, reason: str = "", score: float | None = None
+    ) -> None:
+        self.db.x(
+            "UPDATE submissions SET status=?, detail=?, reason=?, score=?, finished=? WHERE id=?",
+            status, detail, reason, score, time.time(), sub["id"],
+        )  # fmt: skip
+        if status == "merged":
+            text = f"Merged submission {sub['id']} from @{sub['agent']}: {sub['title']}"
+            board.post(self.db, "merge-bot", "merges", text)
+        else:
+            channel = board.dm_channel(sub["agent"], "merge-bot")
+            text = f"Submission {sub['id']} ({sub['title']}) was not merged. {detail}"
+            board.post(self.db, "merge-bot", channel, text)
+
+    # ---- merging -----------------------------------------------------------------------
+
+    async def loop(self) -> None:
+        m = self.cfg.merge
+        size = 1 if m.score_command else max(1, m.batch_size)
+        while True:
+            subs = self.db.q("SELECT * FROM submissions WHERE status='queued' ORDER BY id LIMIT ?", size)
+            if not subs:
+                await asyncio.sleep(1)
+                continue
+            self.busy = True
+            try:
+                await self._process(subs)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.exception("merge of submissions %s", [s["id"] for s in subs])
+                git(self.wt, "merge", "--abort", check=False)
+                git(self.wt, "reset", "--hard", "HEAD", check=False)
+                for s in self.db.q("SELECT * FROM submissions WHERE status='testing'"):
+                    self._finish(s, "rejected", f"The merge queue hit an internal error: {e}", "error")
+            finally:
+                self.busy = False
+
+    async def _process(self, subs: list[dict]) -> None:
+        """Merge a batch and gate it once. If the gate fails on several, retry them one by one."""
+        cfg, wt, integ = self.cfg, self.wt, self.cfg.integration_branch
+        self.db.many("UPDATE submissions SET status='testing' WHERE id=?", [(s["id"],) for s in subs])
+        start = git(wt, "rev-parse", "HEAD")
+        if cfg.merge.score_command and self.db.meta(f"score:{start}") is None:
+            _, out = await self._run(cfg.merge.score_command)
+            base = parse_score(out)
+            if base is not None:
+                self.db.set_meta(f"score:{start}", repr(base))
+        applied, conflicts = [], []
+        for s in subs:
+            here = git(wt, "rev-parse", "HEAD")
+            rc, _ = await sh(
+                [
+                    "git",
+                    "merge",
+                    "--no-ff",
+                    "--no-edit",
+                    "-m",
+                    f"Merge {s['branch']}: {s['title']}",
+                    s["sha"],
+                ],
+                wt,
+            )
+            if rc:
+                files = git(wt, "diff", "--name-only", "--diff-filter=U", check=False).split()
+                await sh(["git", "merge", "--abort"], wt)
+                await sh(["git", "reset", "--hard", here], wt)
+                conflicts.append((s, (
+                    f"Merge conflict in: {', '.join(files) or 'unknown files'}. "
+                    f"Run `git merge {integ}`, resolve the conflicts, commit, and submit again."
+                )))  # fmt: skip
+            else:
+                applied.append(s)
+        ok, why, reason, score = (True, "", "", None) if not applied else await self._gate(start, applied)
+        if ok:
+            for s, detail in conflicts:
+                self._finish(s, "rejected", detail, "conflict")
+            head = self.head = git(wt, "rev-parse", "HEAD")
+            if score is not None:
+                self.db.set_meta(f"score:{head}", repr(score))
+            for s in applied:
+                self._finish(s, "merged", f"merged as {head[:10]}", score=score)
+            return
+        await sh(["git", "reset", "--hard", start], wt)
+        await sh(["git", "clean", "-fdq"], wt)
+        if len(subs) == 1:
+            return self._finish(subs[0], "rejected", why, reason)
+        for s in subs:
+            await self._process([s])
+
+    async def _run(self, command: str) -> tuple[int, str]:
+        return await self._sh(command, self.wt, self.cfg.limits.test_timeout_minutes * 60 or None, {})
+
+    async def _sh(
+        self, command: str, cwd: Path, timeout: float | None, env: dict[str, str]
+    ) -> tuple[int, str]:
+        """A gate or eval command: it runs the agents' work, so it is sandboxed when the agents are."""
+        argv, full = ["bash", "-c", command], {**os.environ, **env}
+        if sandbox.on(self.cfg):
+            git_dir = git(self.cfg.run.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            argv, full = sandbox.wrap(self.cfg, "gate", argv, cwd, [cwd, git_dir], env)
+        return await sh(argv, cwd, timeout, full)
+
+    async def _gate(self, start: str, subs: list[dict]) -> tuple[bool, str, str, float | None]:
+        m = self.cfg.merge
+        if m.test_command:
+            rc, out = await self._run(m.test_command)
+            if rc:
+                why = f"`{m.test_command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}"
+                return False, why, "tests", None
+        if m.judge:
+            prompt = (
+                "You are the acceptance gate of a project. Decide whether the change below may be merged.\n\n"
+                f"The project's goal:\n{self.cfg.run.goal}\n\nAcceptance criteria:\n{m.judge}\n\n"
+                f"The change: {'; '.join(s['title'] for s in subs)}\n\n"
+                f"{git(self.wt, 'diff', start, 'HEAD', check=False)[:30000]}\n\n"
+                'Answer with JSON only: {"accept": true or false, "feedback": "<one or two sentences>"}'
+            )
+            try:
+                verdict = await asyncio.to_thread(judge.ask, m.judge_harness, m.judge_model, prompt)
+            except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+                verdict = {"feedback": f"the judge could not be run ({e}); submit again"}
+            if verdict.get("accept") is not True:
+                why = f"The change did not meet the acceptance criteria. {verdict.get('feedback', '')}"
+                return False, why, "judge", None
+        if not m.score_command:
+            return True, "", "", None
+        rc, out = await self._run(m.score_command)
+        score = parse_score(out) if rc == 0 else None
+        if score is None:
+            return (
+                False,
+                f"The score command failed on the merged result. Last lines:\n{tail(out)}",
+                "score",
+                None,
+            )
+        base = self.db.meta(f"score:{start}")
+        if base is not None and score < float(base) + m.min_score_delta:
+            need = f" by at least {m.min_score_delta:g}" if m.min_score_delta else ""
+            why = f"The change scored {score:g}; it must not score below the current {float(base):g}{need}."
+            return False, why, "score", score
+        return True, "", "", score
+
+    # ---- hidden evaluation -------------------------------------------------------------
+
+    async def evaluate(self, final: bool = False) -> None:
+        """Score the integration branch head with the hidden eval, if it is due."""
+        cfg, db = self.cfg, self.db
+        if not cfg.eval.command:
+            return
+        head = git(cfg.run.repo, "rev-parse", cfg.integration_branch)
+        if db.one("SELECT 1 FROM evals WHERE sha=?", head):
+            return
+        merged = db.val("SELECT COUNT(*) FROM submissions WHERE status='merged'")
+        last = db.val("SELECT merged FROM evals ORDER BY id DESC LIMIT 1")
+        if not final and last is not None and merged - last < cfg.eval.every_merges:
+            return
+        self.evaluating = True
+        tmp = cfg.data_dir / "eval" / head[:12]
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        t0 = time.time()
+        try:
+            export = f"git -C {shlex.quote(cfg.run.repo)} archive {head} | tar -x -C {shlex.quote(str(tmp))}"
+            rc, out = await sh(["bash", "-c", export], cfg.data_dir)
+            if rc == 0:
+                env = {"SWARM_EVAL_SHA": head, "SWARM_RUN": cfg.run.name}
+                rc, out = await self._sh(cfg.eval.command, tmp, cfg.eval.timeout_minutes * 60 or None, env)
+            score = parse_score(out) if rc == 0 else None
+            detail = "" if score is not None else f"exit {rc}: {tail(out)}"
+            db.x(
+                "INSERT OR IGNORE INTO evals(ts, sha, score, detail, seconds, merged) VALUES(?,?,?,?,?,?)",
+                time.time(), head, score, detail, time.time() - t0, merged,
+            )  # fmt: skip
+        finally:
+            self.evaluating = False
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    async def eval_loop(self) -> None:
+        while True:
+            try:
+                await self.evaluate()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("hidden eval")
+            await asyncio.sleep(2)

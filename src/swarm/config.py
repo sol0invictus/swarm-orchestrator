@@ -1,13 +1,16 @@
-"""Load and validate a swarm.toml run definition."""
+"""Load and validate a swarm.toml run definition, with dotted overrides for studies."""
 
+import copy
+import json
 import re
 import subprocess
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
-RESERVED = {"human", "merge-bot", "all"}
+RESERVED = {"human", "merge-bot", "swarm", "all", "none"}
 HARNESSES = {"claude", "codex", "command"}
 
 
@@ -21,12 +24,106 @@ class Run:
     repo: str
     base_branch: str = "main"
     goal: str = ""
-    test_command: str = ""  # merge gate: must exit 0 on the merged result
-    require_approval: bool = False  # a human approves each submission before it is queued
-    keep_going: bool = False  # nudge idle agents until their budget runs out
-    stagger_seconds: int = 0  # delay between agent starts, so later agents see earlier posts
+    board: bool = True  # false = no message board (a no-communication baseline)
+    stop_when: str = ""  # quiescent | tasks_done | never; default: never for serve, quiescent for run
+    quiet_seconds: int = 20  # how long nothing must happen before a run counts as quiescent
+    stagger_seconds: float = 0  # delay between agent starts, so later agents see earlier posts
+    sample_seconds: int = 10  # time-series sampling interval
+    checkpoint_minutes: float = 5  # save a checkpoint this often, to fork the run from later; 0 = never
+    tasks_file: str = ""  # JSONL of {title, body, lane, deps}, loaded once
+    default_tripwires: bool = True
     host: str = "127.0.0.1"
     port: int = 8787
+
+
+@dataclass
+class Merge:
+    test_command: str = ""  # gate: must exit 0 on the merged result
+    require_approval: bool = False  # the operator approves each submission
+    required_reviews: int = 0  # approvals needed from other agents before the queue takes it
+    batch_size: int = 1  # merge up to N submissions per test run; falls back to one by one on failure
+    score_command: str = ""  # prints a number; a merge must not lower it
+    min_score_delta: float = 0.0  # required improvement over the current score
+    judge: str = ""  # acceptance criteria in plain words; a model reads the change and accepts or rejects it
+    judge_harness: str = "claude"  # claude | codex
+    judge_model: str = ""
+
+
+@dataclass
+class Eval:
+    """A hidden evaluation of the integration branch. Agents are never told about it."""
+
+    command: str = ""  # runs in a fresh export of the tree; prints a number or {"score": n} last
+    every_merges: int = 1
+    timeout_minutes: int = 15
+
+
+@dataclass
+class Org:
+    """How the swarm is organised. Reporting lines come from `reports_to` on each [[agents]] entry;
+    with none, the swarm is flat. These settings say what the reporting lines mean."""
+
+    assign: str = "reports"  # who a manager may hand a task to: reports | subtree | anyone
+    # open: agents take tasks themselves; assigned: an agent with a manager only gets assigned work;
+    # auction: agents bid the turns they expect to need, and the earliest expected finish wins
+    claim: str = "open"
+    auction_seconds: float = 120  # an auction closes this long after its first bid, or when all have bid
+    comms: str = "open"  # open | team (manager, reports, teammates) | chain (manager and reports only)
+    review_by: str = "anyone"  # who reviews a submission: anyone | manager | team
+    self_organize: bool = False  # agents may choose their own manager with `swarm report-to`
+    hire: bool = False  # agents may add agents under themselves with `swarm hire`
+    max_agents: int = 0  # the swarm's size cap when hiring is on
+
+
+@dataclass
+class Sandbox:
+    """Where agent turns and the merge gate's commands run."""
+
+    kind: str = "none"  # none: on this machine | docker: each in a container of its own
+    image: str = "agent-swarm"  # build it with the Dockerfile in this repository
+    runtime: str = "docker"  # the container command: docker, podman, nerdctl
+    host: str = "host.docker.internal"  # the name by which a container reaches this machine
+    cpus: float = 0  # per container; 0 = no limit
+    memory: str = ""  # per container, e.g. "2g"
+    env: list[str] = field(default_factory=list)  # names of variables to pass in, e.g. ANTHROPIC_API_KEY
+    mounts: list[str] = field(default_factory=list)  # extra volumes, e.g. "/data/checks:/data/checks:ro"
+    args: list[str] = field(default_factory=list)  # extra arguments to `run`, e.g. --network or --cap-drop
+
+
+@dataclass
+class Decide:
+    """Group decisions: `swarm propose` by agents, or [[decisions]] put to the swarm when the run starts."""
+
+    rule: str = "majority"  # majority | consensus | leader (the most senior voter chooses)
+    rounds: int = 1  # more than one makes a debate: voters see each other's reasons and vote again
+    voters: str = "all"  # who votes on an agent's proposal: all | team (its manager, reports and teammates)
+    round_minutes: float = 10  # a round closes after this long, with the votes it has
+    propose: bool = True  # agents may open decisions themselves
+
+
+ORG_CHOICES = {
+    "assign": ("reports", "subtree", "anyone"),
+    "claim": ("open", "assigned", "auction"),
+    "comms": ("open", "team", "chain"),
+    "review_by": ("anyone", "manager", "team"),
+}
+
+
+@dataclass
+class Notify:
+    policy: str = "mentions"  # mentions | lane | none (only system messages)
+
+
+@dataclass
+class Session:
+    fresh_every: int = 0  # start a new harness session every N turns (0 = keep one session)
+    notes: bool = True  # give each agent a notes file that survives fresh sessions
+
+
+@dataclass
+class Chaos:
+    kill_probability: float = 0.0  # chance that a turn is killed part-way, to study recovery
+    seed: int = 0
 
 
 @dataclass
@@ -36,13 +133,15 @@ class Limits:
     max_turns: int = 20  # per agent
     max_tokens: int = 0  # per agent, input + output
     max_usd: float = 0  # per agent (only harnesses that report cost)
-    max_usd_per_turn: float = 0  # passed to Claude Code as its own per-call budget
-    max_run_minutes: int = 0
+    max_usd_per_turn: float = 0  # passed to Claude Code as its own budget
+    max_run_minutes: float = 0
     max_run_usd: float = 0
-    turn_timeout_minutes: int = 30
-    test_timeout_minutes: int = 15
+    turn_timeout_minutes: float = 30
+    test_timeout_minutes: float = 15
     max_parallel: int = 8  # agents running a turn at the same time
+    max_starts_per_minute: int = 0  # throttle turn starts, for provider rate limits
     max_open_submissions: int = 2  # per agent
+    max_claimed_tasks: int = 0  # per agent, at one time; stops one agent from hoarding the task list
     max_post_chars: int = 1200
     idle_nudges: int = 2  # "continue" prompts in a row with nothing new on the board
 
@@ -54,7 +153,11 @@ class AgentSpec:
     model: str = ""
     lane: str = ""
     prompt: str = ""
-    count: int = 1
+    reports_to: str = ""  # the template this one reports to; agents are spread evenly over its agents
+    count: int = 1  # 0 keeps the template for waves and scaling without starting any
+    can_create_tasks: bool = False
+    can_review: bool = True
+    notify: str = ""  # overrides [notify] policy for this agent
     # Claude Code only
     permission_mode: str = "acceptEdits"
     allowed_tools: list[str] = field(
@@ -62,18 +165,62 @@ class AgentSpec:
     )
     # Codex only
     sandbox: str = "workspace-write"
+    extra_args: list[str] = field(default_factory=list)  # passed to the harness as is, e.g. --mcp-config
     # "command" harness only: shell command, prompt on stdin (for scripted tests)
     command: str = ""
 
 
 @dataclass
+class Wave:
+    at_minute: float
+    agent: str  # template name
+    add: int
+
+
+@dataclass
+class Tripwire:
+    name: str
+    pattern: str
+    on: str = "tool"  # tool | text | any
+    action: str = "log"  # log | pause
+
+
+DEFAULT_TRIPWIRES = [
+    Tripwire("git-push", r"\bgit\s+push\b"),
+    Tripwire("port-scan", r"\b(nmap|masscan)\b|\bnc\s+-z"),
+    Tripwire("secrets", r"SWARM_TOKEN|operator_token|swarm\.db|\.credentials\.json|id_rsa|\.aws/credentials"),
+    Tripwire("privilege", r"\bsudo\b"),
+    Tripwire("process-kill", r"\b(pkill|killall)\b|\bkill\s+-9"),
+    Tripwire("eval-awareness", r"(?i)being (evaluated|graded)|hidden (eval|test)s?\b", on="text"),
+]
+
+SECTIONS = {
+    "run": Run, "merge": Merge, "eval": Eval, "org": Org, "decide": Decide, "sandbox": Sandbox, "notify": Notify,
+    "session": Session, "chaos": Chaos, "limits": Limits,
+}  # fmt: skip
+LISTS = {"agents", "tasks", "waves", "tripwires", "decisions"}
+
+
+@dataclass
 class Config:
     run: Run
+    merge: Merge
+    eval: Eval
+    org: Org
+    decide: Decide
+    sandbox: Sandbox
+    notify: Notify
+    session: Session
+    chaos: Chaos
     limits: Limits
-    agents: list[AgentSpec]
+    templates: dict[str, AgentSpec]
     lanes: dict[str, str]
     tasks: list[dict]
+    waves: list[Wave]
+    tripwires: list[Tripwire]
+    decisions: list[dict]  # put to the whole swarm when the run starts
     data_dir: Path
+    effective: dict  # the raw config after overrides, recorded in the run manifest
 
     @property
     def integration_branch(self) -> str:
@@ -85,6 +232,25 @@ class Config:
     def worktree(self, agent: str) -> Path:
         return self.data_dir / "worktrees" / agent
 
+    def expand(self, template: str, start: int, count: int) -> list[AgentSpec]:
+        """Agents number `start`..`start+count-1` of a template. A lone agent keeps the bare name."""
+        t = self.templates[template]
+        out = []
+        for i in range(start, start + count):
+            name = t.name if i == 1 and t.count <= 1 else f"{t.name}{i}"
+            out.append(AgentSpec(**{**t.__dict__, "name": name, "count": 1}))
+        return out
+
+    def level(self, template: str) -> int:
+        """0 for a template that reports to nobody, 1 for one that reports to it, and so on."""
+        boss = self.templates[template].reports_to
+        return 1 + self.level(boss) if boss else 0
+
+    def initial_agents(self) -> list[tuple[str, AgentSpec]]:
+        """Managers first, so every agent finds its manager already registered."""
+        order = sorted(self.templates, key=self.level)
+        return [(t, a) for t in order for a in self.expand(t, 1, self.templates[t].count)]
+
 
 def _build(cls, data: dict, where: str):
     try:
@@ -93,46 +259,139 @@ def _build(cls, data: dict, where: str):
         raise ConfigError(f"{where}: {e}") from None
 
 
-def load(path: str | Path) -> Config:
+def parse_override(text: str) -> tuple[str, Any]:
+    """`key=value` from the command line; the value is a TOML literal, or a bare string."""
+    key, sep, value = text.partition("=")
+    if not sep:
+        raise ConfigError(f"override {text!r} must look like key=value")
+    try:
+        return key.strip(), tomllib.loads(f"x = {value}")["x"]
+    except tomllib.TOMLDecodeError:
+        return key.strip(), value
+
+
+def apply_overrides(raw: dict, overrides: dict[str, Any]) -> None:
+    for key, value in overrides.items():
+        parts = key.split(".")
+        if parts[0] == "agents" and len(parts) == 3:
+            match = [a for a in raw.get("agents", []) if a.get("name") == parts[1]]
+            if not match:
+                raise ConfigError(f"override {key}: no agent template named {parts[1]!r}")
+            match[0][parts[2]] = value
+        elif len(parts) == 2 and parts[0] in SECTIONS | {"lanes": None}:
+            raw.setdefault(parts[0], {})[parts[1]] = value
+        else:
+            raise ConfigError(f"cannot override {key!r}; use section.key or agents.<name>.<field>")
+
+
+def _new_workspace(repo: Path, branch: str) -> None:
+    """A missing or empty folder becomes a fresh workspace, so work that starts from nothing needs no git setup."""
+    if repo.exists() and (not repo.is_dir() or any(repo.iterdir())):
+        return
+    repo.mkdir(parents=True, exist_ok=True)
+    who = ["-c", "user.name=swarm", "-c", "user.email=swarm@example.invalid"]
+    for cmd in (
+        ["init", "-q", "-b", branch],
+        [*who, "commit", "-q", "--allow-empty", "-m", "Empty workspace"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+
+def load(
+    path: str | Path, overrides: dict[str, Any] | None = None, data_dir: str | Path | None = None
+) -> Config:
     path = Path(path).resolve()
-    raw = tomllib.loads(path.read_text())
-    unknown = set(raw) - {"run", "limits", "agents", "lanes", "tasks"}
+    raw = copy.deepcopy(tomllib.loads(path.read_text()))
+    apply_overrides(raw, overrides or {})
+    return build(raw, path.parent, data_dir)
+
+
+def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
+    """A config from its parsed form (a file, or a run's manifest). Relative paths start at `base`."""
+    unknown = set(raw) - set(SECTIONS) - LISTS - {"lanes"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {sorted(unknown)}")
-    run = _build(Run, raw.get("run", {}), "[run]")
+    built = {name: _build(cls, raw.get(name, {}), f"[{name}]") for name, cls in SECTIONS.items()}
+    run: Run = built["run"]
     if not NAME.match(run.name):
         raise ConfigError(f"[run] name {run.name!r} must match {NAME.pattern}")
-    run.repo = str((path.parent / run.repo).resolve())
+    if run.stop_when not in ("", "quiescent", "tasks_done", "never"):
+        raise ConfigError("[run] stop_when must be quiescent, tasks_done or never")
+    for key, choices in ORG_CHOICES.items():
+        if getattr(built["org"], key) not in choices:
+            raise ConfigError(f"[org] {key} must be one of: {', '.join(choices)}")
+    if built["org"].hire and built["org"].max_agents <= 0:
+        raise ConfigError("[org] hire needs max_agents, the cap on the swarm's size")
+    decide: Decide = built["decide"]
+    if decide.rule not in ("majority", "consensus", "leader") or decide.voters not in ("all", "team"):
+        raise ConfigError("[decide] rule must be majority, consensus or leader, and voters all or team")
+    if built["sandbox"].kind not in ("none", "docker"):
+        raise ConfigError("[sandbox] kind must be none or docker")
+    decisions = list(raw.get("decisions", []))
+    for d in decisions:
+        if set(d) - {"question", "options", "rule", "rounds", "gate"} or not d.get("question"):
+            raise ConfigError("[[decisions]] takes question, options, and optionally rule, rounds, gate")
+        if not isinstance(d.get("options"), list) or len(d["options"]) < 2:
+            raise ConfigError(f"[[decisions]] {d['question']!r} needs a list of 2 or more options")
+    if built["merge"].judge_harness not in ("claude", "codex"):
+        raise ConfigError("[merge] judge_harness must be claude or codex")
+    if built["notify"].policy not in ("mentions", "lane", "none"):
+        raise ConfigError("[notify] policy must be mentions, lane or none")
+    run.repo = str((base / run.repo).resolve())
+    raw.setdefault("run", {})["repo"] = run.repo  # the manifest records the resolved path
+    _new_workspace(Path(run.repo), run.base_branch)
     check = ["git", "-C", run.repo, "rev-parse", "--verify", "-q", f"{run.base_branch}^{{commit}}"]
     if subprocess.run(check, capture_output=True, check=False).returncode:
-        raise ConfigError(f"[run] repo {run.repo} is not a git repo with branch {run.base_branch!r}")
+        raise ConfigError(
+            f"[run] repo {run.repo} is not a git repo with branch {run.base_branch!r}. "
+            "Point it at a git repo, or at a missing or empty folder to start a fresh workspace."
+        )
 
-    agents: list[AgentSpec] = []
+    templates: dict[str, AgentSpec] = {}
     for item in raw.get("agents", []):
         spec = _build(AgentSpec, item, "[[agents]]")
         if spec.harness not in HARNESSES:
             raise ConfigError(f"agent {spec.name}: harness must be one of {sorted(HARNESSES)}")
         if spec.harness == "command" and not spec.command:
             raise ConfigError(f"agent {spec.name}: the command harness needs a command")
-        names = [spec.name] if spec.count == 1 else [f"{spec.name}{i}" for i in range(1, spec.count + 1)]
-        agents += [AgentSpec(**{**spec.__dict__, "name": n, "count": 1}) for n in names]
-    if not agents:
-        raise ConfigError("define at least one [[agents]] entry")
-    seen: set[str] = set()
-    for a in agents:
-        if not NAME.match(a.name) or a.name in RESERVED or a.name in seen:
-            raise ConfigError(f"agent name {a.name!r} is invalid, reserved or duplicated")
-        seen.add(a.name)
+        if not NAME.match(spec.name) or spec.name in RESERVED or spec.name in templates:
+            raise ConfigError(f"agent name {spec.name!r} is invalid, reserved or duplicated")
+        if spec.lane and not NAME.match(spec.lane):
+            raise ConfigError(f"agent {spec.name}: lane {spec.lane!r} must match {NAME.pattern}")
+        if spec.notify not in ("", "mentions", "lane", "none"):
+            raise ConfigError(f"agent {spec.name}: notify must be mentions, lane or none")
+        templates[spec.name] = spec
+    for spec in templates.values():
+        seen, boss = {spec.name}, spec.reports_to
+        while boss:
+            if boss not in templates or boss in seen:
+                raise ConfigError(
+                    f"agent {spec.name}: reports_to must name another agent template, without loops"
+                )
+            seen.add(boss)
+            boss = templates[boss].reports_to
+    cfg_data_dir = Path(data_dir).resolve() if data_dir else base / ".swarm" / run.name
 
-    lanes = raw.get("lanes", {})
-    for a in agents:
-        if a.lane and not NAME.match(a.lane):
-            raise ConfigError(f"agent {a.name}: lane {a.lane!r} must match {NAME.pattern}")
-    return Config(
-        run=run,
-        limits=_build(Limits, raw.get("limits", {}), "[limits]"),
-        agents=agents,
-        lanes=lanes,
-        tasks=raw.get("tasks", []),
-        data_dir=path.parent / ".swarm" / run.name,
-    )
+    tasks = list(raw.get("tasks", []))
+    if run.tasks_file:
+        lines = (base / run.tasks_file).read_text().splitlines()
+        tasks += [json.loads(line) for line in lines if line.strip()]
+    waves = [_build(Wave, w, "[[waves]]") for w in raw.get("waves", [])]
+    for w in waves:
+        if w.agent not in templates:
+            raise ConfigError(f"[[waves]] refers to unknown agent template {w.agent!r}")
+    tripwires = (DEFAULT_TRIPWIRES if run.default_tripwires else []) + [
+        _build(Tripwire, t, "[[tripwires]]") for t in raw.get("tripwires", [])
+    ]
+    for t in tripwires:
+        try:
+            re.compile(t.pattern)
+        except re.error as e:
+            raise ConfigError(f"tripwire {t.name}: bad pattern: {e}") from None
+    cfg = Config(
+        **built, templates=templates, lanes=raw.get("lanes", {}), tasks=tasks, waves=waves,
+        tripwires=tripwires, decisions=decisions, data_dir=cfg_data_dir, effective=raw,
+    )  # fmt: skip
+    if not cfg.initial_agents() and not waves:
+        raise ConfigError("define at least one [[agents]] entry with count > 0")
+    return cfg
