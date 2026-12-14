@@ -1,0 +1,202 @@
+"""Extension points. Everything a run can do differently is registered here, the built-in choices
+included, so a mod is on the same footing as the code that ships.
+
+A mod is a Python file or module named in `[run] mods`. Importing it registers its parts with the
+decorators below. What it registers is used only by runs that name the mod, so one process (the
+hub, a study) can hold runs with different mods.
+
+Named choices, picked in the config by name:
+
+    @mods.harness("aider")            class with new_session, argv, parse     agents: harness
+    @mods.claim("lottery")            class like protocols.Claim              org.claim
+    @mods.decision_rule("two-thirds", how="...")   fn(d, cast, tally)         decide.rule
+    @mods.stop_when("score-reached")  fn(ctl) -> reason or ""                 run.stop_when
+    @mods.comms("pairs", who="...")   fn(tree, agent) -> (reach, channels)    org.comms
+    @mods.assign("peers", whom="...") fn(tree, agent) -> set of agents        org.assign
+    @mods.review_by("senior")         fn(tree, author, reviewers) -> list     org.review_by
+    @mods.notify("digest")            fn(agent, author, channel, direct) -> bool   notify.policy
+    @mods.sandbox("bwrap")            fn like sandbox.docker                  sandbox.kind
+    @mods.gate("lint")                async fn(mq, start, subs) -> why or ""  merge.checks
+
+Parts that are on in every run that names the mod:
+
+    @mods.on("turn_end")              fn(ctl, **what happened); see EVENTS
+    @mods.kickoff                     fn(ctl, spec) -> text added to an agent's instructions
+    @mods.each_turn                   fn(ctl, spec, row) -> text added to every turn's prompt
+    @mods.metrics                     fn(db) -> numbers added to the run's metrics
+    @mods.api                         fn(app, ctx) adds HTTP routes; ctx has cfg, db, ctl, who, operator
+    @mods.command("standup", usage="standup <text>", help="...")   fn(ctl, me, args) -> text
+                                      agents run it as `swarm standup ...`
+    @mods.panel("standups", title="Standups")   fn(ctl) -> HTML for a dashboard tab
+    mods.table("CREATE TABLE IF NOT EXISTS ...", name="standups", times=["ts"])
+
+A mod reads its own settings from `cfg.mod.get("<its name>", {})`, the `[mod.<name>]` table."""
+
+import importlib
+import importlib.util
+import json
+import logging
+import sys
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+CORE = "swarm"  # the owner of everything that ships
+BUILT_IN = ("harness", "board", "org", "protocols", "sandbox", "controller")  # modules that register parts
+EVENTS = {
+    "run_start": "ctl",
+    "run_end": "ctl, reason",
+    "tick": "ctl; about once a second while the run is live",
+    "turn_start": "ctl, agent, turn, prompt",
+    "turn_end": "ctl, agent, turn, ok",
+    "message": "ctl, message; every post and DM, system messages included",
+    "task_done": "ctl, task",
+    "merged": "ctl, submission",
+    "rejected": "ctl, submission",
+    "decided": "ctl, decision",
+}
+
+_loading = CORE  # the mod whose import is running
+_loaded: dict[str, str] = {}  # mod name -> the file or module it came from
+_parts: list["Registry | Hook"] = []
+
+
+class ModError(ValueError):
+    pass
+
+
+class Registry:
+    """The named choices for one setting. A class is registered as one instance of it."""
+
+    def __init__(self, what: str):
+        self.what, self.items = what, {}
+        _parts.append(self)
+
+    def __call__(self, name: str, **about):
+        def add(thing):
+            if self.items.get(name, (_loading,))[0] != _loading:
+                raise ModError(f"{self.what} {name!r} is already provided by {self.items[name][0]}")
+            self.items[name] = (_loading, thing() if isinstance(thing, type) else thing, about)
+            return thing
+
+        return add
+
+    def names(self, active: tuple[str, ...]) -> list[str]:
+        return [n for n, (owner, _, _) in self.items.items() if owner in (CORE, *active)]
+
+    def get(self, name: str):
+        return self.items[name][1]
+
+    def about(self, name: str) -> dict:
+        return self.items[name][2]
+
+    def check(self, name: str, active: tuple[str, ...]) -> None:
+        if name not in self.names(active):
+            raise ModError(f"{self.what} must be one of: {', '.join(self.names(active))}")
+
+    def forget(self, owner: str) -> None:
+        self.items = {n: item for n, item in self.items.items() if item[0] != owner}
+
+
+class Hook:
+    """Functions that all run at one point."""
+
+    def __init__(self):
+        self.fns: list[tuple[str, object]] = []
+        _parts.append(self)
+
+    def __call__(self, fn):
+        self.fns.append((_loading, fn))
+        return fn
+
+    def each(self, active: tuple[str, ...]) -> list:
+        return [fn for owner, fn in self.fns if owner in (CORE, *active)]
+
+    def forget(self, owner: str) -> None:
+        self.fns = [item for item in self.fns if item[0] != owner]
+
+
+harness = Registry("harness")
+claim = Registry("[org] claim")
+decision_rule = Registry("rule")
+stop_when = Registry("[run] stop_when")
+comms = Registry("[org] comms")
+assign = Registry("[org] assign")
+review_by = Registry("[org] review_by")
+notify = Registry("notify policy")
+sandbox = Registry("[sandbox] kind")
+gate = Registry("[merge] checks")
+command = Registry("command")
+panel = Registry("panel")
+kickoff, each_turn, metrics, api = Hook(), Hook(), Hook(), Hook()
+_events = {event: Hook() for event in EVENTS}
+_tables = Hook()
+
+
+def on(event: str) -> Hook:
+    if event not in _events:
+        raise ModError(f"no event {event!r}; the events are: {', '.join(EVENTS)}")
+    return _events[event]
+
+
+def handlers(event: str, active: tuple[str, ...]) -> list:
+    return _events[event].each(active)
+
+
+def table(sql: str, name: str, times: list[str] | None = None) -> None:
+    """A table of the mod's own in the run's database. `times` are its timestamp columns, which a
+    fork shifts along with everything else."""
+    _tables({"sql": sql, "name": name, "times": times or []})
+
+
+def tables(active: tuple[str, ...]) -> list[dict]:
+    return _tables.each(active)
+
+
+def activate(specs: list[str], base: Path) -> tuple[tuple[str, ...], list[str]]:
+    """Load the mods a config names. Returns their names, and where each came from with file paths
+    made absolute, which is what the run's manifest records."""
+    for module in BUILT_IN:
+        importlib.import_module(f"swarm.{module}")
+    found = [_load(spec, base) for spec in specs]
+    return tuple(name for name, _ in found), [where for _, where in found]
+
+
+def _load(spec: str, base: Path) -> tuple[str, str]:
+    global _loading
+    is_file = spec.endswith(".py") or "/" in spec
+    where = str((base / spec).resolve()) if is_file else spec
+    name = Path(where).stem if is_file else spec.rsplit(".", 1)[-1]
+    if name == CORE or _loaded.get(name, where) != where:
+        raise ModError(f"mod {spec}: the name {name!r} is taken by {_loaded.get(name, 'the swarm itself')}")
+    if name in _loaded:
+        return name, where
+    _loading = name
+    try:
+        if is_file:
+            module_spec = importlib.util.spec_from_file_location(f"swarm_mod_{name}", where)
+            module = importlib.util.module_from_spec(module_spec)
+            sys.modules[module_spec.name] = module
+            module_spec.loader.exec_module(module)
+        else:
+            importlib.import_module(where)
+    except Exception as e:
+        for part in _parts:
+            part.forget(name)
+        raise ModError(f"mod {spec} could not be loaded: {type(e).__name__}: {e}") from e
+    finally:
+        _loading = CORE
+    _loaded[name] = where
+    return name, where
+
+
+def of(db) -> tuple[str, ...]:
+    """The mods of the run in this database, loading them if this process has not yet: reports and
+    exports of a finished run need them too."""
+    if db.mods is None:
+        specs = json.loads(db.meta("manifest", "{}")).get("config", {}).get("run", {}).get("mods", [])
+        try:
+            db.mods = activate(specs, Path("/"))[0]
+        except ModError as e:
+            log.warning("continuing without this run's mods: %s", e)
+            db.mods = ()
+    return db.mods

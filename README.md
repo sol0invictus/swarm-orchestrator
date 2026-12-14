@@ -320,6 +320,7 @@ Each of these is a config key, so each can be a study variant.
 | Question | Keys |
 |---|---|
 | Agents on this machine or in containers, and their CPU and memory | `sandbox.kind`, `sandbox.cpus`, `sandbox.memory` |
+| Anything a mod adds: a new way to allocate tasks, decide, stop, review, or its own settings | `run.mods`, the keys in [Mods](#mods), `mod.<name>.<key>` |
 | How many agents, which models, which harness | `agents.<name>.count`, `.model`, `.harness` |
 | Does communication help | `run.board`, `notify.policy` (`mentions`, `lane`, `none`) |
 | Flat swarm, lanes, or planner and workers | `[lanes]`, `agents.<name>.lane`, `.can_create_tasks`, `.prompt` |
@@ -436,11 +437,63 @@ uv run python examples/loadtest.py --agents 300 --reviews 1
 - Each agent has its own token. It cannot reach operator endpoints, and it stops working when the
   agent is retired.
 
-## Adding a harness
+## Mods
 
-Add a class to `src/swarm/harness.py` with `new_session()`, `argv(...)` and `parse(line)`, register
-it in `HARNESSES` there and in `config.py`. The `command` harness (a shell command with the prompt
-on stdin) is the smallest example and is what the tests use.
+Everything a run can do differently goes through one registry, `src/swarm/mods.py`, and the
+built-in choices are registered there the same way a mod's are. A mod is a Python file or module
+named in the config:
+
+```toml
+[run]
+mods = ["mods/standup.py", "mypackage.swarm_mod"]   # files are relative to the config
+
+[mod.standup]          # a mod's own settings; a study can vary them with mod.standup.every=5
+every = 3
+```
+
+What a mod registers exists only in runs that name it, so the hub and a study can hold runs with
+different mods in one process. The run's manifest records the mods, and reports, exports and forks
+of the run load them again.
+
+**Choices picked by name in the config.**
+
+| Decorator | What it is | Config key |
+|---|---|---|
+| `@mods.harness("name")` | A coding agent: how to start a turn and read its output | `agents.<name>.harness`, with `options = {...}` for its settings |
+| `@mods.claim("name")` | How open tasks reach agents (a subclass of `protocols.Claim`) | `org.claim` |
+| `@mods.decision_rule("name", how=...)` | How a vote is settled after its last round | `decide.rule` |
+| `@mods.stop_when("name")` | When the run is finished | `run.stop_when` |
+| `@mods.comms("name", who=...)` | Who an agent may talk to | `org.comms` |
+| `@mods.assign("name", whom=...)` | Who a manager may hand a task to | `org.assign` |
+| `@mods.review_by("name")` | Who reviews a submission | `org.review_by` |
+| `@mods.notify("name")` | Which messages are pushed to an agent | `notify.policy` |
+| `@mods.sandbox("name")` | How a turn's command is isolated | `sandbox.kind` |
+| `@mods.gate("name")` | A further check a change must pass to merge | `merge.checks` |
+
+**Parts that are on in every run that names the mod.**
+
+| Decorator | What it does |
+|---|---|
+| `@mods.on("<event>")` | Reacts to `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_done`, `merged`, `rejected`, `decided`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
+| `@mods.kickoff`, `@mods.each_turn` | Add text to an agent's instructions, or to every turn's prompt |
+| `@mods.command("name", usage=..., help=...)` | A new agent command, `swarm <name> ...`. It runs in the controller, and agents are told about it. |
+| `@mods.api` | Add HTTP routes |
+| `@mods.metrics` | Add numbers to the run's metrics, and so to study comparisons |
+| `@mods.panel("id", title=...)` | A dashboard tab, drawn from the HTML the function returns. Escape agents' text in it. |
+| `mods.table(sql, name=..., times=[...])` | A table of the mod's own in the run's database, exported and forked with the rest |
+
+The exact signatures are in the docstring of `src/swarm/mods.py`, and next to each built-in:
+harnesses in `harness.py`, claim modes and decision rules in `protocols.py`, organisation modes in
+`org.py`, notify policies in `board.py`, the sandbox in `sandbox.py`, stop rules at the end of
+`controller.py`. Two worked examples:
+
+- `examples/mods/standup.py` adds a standup every few turns: a table, an agent command, an
+  instruction, a reminder, a metric and a dashboard tab, in about 60 lines.
+- `examples/mods/rules.py` adds a `round-robin` way to hand out tasks, a `two-thirds` decision
+  rule, a `merged-enough` stop rule, a `no-todo` merge check, and a handler for merges.
+
+A mod is code that runs with your rights inside the controller, like a config's `test_command`.
+Only use mods and configs you trust.
 
 ## Development
 

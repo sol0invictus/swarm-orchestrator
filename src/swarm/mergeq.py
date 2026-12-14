@@ -14,7 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import board, judge, org, sandbox
+from . import board, judge, mods, org, sandbox
 from .config import Config
 from .db import DB
 
@@ -90,13 +90,7 @@ class MergeQueue:
         manager or to their teammates; if none of those can review, anyone may."""
         rows = self.db.q("SELECT name, lane, spec FROM agents WHERE hold='' AND name!=?", author)
         names = [r["name"] for r in rows if json.loads(r["spec"]).get("can_review", True)]
-        mode = self.cfg.org.review_by
-        if mode == "anyone":
-            return names
-        t = org.tree(self.db)
-        near = (
-            [b for b in org.chain(t, author) if b in names][:1] if mode == "manager" else org.team(t, author)
-        )
+        near = mods.review_by.get(self.cfg.org.review_by)(org.tree(self.db), author, names)
         return [n for n in names if n in near] or names
 
     def _after_review(self) -> str:
@@ -199,6 +193,7 @@ class MergeQueue:
             channel = board.dm_channel(sub["agent"], "merge-bot")
             text = f"Submission {sub['id']} ({sub['title']}) was not merged. {detail}"
             board.post(self.db, "merge-bot", channel, text)
+        self.db.emit(status, submission={**sub, "status": status, "detail": detail, "reason": reason})
 
     # ---- merging -----------------------------------------------------------------------
 
@@ -296,6 +291,10 @@ class MergeQueue:
             if rc:
                 why = f"`{m.test_command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}"
                 return False, why, "tests", None
+        for check in m.checks:  # checks that mods provide
+            why = await mods.gate.get(check)(self, start, subs)
+            if why:
+                return False, why, check, None
         if m.judge:
             prompt = (
                 "You are the acceptance gate of a project. Decide whether the change below may be merged.\n\n"

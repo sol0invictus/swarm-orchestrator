@@ -3,6 +3,7 @@
 import re
 import time
 
+from . import mods
 from .db import DB
 
 MENTION = re.compile(r"@([a-z][a-z0-9-]*)")
@@ -29,32 +30,49 @@ def can_access(who: str, channel: str) -> bool:
     return m is None or who in m or who == "human"
 
 
+# A notify policy says whether an agent is told about a message: fn(agent, author, channel, direct),
+# where `agent` has name, lane and notify, and `direct` is true if the message addresses the agent.
+@mods.notify("mentions")
+def _mentions(agent: dict, author: str, channel: str, direct: bool) -> bool:
+    return direct
+
+
+@mods.notify("lane")
+def _lane(agent: dict, author: str, channel: str, direct: bool) -> bool:
+    return direct or agent["lane"] == channel
+
+
+@mods.notify("none")
+def _none(agent: dict, author: str, channel: str, direct: bool) -> bool:
+    return direct and author in SYSTEM
+
+
 def recipients(db: DB, author: str, channel: str, body: str, thread: int | None) -> set[str]:
     """Agents who get this message pushed into their next prompt.
 
-    DMs go to the other party; public posts go to @mentioned agents, to everyone who wrote in the
-    thread, and to agents whose policy is `lane` when it is their lane's channel. Agents with
-    policy `none` only hear from the operator and the merge queue. Only those two may use @all,
-    so one agent cannot wake the whole swarm.
+    A message addresses the other party of a DM, the agents it @mentions and everyone who wrote in
+    its thread. Each agent's notify policy then decides: `mentions` tells it what addresses it,
+    `lane` also every post in its lane's channel, and `none` only what the operator and the merge
+    queue address to it. Only those two may use @all, so one agent cannot wake the whole swarm.
     """
     agents = {r["name"]: r for r in db.q("SELECT name, lane, notify FROM agents WHERE hold!='retired'")}
     dm = members(channel)
     if dm is not None:
-        out = set(dm)
+        direct = set(dm)
     else:
         names = set(MENTION.findall(body))
-        out = names & agents.keys()
+        direct = names & agents.keys()
         if "all" in names and author in SYSTEM:
-            out |= agents.keys()
+            direct |= agents.keys()
         if thread:
-            out |= {
+            direct |= {
                 r["author"]
                 for r in db.q("SELECT DISTINCT author FROM messages WHERE id=? OR thread=?", thread, thread)
             }
-        out |= {n for n, a in agents.items() if a["notify"] == "lane" and a["lane"] == channel}
     return {
-        n for n in out if n in agents and n != author and (agents[n]["notify"] != "none" or author in SYSTEM)
-    }
+        n for n, a in agents.items()
+        if n != author and mods.notify.get(a["notify"])(a, author, channel, n in direct)
+    }  # fmt: skip
 
 
 def post(
@@ -103,6 +121,7 @@ def post(
             "UPDATE messages SET answered=?, answered_by=? WHERE id=? AND kind!='' AND answered IS NULL AND author!=?",
             now, author, thread, author,
         )  # fmt: skip
+    db.emit("message", message=db.one("SELECT * FROM messages WHERE id=?", msg))
     return msg
 
 

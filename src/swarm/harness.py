@@ -1,13 +1,24 @@
 """Harness adapters: how to start one turn of Claude Code or Codex and read its event stream.
 
 An adapter builds the command line for a turn and turns each stdout line into transcript
-events, token usage and the session id used to resume the next turn.
+events, token usage and the session id used to resume the next turn. It is a class registered
+with `@mods.harness("<name>")` that has:
+
+    new_session() -> str                 the id of a new session, or "" if the harness assigns it
+    argv(spec, prompt, session, resume, ctx) -> list[str]
+    parse(line) -> Parsed                one line of its output
+    running_totals                       which of tokens_in, tokens_out, usd it reports per session, not per turn
+    binary                               the program whose version the run's manifest records, or ""
+    prompt_on_stdin                      true if the prompt is piped in, not passed in argv
+    reports_done                         true if `parse` says when a turn ended well; else exit code 0 is enough
+    check(spec) -> str                   optional: what is wrong with an agent's settings, or ""
 """
 
 import json
 import uuid
 from dataclasses import dataclass, field
 
+from . import mods
 from .config import AgentSpec, Limits
 
 
@@ -36,7 +47,9 @@ def _clip(value, n: int = 1500) -> str:
     return text if len(text) <= n else text[:n] + f" ... [{len(text) - n} more chars]"
 
 
+@mods.harness("claude")
 class Claude:
+    binary, prompt_on_stdin, reports_done = "claude", False, True
     running_totals = frozenset(
         {"usd"}
     )  # total_cost_usd covers the whole resumed session; tokens are per call
@@ -95,7 +108,9 @@ class Claude:
         return p
 
 
+@mods.harness("codex")
 class Codex:
+    binary, prompt_on_stdin, reports_done = "codex", False, True
     running_totals = frozenset({"tokens_in", "tokens_out"})  # usage covers the whole resumed thread
 
     def new_session(self) -> str:
@@ -154,10 +169,15 @@ class Codex:
         return p
 
 
+@mods.harness("command")
 class Command:
     """Runs a shell command with the prompt on stdin. For scripted tests of the plumbing."""
 
+    binary, prompt_on_stdin, reports_done = "", True, False
     running_totals: frozenset[str] = frozenset()
+
+    def check(self, spec: AgentSpec) -> str:
+        return "" if spec.command else "the command harness needs a command"
 
     def new_session(self) -> str:
         return "command"
@@ -167,6 +187,3 @@ class Command:
 
     def parse(self, line: str) -> Parsed:
         return Parsed(events=[("output", _clip(line))])
-
-
-HARNESSES = {"claude": Claude(), "codex": Codex(), "command": Command()}

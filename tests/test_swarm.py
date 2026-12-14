@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from conftest import run_to_finish, serving
 
-from swarm import board
+from swarm import board, mods
 from swarm.config import AgentSpec, ConfigError, Limits, load, parse_override
 from swarm.controller import Controller
 from swarm.db import DB
-from swarm.harness import HARNESSES, TurnContext
+from swarm.harness import TurnContext
 from swarm.mergeq import git, parse_score
 from swarm.metrics import _asks as compute_asks
 from swarm.metrics import compute, export, write_report
@@ -145,7 +145,7 @@ def test_pins_are_capped_per_channel(db):
 
 
 def test_harness_parsers_read_usage_sessions_and_tools():
-    claude, codex = HARNESSES["claude"], HARNESSES["codex"]
+    claude, codex = mods.harness.get("claude"), mods.harness.get("codex")
     p = claude.parse(
         '{"type":"assistant","session_id":"s1","message":{"content":[{"type":"text","text":"hi"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}'
     )
@@ -1189,3 +1189,101 @@ def test_agents_ask_reply_and_pin_through_the_api(make):
         assert "British spelling" not in ctl._kickoff(ctl.specs["w2"], True)
         assert call("human", "POST", f"/api/messages/{rule}/pin", {"pinned": False})[0] == 200
         assert call("w3", "GET", "/api/pins")[1] == []
+
+
+# ---- mods ------------------------------------------------------------------------------
+
+MODS = Path(__file__).parent.parent / "examples" / "mods"
+WITH_MODS = HEAD.replace("[run]", f'[run]\nmods = ["{MODS}/standup.py", "{MODS}/rules.py"]')
+DEALT = """
+prompt=$(cat)
+set -e
+id=$(grep -o "Task #[0-9]* is yours" <<<"$prompt" | tr -dc 0-9 || true)
+if [ -n "$id" ]; then
+  swarm standup "starting task $id"
+  echo "$SWARM_AGENT" > "$SWARM_AGENT.txt" && git add -A && git commit -qm "task $id"
+  swarm submit "task $id" && swarm done $id
+fi
+"""
+
+
+def test_a_mod_changes_how_a_run_works_end_to_end(make):
+    cfg, db, ctl = make(
+        WITH_MODS.replace('"quiescent"', '"merged-enough"')
+        + '[org]\nclaim = "round-robin"\n[mod.rules]\nmerges = 2\n'
+        + '[[tasks]]\ntitle = "one"\n[[tasks]]\ntitle = "two"\n'
+        + '[[agents]]\nname = "w"\nharness = "command"\ncommand = "bash {dir}/dealt.sh"\ncount = 2\n',
+        {"dealt.sh": DEALT},
+    )
+    assert cfg.mods == ("standup", "rules") and cfg.effective["run"]["mods"][0] == str(MODS / "standup.py")
+    kickoff = ctl._kickoff(ctl.specs["w1"], False)
+    assert "Tasks are dealt out to agents in turn" in kickoff and "Every 3 turns, record a standup" in kickoff
+    assert 'swarm standup "<text>"' in kickoff and "record what you did" in kickoff
+    assert ctl._next_prompt(ctl.specs["w1"], db.agent("w1")) is None  # nothing to start on until dealt a task
+    run_to_finish(cfg, db, ctl)
+    # The mod's claim mode dealt the tasks out, its stop rule ended the run, its handler heard the merges.
+    assert db.meta("finish_reason") == "merged-enough" and statuses(db) == ["merged", "merged"]
+    tasks = db.q("SELECT owner, assigned_by, status FROM tasks ORDER BY id")
+    assert {t["owner"] for t in tasks} == {"w1", "w2"} and tasks[0]["assigned_by"] == "round-robin"
+    assert db.val("SELECT COUNT(*) FROM messages WHERE body LIKE 'Thanks: submission%'") == 2
+    # Its command, table, metric and dashboard tab.
+    assert compute(db)["summary"]["standups"] == 2
+    assert "starting task 1" in mods.panel.get("standups")(ctl)
+    again = DB(cfg.data_dir / "swarm.db")  # a report on the finished run finds the mods by itself
+    assert compute(again)["summary"]["standups"] == 2
+    assert (export(again, cfg.data_dir / "export") / "standups.jsonl").read_text().count("\n") == 2
+
+
+def test_mod_choices_exist_only_in_runs_that_name_the_mod(make, tmp_path):
+    from swarm import protocols
+
+    cfg, db, ctl = make(
+        WITH_MODS.replace('"quiescent"', '"never"')
+        + '[merge]\nchecks = ["no-todo"]\n[decide]\nrule = "two-thirds"\n'
+        + WORKERS.format(n=3)
+    )
+    # A decision rule: two of three is enough, one of three is not.
+    first = protocols.open_decision(db, cfg, "human", "Rename it?", ["keep", "rename"])
+    assert "an option needs two thirds of the votes" in board.inbox(db, "w1")[-1]["body"]
+    for agent, choice in (("w1", 2), ("w2", 2), ("w3", 1)):
+        protocols.vote(db, cfg, agent, first, choice, "")
+    second = protocols.open_decision(db, cfg, "human", "Move it?", ["stay", "left", "right"], rule="majority")
+    third = protocols.open_decision(db, cfg, "human", "Split it?", ["no", "in two", "in three"])
+    for agent, choice in (("w1", 2), ("w2", 3), ("w3", 3)):
+        protocols.vote(db, cfg, agent, second, choice, "")
+        protocols.vote(db, cfg, agent, third, 4 - choice, "")
+    got = {d["id"]: (d["outcome"], d["detail"]) for d in protocols.view(db)}
+    assert got[first] == (2, "2 of 3 votes") and got[second][0] == 3
+    assert got[third] == (1, "2 of 3 votes")  # 2 of 3 for option 1: w2 and w3 voted 4 - 3
+    # A merge check.
+    commit(cfg, "w1", "a.txt", "TODO: write this\n")
+    commit(cfg, "w2", "b.txt", "written\n")
+    ctl.mq.submit("w1", "half done")
+    ctl.mq.submit("w2", "done")
+    drain(ctl)
+    assert [(s["status"], s["reason"]) for s in db.q("SELECT * FROM submissions ORDER BY id")] == [
+        ("rejected", "no-todo"),
+        ("merged", ""),
+    ]
+    # Settings of a mod can be overridden like any other, for studies.
+    often = load(tmp_path / "swarm.toml", {"mod.standup.every": 0})
+    assert often.mod == {"standup": {"every": 0}}
+    ctl.cfg = often
+    assert "[standup] Yours is due" in ctl._next_prompt(ctl.specs["w3"], db.agent("w3"))[0]
+
+    # A run that does not name the mod has none of it, even in the same process.
+    plain = tmp_path / "plain.toml"
+    plain.write_text(HEAD.replace("{port}", "0") + WORKERS.format(n=1))
+    assert load(plain).mods == () and "standup" not in mods.command.names(load(plain).mods)
+    with pytest.raises(ConfigError, match=r"\[org\] claim must be one of: open, assigned, auction$"):
+        load(plain, {"org.claim": "round-robin"})
+    with pytest.raises(ConfigError, match=r"\[decide\] rule must be one of: majority, consensus, leader$"):
+        load(plain, {"decide.rule": "two-thirds"})
+    with pytest.raises(ValueError, match="rule must be one of"):
+        protocols.open_decision(db, load(plain), "human", "Again?", ["a", "b"], rule="two-thirds")
+    (tmp_path / "broken.py").write_text("from swarm import mods\n\nmods.on('lunch')\n")
+    with pytest.raises(ConfigError, match="broken.py could not be loaded: ModError: no event 'lunch'"):
+        load(plain, {"run.mods": ["broken.py"]})
+    (tmp_path / "clash.py").write_text("from swarm import mods\n\nmods.stop_when('never')(lambda ctl: '')\n")
+    with pytest.raises(ConfigError, match="'never' is already provided by swarm"):
+        load(plain, {"run.mods": ["clash.py"]})

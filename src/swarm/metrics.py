@@ -7,7 +7,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from . import org
+from . import mods, org
 from .db import DB
 
 TABLES = [
@@ -206,6 +206,8 @@ def compute(db: DB) -> dict:
         "eval_final": evals[-1]["score"] if evals else None,
         "incidents": db.val("SELECT COUNT(*) FROM incidents"),
     }
+    for fn in mods.metrics.each(mods.of(db)):
+        summary.update(fn(db))
     per_lane = db.q(
         "SELECT a.lane, COUNT(*) AS agents, SUM(a.turns) AS turns, SUM(a.tokens_in + a.tokens_out) AS tokens, "
         "(SELECT COUNT(*) FROM submissions s JOIN agents b ON b.name=s.agent WHERE b.lane=a.lane AND s.status='merged') AS merged "
@@ -254,7 +256,7 @@ def compute(db: DB) -> dict:
 def export(db: DB, out: Path) -> Path:
     """Write the whole run as JSONL files, plus metrics, the manifest and a git bundle of the result."""
     out.mkdir(parents=True, exist_ok=True)
-    for table in TABLES:
+    for table in [*TABLES, *(t["name"] for t in mods.tables(mods.of(db)))]:
         with open(out / f"{table}.jsonl", "w") as f:
             for row in db.q(f"SELECT * FROM {table}"):
                 row.pop("token", None)

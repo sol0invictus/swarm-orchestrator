@@ -6,19 +6,42 @@ and reasons and votes again, so several rounds make a debate. It is settled as s
 unanimous, or after the last round by its rule: majority, consensus (which records whether everyone
 agreed), or leader (the most senior voter's choice).
 
-In an auction, agents bid the number of turns they expect a task to take. The task goes to the agent
-who would finish it first: its bid plus the bids it has already won and not finished."""
+How open tasks reach agents is a claim mode: agents take them (open), managers hand them out
+(assigned), or agents bid for them (auction). In an auction, agents bid the number of turns they
+expect a task to take. The task goes to the agent who would finish it first: its bid plus the bids
+it has already won and not finished."""
 
 import json
 import time
 from collections import Counter
 
-from . import board, org
+from . import board, mods, org
 from .config import Config
 from .db import DB
 from .mergeq import SwarmError
 
-RULES = ("majority", "consensus", "leader")
+
+# A decision rule settles a decision after its last round: fn(decision, the round's ballots, votes per
+# option) -> (the winning option's number, a note on how it won). `how` describes it to the voters.
+def _most(d: dict, cast: list[dict], tally: Counter) -> tuple[int, str]:
+    top = max(tally.values())
+    detail = f"{top} of {len(cast)} votes in round {d['round']}"
+    if sum(1 for n in tally.values() if n == top) > 1:
+        detail += ", a tie broken by the order of the options"
+    return min(c for c, n in tally.items() if n == top), detail  # a tie goes to the option listed first
+
+
+mods.decision_rule("majority", how="the option with the most votes wins")(_most)
+mods.decision_rule("consensus", how="the group should end up agreeing")(_most)
+
+
+@mods.decision_rule("leader", how="{leader} decides after hearing everyone")
+def _leader(d: dict, cast: list[dict], tally: Counter) -> tuple[int, str]:
+    theirs = next((b["choice"] for b in cast if b["agent"] == d["leader"]), None)
+    if not theirs:
+        return _most(d, cast, tally)
+    return theirs, f"chosen by {d['leader']}; {tally[theirs]} of {len(cast)} voted for it"
+
 
 # ---- decisions -------------------------------------------------------------------------
 
@@ -42,8 +65,9 @@ def open_decision(
     rule, rounds = rule or cfg.decide.rule, rounds or cfg.decide.rounds
     if not question or not 2 <= len(options) <= 8 or not all(options) or len(set(options)) < len(options):
         raise SwarmError("a decision needs a question and 2 to 8 different options")
-    if rule not in RULES or not 1 <= rounds <= 6:
-        raise SwarmError(f"rule must be one of {', '.join(RULES)}, with 1 to 6 rounds")
+    mods.decision_rule.check(rule, cfg.mods)
+    if not 1 <= rounds <= 6:
+        raise SwarmError("a decision takes 1 to 6 rounds")
     t = org.tree(db)
     voters = sorted(t)
     if cfg.decide.voters == "team" and opener in t:  # the opener's manager, reports and teammates
@@ -62,11 +86,7 @@ def open_decision(
 
 
 def _announce(db: DB, d: dict) -> None:
-    how = {
-        "majority": "the option with the most votes wins",
-        "consensus": "the group should end up agreeing",
-        "leader": f"{d['leader']} decides after hearing everyone",
-    }[d["rule"]]
+    how = mods.decision_rule.about(d["rule"]).get("how", d["rule"]).format(**d)
     lines = [f"Decision #{d['id']}, round {d['round']} of {d['rounds']} ({how}): {d['question']}"]
     lines += [f"  {i}. {o}" for i, o in enumerate(d["options"], 1)]
     if d["round"] > 1:
@@ -115,14 +135,7 @@ def _advance(db: DB, d: dict, timed_out: bool) -> None:
         db.x("UPDATE decisions SET round=round+1, round_started=? WHERE id=?", now, d["id"])
         _announce(db, _row(db, d["id"]))
         return
-    top = max(tally.values())
-    outcome = min(c for c, n in tally.items() if n == top)  # a tie goes to the option listed first
-    detail = f"{top} of {len(cast)} votes in round {d['round']}"
-    if sum(1 for n in tally.values() if n == top) > 1:
-        detail += ", a tie broken by the order of the options"
-    theirs = next((b["choice"] for b in cast if b["agent"] == d["leader"]), None)
-    if d["rule"] == "leader" and theirs:
-        outcome, detail = theirs, f"chosen by {d['leader']}; {tally[theirs]} of {len(cast)} voted for it"
+    outcome, detail = mods.decision_rule.get(d["rule"])(d, cast, tally)
     db.x(
         "UPDATE decisions SET status='decided', outcome=?, unanimous=?, closed=?, detail=? WHERE id=?",
         outcome, int(unanimous), now, detail, d["id"],
@@ -130,6 +143,7 @@ def _advance(db: DB, d: dict, timed_out: bool) -> None:
     text = f"Decision #{d['id']} is settled: {d['question']} -> {d['options'][outcome - 1]} ({detail}). Act on it."
     for voter in d["voters"]:
         board.tell(db, voter, text)
+    db.emit("decided", decision=_row(db, d["id"]))
 
 
 def gating(db: DB) -> list[int]:
@@ -154,11 +168,87 @@ def view(db: DB) -> list[dict]:
     return out
 
 
-# ---- auctions --------------------------------------------------------------------------
+# ---- how tasks are taken ---------------------------------------------------------------
+
+
+@mods.claim("open")
+class Claim:
+    """How open tasks reach agents: `[org] claim` picks one of these by name. This one lets agents
+    take tasks themselves; the others change parts of it."""
+
+    busy_too = False  # an agent that holds a task is still shown the open ones
+    offer = "Open tasks you could claim: "  # what the list of open tasks is called in a prompt
+    commands = ""  # lines for the agents' list of task commands
+
+    def taking(self, boss: str) -> str:
+        """What an agent is told about getting tasks. `boss` is its manager, or ''."""
+        return "Claim a task before working on it. A task that depends on unfinished tasks cannot be claimed yet."
+
+    def refuse(self, cfg: Config, db: DB, me: str, task: dict) -> str:
+        """Why this agent may not take this task with `swarm claim`, or ''."""
+        return ""
+
+    def visible(self, agent: dict, free: list[dict]) -> list[dict]:
+        """The open tasks to show this agent."""
+        return free
+
+    def waits(self, agent: dict) -> bool:
+        """True if this agent has nothing to start on until it is given work."""
+        return False
+
+    def tick(self, db: DB, cfg: Config) -> None:
+        """Called about once a second, to hand out tasks."""
+
+
+@mods.claim("assigned")
+class Assigned(Claim):
+    """An agent with a manager only works on what the manager assigns."""
+
+    def taking(self, boss: str) -> str:
+        if not boss:
+            return super().taking(boss)
+        return "You do not pick tasks yourself: your manager assigns them to you. With none, tell your manager you are free."
+
+    def refuse(self, cfg: Config, db: DB, me: str, task: dict) -> str:
+        boss = db.agent(me)["boss"]
+        return f"in this run your manager ({boss}) assigns your tasks; tell them you are free" if boss else ""
+
+    def visible(self, agent: dict, free: list[dict]) -> list[dict]:
+        return [] if agent["boss"] else free
+
+    def waits(self, agent: dict) -> bool:
+        return bool(agent["boss"])
+
+
+@mods.claim("auction")
+class Auction(Claim):
+    busy_too = True  # a busy agent can still bid: its load counts against it
+    offer = "Open tasks you could bid on (swarm bid <id> <turns>): "
+    commands = '\n    swarm bid <id> <turns> --why "<text>"   offer to do an open task'
+
+    def taking(self, boss: str) -> str:
+        return (
+            "Tasks are auctioned, not claimed. Bid the number of turns you honestly expect a task to take you. "
+            "It goes to whoever would finish it first, counting the work they already hold, so bid on what "
+            "you are well placed to do. You are told when you win one."
+        )
+
+    def refuse(self, cfg: Config, db: DB, me: str, task: dict) -> str:
+        return f"tasks are auctioned in this run: swarm bid {task['id']} <turns you expect to need>"
+
+    def winner(self, bids: list[dict], load: dict[str, int]) -> dict:
+        """The winning bid: the earliest expected finish; on a tie, the agent holding less work, then
+        the first to bid. `load` is the turns each agent has promised for tasks it still holds."""
+        return min(
+            bids, key=lambda b: (load.get(b["agent"], 0) + b["turns"], load.get(b["agent"], 0), b["ts"])
+        )
+
+    def tick(self, db: DB, cfg: Config) -> None:
+        _award(db, cfg, self.winner)
 
 
 def bid(db: DB, cfg: Config, me: str, task: int, turns: int, why: str) -> None:
-    if cfg.org.claim != "auction":
+    if not isinstance(mods.claim.get(cfg.org.claim), Auction):
         raise SwarmError("tasks are not auctioned in this run")
     t = db.one("SELECT * FROM tasks WHERE id=?", task)
     if not t or t["status"] != "open":
@@ -181,7 +271,7 @@ def bid(db: DB, cfg: Config, me: str, task: int, turns: int, why: str) -> None:
     )  # fmt: skip
 
 
-def _award(db: DB, cfg: Config) -> None:
+def _award(db: DB, cfg: Config, winner) -> None:
     open_bids = db.q(
         "SELECT b.*, t.lane, t.title FROM bids b JOIN tasks t ON t.id=b.task WHERE t.status='open' ORDER BY b.ts"
     )
@@ -201,10 +291,7 @@ def _award(db: DB, cfg: Config) -> None:
         eligible = {a["name"] for a in able if not bids[0]["lane"] or a["lane"] == bids[0]["lane"]}
         if eligible - {b["agent"] for b in bids} and now - bids[0]["ts"] < cfg.org.auction_seconds:
             continue  # someone may still bid
-        # The earliest expected finish wins; on a tie, the agent holding less work, then the first to bid.
-        won = min(
-            bids, key=lambda b: (load.get(b["agent"], 0) + b["turns"], load.get(b["agent"], 0), b["ts"])
-        )
+        won = winner(bids, load)
         if db.x(
             "UPDATE tasks SET status='claimed', owner=?, claimed=?, assigned_by='auction' WHERE id=? AND status='open'",
             won["agent"], now, task,
@@ -218,12 +305,11 @@ def _award(db: DB, cfg: Config) -> None:
 
 
 def tick(db: DB, cfg: Config) -> None:
-    """Called about once a second: close decision rounds that ran out of time, and award auctions."""
+    """Called about once a second: close decision rounds that ran out of time, and hand out tasks."""
     late = time.time() - cfg.decide.round_minutes * 60
     for r in db.q("SELECT id FROM decisions WHERE status='open' AND round_started<?", late):
         _advance(db, _row(db, r["id"]), timed_out=True)
-    if cfg.org.claim == "auction":
-        _award(db, cfg)
+    mods.claim.get(cfg.org.claim).tick(db, cfg)
 
 
 def pending(db: DB) -> bool:

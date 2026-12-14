@@ -10,14 +10,18 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from . import mods
 from .config import Config
 
 # The git identity inside a container, where this machine's git config does not exist.
 IDENTITY = ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL")
 
 
+mods.sandbox("none")(None)
+
+
 def on(cfg: Config) -> bool:
-    return cfg.sandbox.kind == "docker"
+    return cfg.sandbox.kind != "none"
 
 
 def url(cfg: Config, here: str) -> str:
@@ -30,8 +34,19 @@ def wrap(
     cfg: Config, label: str, argv: list[str], workdir: Path, mounts: list[Path | str],
     env: dict[str, str], secrets: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, str]]:  # fmt: skip
-    """(the container command for `argv`, the environment to start it with). `secrets` travel in the
-    environment of the container client, not on its command line, so they do not show up in `ps`."""
+    """(the command that runs `argv` in this run's kind of sandbox, the environment to start it with).
+    `argv` must see `workdir` and `mounts` at the same paths, `env` and `secrets` as variables, and
+    nothing else of this machine."""
+    return mods.sandbox.get(cfg.sandbox.kind)(cfg, label, argv, workdir, mounts, env, secrets)
+
+
+@mods.sandbox("docker")
+def docker(
+    cfg: Config, label: str, argv: list[str], workdir: Path, mounts: list[Path | str],
+    env: dict[str, str], secrets: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str]]:  # fmt: skip
+    """`secrets` travel in the environment of the container client, not on its command line, so they
+    do not show up in `ps`."""
     sb, secrets = cfg.sandbox, secrets or {}
     who = label.split("-")[0]
     mail = f"{who}@swarm.invalid"

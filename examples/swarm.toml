@@ -10,6 +10,7 @@ base_branch = "main"          # never modified; accepted work lands on swarm/dem
 goal = "Improve this project. Keep changes small and tested."
 board = true                  # false = no message board (a no-communication baseline)
 stop_when = "tasks_done"      # quiescent | tasks_done | never (default: never for serve, quiescent for run)
+# mods = ["mods/standup.py"]   # Python files or modules that extend the swarm; see "Mods" in the README
 quiet_seconds = 20            # how long nothing may happen before the run counts as quiescent
 stagger_seconds = 20          # later agents start after earlier ones have posted
 tasks_file = ""               # JSONL of {title, body, lane, deps}; added to [[tasks]]
@@ -25,6 +26,7 @@ min_score_delta = 0.0
 judge = ""                    # acceptance criteria in plain words; a model reads each change against them
 judge_harness = "claude"      # claude | codex
 judge_model = ""
+# checks = ["no-todo"]         # further gate checks, by name, that mods provide
 
 [eval]                        # hidden evaluation of the integration branch; agents are never told
 command = ""                  # runs in a fresh export of the tree; last line: a number or {"score": n}

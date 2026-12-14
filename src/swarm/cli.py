@@ -243,6 +243,11 @@ def main() -> None:
         p = sub.add_parser(name, help=f"{name} a submission you reviewed")
         p.add_argument("id", type=int)
         p.add_argument("comment")
+    name = sys.argv[1] if sys.argv[1:] else "-"
+    if name not in sub.choices and not name.startswith("-") and "SWARM_URL" in os.environ:
+        # Not a built-in command: one of the run's mods may provide it.
+        print(api("POST", f"/api/commands/{urllib.parse.quote(name)}", {"args": sys.argv[2:]})["text"])
+        return
     a = ap.parse_args()
 
     if a.cmd in ("serve", "run"):

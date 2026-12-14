@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import mods
 from .config import NAME, Config, apply_overrides, build
 from .controller import Controller
 from .db import DB
@@ -93,7 +94,8 @@ def fork(src: Path, at: str, name: str, overrides: dict[str, Any] | None = None)
 
 def _rewrite(db: DB, cfg: Config, old: dict, point: dict, src: Path, overrides: dict) -> None:
     was, delta = old["config"]["run"]["name"], time.time() - point["ts"]
-    for table, columns in TIMES.items():
+    theirs = {t["name"]: t["times"] for t in mods.tables(cfg.mods) if t["times"]}
+    for table, columns in {**TIMES, **theirs}.items():
         db.x(f"UPDATE {table} SET " + ", ".join(f"{c}={c}+{delta}" for c in columns))
     db.x("UPDATE meta SET value=CAST(value AS REAL)+? WHERE key='started_at' OR key LIKE 'wave:%'", delta)
     db.x("DELETE FROM meta WHERE key IN ('finished_at', 'finish_reason', 'checkpoints')")

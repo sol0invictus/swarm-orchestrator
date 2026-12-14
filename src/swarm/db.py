@@ -95,6 +95,12 @@ ADDED = [
 
 
 class DB:
+    mods: tuple[str, ...] | None = None  # the run's mods, once known (mods.of)
+
+    def emit(self, event: str, **what) -> None:
+        """Tell the run's mods that something happened. The controller replaces this; without one,
+        as in a report on a finished run, nobody is listening."""
+
     def __init__(self, path: Path | str):
         self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row

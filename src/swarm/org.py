@@ -3,7 +3,7 @@
 Every function takes the tree as {agent: manager}, with '' for an agent at the top.
 """
 
-from . import board
+from . import board, mods
 from .db import DB
 
 
@@ -46,23 +46,54 @@ def direction(t: dict[str, str], src: str, dst: str) -> str:
     return "lateral" if t.get(src, "") == t.get(dst, "") else "cross"
 
 
+# A comms mode says who an agent may talk to: fn(tree, agent) -> (the agents it may address, the
+# public channels it may post in), with None for no limit. `who` describes it to the agents.
+@mods.comms("open")
+def _open(t: dict[str, str], name: str) -> tuple[None, None]:
+    return None, None
+
+
+def _near(t: dict[str, str], name: str) -> set[str]:
+    return set(reports(t, name)) | ({t[name]} if t.get(name) else set())
+
+
+@mods.comms("team", who="your manager, your reports and your teammates")
+def _team(t: dict[str, str], name: str) -> tuple[set[str], set[str]]:
+    """A team shares the channel named after its manager; the agents at the top share #general."""
+    mine = {f"team-{name}"} if reports(t, name) else set()
+    return _near(t, name) | team(t, name), mine | {f"team-{t[name]}" if t.get(name) else "general"}
+
+
+@mods.comms("chain", who="your manager and your reports")
+def _chain(t: dict[str, str], name: str) -> tuple[set[str], set[str]]:
+    return _near(t, name), set()
+
+
 def reach(t: dict[str, str], name: str, comms: str) -> set[str] | None:
     """The agents this one may address, or None when anyone may talk to anyone."""
-    if comms == "open":
-        return None
-    near = set(reports(t, name)) | ({t[name]} if t.get(name) else set())
-    return near | team(t, name) if comms == "team" else near
+    return mods.comms.get(comms)(t, name)[0]
 
 
 def channels(t: dict[str, str], name: str, comms: str) -> set[str] | None:
-    """The public channels this agent may post in, or None for all. A team shares the channel
-    named after its manager; the agents at the top share #general."""
-    if comms == "open":
-        return None
-    if comms == "chain":
-        return set()
-    mine = {f"team-{name}"} if reports(t, name) else set()
-    return mine | {f"team-{t[name]}" if t.get(name) else "general"}
+    """The public channels this agent may post in, or None for all."""
+    return mods.comms.get(comms)(t, name)[1]
+
+
+# An assign mode says who a manager may hand a task to: fn(tree, manager) -> the agents.
+mods.assign("reports", whom="one of your reports")(lambda t, me: set(reports(t, me)))
+mods.assign("subtree", whom="anyone below you")(subtree)
+mods.assign("anyone", whom="any agent")(lambda t, me: set(t) - {me})
+
+
+# A review mode narrows who reviews an author's work: fn(tree, author, reviewers) -> those to ask.
+# If none of them can review, anyone may.
+mods.review_by("anyone")(lambda t, author, names: names)
+mods.review_by("team")(lambda t, author, names: team(t, author))
+
+
+@mods.review_by("manager")
+def _manager(t: dict[str, str], author: str, names: list[str]) -> list[str]:
+    return [b for b in chain(t, author) if b in names][:1]
 
 
 def links(db: DB) -> list[dict]:

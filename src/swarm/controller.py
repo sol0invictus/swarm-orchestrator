@@ -18,10 +18,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from . import board, org, protocols, sandbox
+from . import board, mods, org, protocols, sandbox
 from .config import AgentSpec, Config
 from .db import DB
-from .harness import HARNESSES, Parsed, TurnContext
+from .harness import Parsed, TurnContext
 from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill
 
 log = logging.getLogger(__name__)
@@ -32,6 +32,9 @@ OTHER_WORKTREE = re.compile(r"/worktrees/([a-z_][a-z0-9_-]*)")
 class Controller:
     def __init__(self, cfg: Config, db: DB, on_finish: Callable[[], None] | None = None):
         self.cfg, self.db, self.on_finish = cfg, db, on_finish
+        db.mods, db.emit = cfg.mods, self.emit
+        for t in mods.tables(cfg.mods):
+            db.x(t["sql"])
         self.url = f"http://{cfg.run.host}:{cfg.run.port}"
         self.rng = random.Random(cfg.chaos.seed or None)
         self.mq = MergeQueue(cfg, db, self.rng)
@@ -54,6 +57,14 @@ class Controller:
         self.sem = asyncio.Semaphore(cfg.limits.max_parallel)
         self._tasks: tuple[dict, dict] = ({}, {})
         self._tasks_at = 0.0
+
+    def emit(self, event: str, **what) -> None:
+        """Tell the run's mods that something happened. A mod's failure is logged, not passed on."""
+        for fn in mods.handlers(event, self.cfg.mods):
+            try:
+                fn(self, **what)
+            except Exception:
+                log.exception("mod handler for %s", event)
 
     # ---- setup -------------------------------------------------------------------------
 
@@ -108,7 +119,7 @@ class Controller:
             except (OSError, subprocess.TimeoutExpired):
                 return ""
 
-        used = {t.harness for t in self.cfg.templates.values()} - {"command"}
+        used = {mods.harness.get(t.harness).binary for t in self.cfg.templates.values()} - {""}
         return {
             "config": self.cfg.effective,
             "base_sha": git(self.cfg.run.repo, "rev-parse", self.cfg.run.base_branch),
@@ -220,6 +231,7 @@ class Controller:
         for i, name in enumerate(self.specs):
             self._launch(name, i * self.cfg.run.stagger_seconds)
         self.aux = [asyncio.create_task(c) for c in (self.mq.loop(), self.mq.eval_loop(), self._watch())]
+        self.emit("run_start")
 
     def _launch(self, name: str, delay: float) -> None:
         self.waiting.add(name)
@@ -303,7 +315,7 @@ class Controller:
         notes = self.notes_dir / f"{spec.name}.md"
         o, t = cfg.org, org.tree(self.db)
         boss, mine, mates = t.get(spec.name, ""), org.reports(t, spec.name), sorted(org.team(t, spec.name))
-        assigned_only = bool(boss) and o.claim == "assigned"
+        claim = mods.claim.get(o.claim)
         rules = []
         if cfg.run.board:
             allowed = org.channels(t, spec.name, o.comms)
@@ -330,19 +342,10 @@ class Controller:
             pinned = board.pins(self.db, open_to)
             if pinned:
                 rules.append("- Pinned on the board:\n" + "\n".join("    " + board.render(m) for m in pinned))
-            if o.comms != "open":
-                who = (
-                    "your manager, your reports and your teammates"
-                    if o.comms == "team"
-                    else "your manager and your reports"
-                )
+            if allowed is not None:
                 rules.append(
-                    f"- In this run you can only talk to {who}"
-                    + (
-                        f", by DM or in {channels}."
-                        if o.comms == "team"
-                        else ", by DM. There are no shared channels."
-                    )
+                    f"- In this run you can only talk to {mods.comms.about(o.comms).get('who', 'some agents')}"
+                    + (f", by DM or in {channels}." if allowed else ", by DM. There are no shared channels.")
                 )
         else:
             rules.append("- There is no message board in this run. You cannot talk to the other agents.")
@@ -369,25 +372,13 @@ class Controller:
             '\n    swarm task-add "<title>" [--body "<text>"] [--lane <lane>] [--after <id,id>] [--parent <id>]'
             if can_add else ""
         )  # fmt: skip
-        whom = {"reports": "one of your reports", "subtree": "anyone below you", "anyone": "any agent"}[
-            o.assign
-        ]
-        if mine or o.assign == "anyone":
+        if mods.assign.get(o.assign)(t, spec.name):
+            whom = mods.assign.about(o.assign).get("whom", "some agents")
             add += f"\n    swarm assign <id> <agent>       hand a task to {whom}"
-        if o.claim == "auction":
-            add += '\n    swarm bid <id> <turns> --why "<text>"   offer to do an open task'
-        taking = (
-            "You do not pick tasks yourself: your manager assigns them to you. With none, tell your manager you are free."
-            if assigned_only
-            else "Tasks are auctioned, not claimed. Bid the number of turns you honestly expect a task to take you. "
-            "It goes to whoever would finish it first, counting the work they already hold, so bid on what "
-            "you are well placed to do. You are told when you win one."
-            if o.claim == "auction"
-            else "Claim a task before working on it. A task that depends on unfinished tasks cannot be claimed yet."
-        )
+        add += claim.commands
         rules.append(f"""- The shared task list:
     swarm tasks | swarm claim <id> | swarm done <id> --result "<text>"{add}
-  {taking}
+  {claim.taking(boss)}
   Close a task with a result: what you did and where it is, or the answer if the task is a question.
   Whoever assigned or created the task is told, and so is the owner of its parent task when all
   of its subtasks are done.""")
@@ -423,6 +414,13 @@ class Controller:
         if cfg.session.notes:
             rules.append(f"""- Keep short working notes in {notes} (what you did, decisions, what is left).
   Your memory may be cleared between turns; that file is what you will have.""")
+        extra = [
+            f"    swarm {mods.command.about(c).get('usage', c):<32}{mods.command.about(c).get('help', '')}"
+            for c in mods.command.names(cfg.mods)
+        ]
+        if extra:
+            rules.append("- More commands in this run:\n" + "\n".join(extra))
+        rules += [text for fn in mods.kickoff.each(cfg.mods) if (text := fn(self, spec))]
         rules.append("- When nothing is left for you to do, say so in one line and stop.")
         again = (
             f"\nYou are continuing earlier work with a cleared memory. Read {notes} and `git log` first."
@@ -448,10 +446,10 @@ How the swarm works:
         first = row["turns"] == 0
         if protocols.gating(self.db):
             free = []  # no task is offered until the swarm has settled its opening decisions
-        if self.cfg.org.claim == "assigned" and row["boss"]:
-            free = []  # this agent only works on what its manager assigns
-            if first and not notes and not mine:
-                return None  # and has nothing to start on until then
+        claim = mods.claim.get(self.cfg.org.claim)
+        free = claim.visible(row, free)
+        if claim.waits(row) and first and not notes and not mine:
+            return None  # an agent that is given its work has nothing to start on until then
         # After its first turn an agent runs again only for news, for unfinished tasks it claimed
         # (a few times in a row), or for tasks that became claimable since its last turn.
         # Anything else would burn turns.
@@ -478,16 +476,9 @@ How the swarm works:
             parts.append(
                 "[swarm] Tasks you have claimed: " + "; ".join(f"#{t['id']} {t['title']}" for t in mine)
             )
-        auction = self.cfg.org.claim == "auction"  # a busy agent can still bid: its load counts against it
-        if free and not first and (auction or not mine):
-            parts.append(
-                (
-                    "[swarm] Open tasks you could bid on (swarm bid <id> <turns>): "
-                    if auction
-                    else "[swarm] Open tasks you could claim: "
-                )
-                + "; ".join(f"#{t['id']} {t['title']}" for t in free[:10])
-            )
+        if free and not first and (claim.busy_too or not mine):
+            parts.append(f"[swarm] {claim.offer}" + "; ".join(f"#{t['id']} {t['title']}" for t in free[:10]))
+        parts += [text for fn in mods.each_turn.each(self.cfg.mods) if (text := fn(self, spec, row))]
         if not row["session_id"]:  # a new harness session: the first turn, or a fresh context
             return (
                 "\n\n".join([self._kickoff(spec, not first), *parts]),
@@ -584,7 +575,7 @@ How the swarm works:
 
     async def _run_turn(self, spec: AgentSpec, row: dict, prompt: str, notes: list[dict], cause: str) -> None:
         name, lim = spec.name, self.cfg.limits
-        adapter = HARNESSES[spec.harness]
+        adapter = mods.harness.get(spec.harness)
         turn = row["turns"] + 1
         resume = bool(row["session_id"])
         session = row["session_id"] or adapter.new_session()
@@ -610,7 +601,8 @@ How the swarm works:
         total = Parsed()
         timed_out = chaos = False
         tools, tool_seconds, tool_started = 0, 0.0, None
-        scripted = spec.harness == "command"
+        scripted = adapter.prompt_on_stdin
+        self.emit("turn_start", agent=name, turn=turn, prompt=prompt)
         proc = await asyncio.create_subprocess_exec(
             *argv, cwd=str(self.cfg.worktree(name)), env=env,
             stdin=asyncio.subprocess.PIPE if scripted else asyncio.subprocess.DEVNULL,
@@ -683,7 +675,7 @@ How the swarm works:
                 await proc.wait()
             self.procs.pop(name, None)
 
-        ok = proc.returncode == 0 and not timed_out and (total.done or scripted)
+        ok = proc.returncode == 0 and not timed_out and (total.done or not adapter.reports_done)
         now_row = self.db.agent(name)
         hold = now_row["hold"]
         note = now_row["note"] if hold == "paused" else ""  # keep a tripwire's reason for pausing
@@ -737,6 +729,7 @@ How the swarm works:
             name, turn, started, time.time(), int(ok), cause, spent["tokens_in"], spent["tokens_out"],
             spent["usd"], tools, tool_seconds, total.compactions, "" if ok else note,
         )  # fmt: skip
+        self.emit("turn_end", agent=name, turn=turn, ok=ok)
 
     # ---- run lifecycle -----------------------------------------------------------------
 
@@ -767,23 +760,15 @@ How the swarm works:
             "SELECT COUNT(*) FROM inbox i JOIN agents a ON a.name=i.agent WHERE a.hold='' AND a.state!='exhausted'"
         )
 
-    def _done_reason(self) -> str:
-        cfg, db = self.cfg, self.db
-        if cfg.run.stop_when == "never":
-            return ""
-        elapsed = (time.time() - float(db.meta("started_at"))) / 60
-        if any(w.at_minute > elapsed for w in cfg.waves):
-            return ""
-        if not self._quiet():
+    def idle_seconds(self) -> float | None:
+        """How long the swarm has had nothing to do, or None if it is busy or agents are still to
+        join. Meant to be asked once a second, by the run's stop rule."""
+        elapsed = (time.time() - float(self.db.meta("started_at"))) / 60
+        if any(w.at_minute > elapsed for w in self.cfg.waves) or not self._quiet():
             self.quiet_since = None
-            return ""
-        if cfg.run.stop_when == "tasks_done":
-            left = db.val("SELECT COUNT(*) FROM tasks WHERE status!='done'")
-            total = db.val("SELECT COUNT(*) FROM tasks")
-            if total and not left:
-                return "tasks_done"
+            return None
         self.quiet_since = self.quiet_since or time.time()
-        return "quiescent" if time.time() - self.quiet_since >= cfg.run.quiet_seconds else ""
+        return time.time() - self.quiet_since
 
     async def _watch(self) -> None:
         cfg, db = self.cfg, self.db
@@ -801,10 +786,11 @@ How the swarm works:
                     self.sample()
                 if not self.finished:
                     protocols.tick(db, cfg)
+                    self.emit("tick")
                     if cfg.run.checkpoint_minutes and now - last_saved >= cfg.run.checkpoint_minutes * 60:
                         last_saved = now
                         await asyncio.to_thread(self.checkpoint, "auto")
-                reason = "" if self.finished else self._done_reason()
+                reason = "" if self.finished else mods.stop_when.get(cfg.run.stop_when or "never")(self)
                 if reason:
                     self.finished = True
                     await self.mq.evaluate(final=True)
@@ -812,6 +798,7 @@ How the swarm works:
                     db.set_meta("finished_at", str(time.time()))
                     db.set_meta("finish_reason", reason)
                     log.info("run finished: %s", reason)
+                    self.emit("run_end", reason=reason)
                     if self.on_finish:
                         self.on_finish()
             except asyncio.CancelledError:
@@ -819,3 +806,28 @@ How the swarm works:
             except Exception:
                 log.exception("watch loop")
             await asyncio.sleep(1)
+
+
+# ---- when a run is finished ------------------------------------------------------------
+# A stop rule is asked once a second while the run is live: fn(ctl) -> the reason it is finished, or "".
+
+mods.stop_when("never")(lambda ctl: "")
+
+
+@mods.stop_when("quiescent")
+def _quiescent(ctl: Controller) -> str:
+    idle = ctl.idle_seconds()
+    return "quiescent" if idle is not None and idle >= ctl.cfg.run.quiet_seconds else ""
+
+
+@mods.stop_when("tasks_done")
+def _tasks_done(ctl: Controller) -> str:
+    """Finished as soon as every task is done and nothing is running; else as for quiescent."""
+    idle = ctl.idle_seconds()
+    if idle is None:
+        return ""
+    total, left = (
+        ctl.db.val("SELECT COUNT(*) FROM tasks"),
+        ctl.db.val("SELECT COUNT(*) FROM tasks WHERE status!='done'"),
+    )
+    return "tasks_done" if total and not left else "quiescent" if idle >= ctl.cfg.run.quiet_seconds else ""

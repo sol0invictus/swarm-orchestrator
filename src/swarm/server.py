@@ -6,11 +6,12 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, fork, metrics, org, protocols
+from . import board, fork, metrics, mods, org, protocols
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -194,17 +195,13 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if not t:
             raise SwarmError(f"no task {task_id}")
         unblocked(t)
-        boss = db.agent(me)["boss"] if me != "human" else ""
         if me != "human" and protocols.gating(db):
             raise SwarmError(
                 f"decision #{protocols.gating(db)[0]} must be settled before any task is taken: vote first"
             )
-        if me != "human" and cfg.org.claim == "auction":
-            raise SwarmError(
-                f"tasks are auctioned in this run: swarm bid {task_id} <turns you expect to need>"
-            )
-        if cfg.org.claim == "assigned" and boss:
-            raise SwarmError(f"in this run your manager ({boss}) assigns your tasks; tell them you are free")
+        why = mods.claim.get(cfg.org.claim).refuse(cfg, db, me, t) if me != "human" else ""
+        if why:
+            raise SwarmError(why)
         held = db.val("SELECT COUNT(*) FROM tasks WHERE status='claimed' AND owner=?", me)
         if cfg.limits.max_claimed_tasks and me != "human" and held >= cfg.limits.max_claimed_tasks:
             raise SwarmError(f"you already hold {held} claimed task(s); finish one before claiming another")
@@ -224,15 +221,9 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if not t:
             raise SwarmError(f"no task {task_id}")
         if me != "human":
-            pool = {
-                "reports": set(org.reports(tr, me)),
-                "subtree": org.subtree(tr, me),
-                "anyone": set(tr) - {me},
-            }
-            if to not in pool[cfg.org.assign]:
-                raise SwarmError(
-                    f"you can assign tasks to: {', '.join(sorted(pool[cfg.org.assign])) or 'nobody'}"
-                )
+            pool = mods.assign.get(cfg.org.assign)(tr, me)
+            if to not in pool:
+                raise SwarmError(f"you can assign tasks to: {', '.join(sorted(pool)) or 'nobody'}")
         elif to not in tr:
             raise SwarmError(f"no agent {to}")
         if t["status"] == "done" or (
@@ -274,6 +265,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             lead = parent["owner"] or parent["created_by"]
             if lead not in (me, asker) and db.agent(lead):
                 board.tell(db, lead, f"Every subtask of task #{parent['id']} ({parent['title']}) is done.")
+        db.emit("task_done", task=t)
         return {"ok": True}
 
     # ---- decisions and auctions --------------------------------------------------------
@@ -418,6 +410,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             },
             "limits": asdict(cfg.limits),
             "merge": asdict(cfg.merge),
+            "panels": panels(""),
             "agents": rows,
             "channels": [{"name": n, "last": last.get(n, 0)} for n in dict.fromkeys(names)],
             "tasks": db.q("SELECT * FROM tasks ORDER BY id DESC LIMIT 200"),
@@ -618,4 +611,26 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             raise HTTPException(404)
         return json.loads(row["spec"])
 
+    # ---- mods --------------------------------------------------------------------------
+
+    @app.post("/api/commands/{name}")
+    def command(name: str, body: dict = Body(default={}), me: str = Depends(who)):
+        """An agent command that a mod provides: `swarm <name> <args>`."""
+        if name not in mods.command.names(cfg.mods):
+            raise SwarmError(f"there is no `swarm {name}` in this run; `swarm --help` lists the commands")
+        return {"text": str(mods.command.get(name)(ctl, me, [str(a) for a in body.get("args", [])]) or "")}
+
+    @app.get("/api/panels")
+    def panels(_: str = Depends(operator)):
+        return [{"id": n, "title": mods.panel.about(n).get("title", n)} for n in mods.panel.names(cfg.mods)]
+
+    @app.get("/api/panels/{name}", response_class=HTMLResponse)
+    def panel(name: str, _: str = Depends(operator)):
+        if name not in mods.panel.names(cfg.mods):
+            raise HTTPException(404)
+        return str(mods.panel.get(name)(ctl))
+
+    ctx = SimpleNamespace(cfg=cfg, db=db, ctl=ctl, who=who, operator=operator)
+    for add in mods.api.each(cfg.mods):
+        add(app, ctx)
     return app

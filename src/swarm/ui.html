@@ -237,6 +237,7 @@ const token = localStorage.swarmToken;
 const base = location.pathname.replace(/\/$/, ""), hubKey = base.startsWith("/r/") ? base.slice(3) : "";  // under `swarm hub` the run lives at /r/<key>
 let channel = "general", msgs = [], pinned = [], asks = {open: [], waiting_on_you: []}, boardSig = "", thread = null, seen = {}, state = null, series = null;
 let proj = null, orgData = null;
+let panelHtml = "";  // a mod's tab: the HTML its panel function returned
 let traceAgent = null, traceLast = 0, tab = localStorage.swarmTab || "overview", openAgent = null, filter = "", statusFilter = "", ov = null;
 const plots = {};
 let sort = {key: "name", dir: 1};
@@ -282,7 +283,9 @@ function renderHeader() {
     (order.length ? `<h2>Waiting for a reply (${order.length})</h2>` + order.slice(0, 12).map(ask).join("") : "");
   const sc = state.sub_counts, waiting = (sc.queued || 0) + (sc.testing || 0) + (sc.in_review || 0) + (sc.awaiting_approval || 0);
   const tabsDef = [["overview", "Overview", ""], ["project", "Project", ""], ["replay", "Replay", ""], ["org", "Organization", ""], ["agents", "Agents", ag.length], ["queue", "Merge queue", waiting || ""], ["tasks", "Tasks", state.task_counts.open || ""],
-                   ["incidents", "Incidents", state.incident_count || ""], ["charts", "Charts", ""]];
+                   ["incidents", "Incidents", state.incident_count || ""], ["charts", "Charts", ""],
+                   ...state.panels.map(p => ["mod:" + p.id, esc(p.title), ""])];
+  if (!tabsDef.some(([id]) => id === tab)) tab = "overview";  // a mod's tab that this run does not have
   $("tabs").innerHTML = tabsDef.map(([id, name, n]) =>
     `<button data-tab="${id}" class="${tab === id ? "on" : ""}">${name}<span class="count dim">${n}</span></button>`).join("");
 }
@@ -968,6 +971,7 @@ function renderPane() {
     if (!$("mc")) { $("pane").innerHTML = replayShell(); mc.sig = {}; mc.tlKey = ""; mc.netKey = ""; mc.last = performance.now(); if (!mc.raf) mc.raf = requestAnimationFrame(mcFrame); }
     return;
   }
+  if (tab.startsWith("mod:")) { $("pane").innerHTML = `<div class="sect">${panelHtml}</div>`; return; }
   const active = document.activeElement, keep = active && active.id && $("pane").contains(active) ? [active.id, active.selectionStart] : null;
   $("pane").innerHTML = {overview: overviewPane, project: projectPane, org: orgPane, agents: agentsPane, queue: queuePane, tasks: tasksPane, incidents: incidentsPane, charts: chartsPane}[tab]();
   if (keep && $(keep[0])) { $(keep[0]).focus(); try { $(keep[0]).setSelectionRange(keep[1], keep[1]); } catch {} }
@@ -1016,6 +1020,7 @@ async function loadTab() {
   if (tab === "charts" || tab === "overview") series = await api("/api/series");
   if (tab === "overview") ov = await api("/api/overview");
   if (tab === "org") orgData = await api("/api/org");
+  if (tab.startsWith("mod:")) panelHtml = await api("/api/panels/" + tab.slice(4), undefined, true);
   if ((tab === "project" || tab === "replay") && (!proj || !proj.head.startsWith(state.run.head))) await loadProject();
   if (tab === "replay" && (!mc.data || !mc.data.finished || !state.run.finished_at)) await loadReplay();
 }

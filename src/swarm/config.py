@@ -9,9 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import mods
+
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 RESERVED = {"human", "merge-bot", "swarm", "all", "none"}
-HARNESSES = {"claude", "codex", "command"}
 
 
 class ConfigError(ValueError):
@@ -26,6 +27,7 @@ class Run:
     goal: str = ""
     board: bool = True  # false = no message board (a no-communication baseline)
     stop_when: str = ""  # quiescent | tasks_done | never; default: never for serve, quiescent for run
+    mods: list[str] = field(default_factory=list)  # Python files or modules that extend the swarm (mods.py)
     quiet_seconds: int = 20  # how long nothing must happen before a run counts as quiescent
     stagger_seconds: float = 0  # delay between agent starts, so later agents see earlier posts
     sample_seconds: int = 10  # time-series sampling interval
@@ -47,6 +49,7 @@ class Merge:
     judge: str = ""  # acceptance criteria in plain words; a model reads the change and accepts or rejects it
     judge_harness: str = "claude"  # claude | codex
     judge_model: str = ""
+    checks: list[str] = field(default_factory=list)  # further gate checks, by name, that mods provide
 
 
 @dataclass
@@ -99,14 +102,6 @@ class Decide:
     voters: str = "all"  # who votes on an agent's proposal: all | team (its manager, reports and teammates)
     round_minutes: float = 10  # a round closes after this long, with the votes it has
     propose: bool = True  # agents may open decisions themselves
-
-
-ORG_CHOICES = {
-    "assign": ("reports", "subtree", "anyone"),
-    "claim": ("open", "assigned", "auction"),
-    "comms": ("open", "team", "chain"),
-    "review_by": ("anyone", "manager", "team"),
-}
 
 
 @dataclass
@@ -169,6 +164,7 @@ class AgentSpec:
     extra_args: list[str] = field(default_factory=list)  # passed to the harness as is, e.g. --mcp-config
     # "command" harness only: shell command, prompt on stdin (for scripted tests)
     command: str = ""
+    options: dict = field(default_factory=dict)  # settings for a harness that a mod provides
 
 
 @dataclass
@@ -220,6 +216,8 @@ class Config:
     waves: list[Wave]
     tripwires: list[Tripwire]
     decisions: list[dict]  # put to the whole swarm when the run starts
+    mods: tuple[str, ...]  # the names of the mods this run uses
+    mod: dict  # each mod's own settings, from [mod.<name>]
     data_dir: Path
     effective: dict  # the raw config after overrides, recorded in the run manifest
 
@@ -281,8 +279,12 @@ def apply_overrides(raw: dict, overrides: dict[str, Any]) -> None:
             match[0][parts[2]] = value
         elif len(parts) == 2 and parts[0] in SECTIONS | {"lanes": None}:
             raw.setdefault(parts[0], {})[parts[1]] = value
+        elif parts[0] == "mod" and len(parts) == 3:
+            raw.setdefault("mod", {}).setdefault(parts[1], {})[parts[2]] = value
         else:
-            raise ConfigError(f"cannot override {key!r}; use section.key or agents.<name>.<field>")
+            raise ConfigError(
+                f"cannot override {key!r}; use section.key, agents.<name>.<field> or mod.<name>.<key>"
+            )
 
 
 def _new_workspace(repo: Path, branch: str) -> None:
@@ -309,35 +311,50 @@ def load(
 
 def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     """A config from its parsed form (a file, or a run's manifest). Relative paths start at `base`."""
-    unknown = set(raw) - set(SECTIONS) - LISTS - {"lanes"}
+    unknown = set(raw) - set(SECTIONS) - LISTS - {"lanes", "mod"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {sorted(unknown)}")
     built = {name: _build(cls, raw.get(name, {}), f"[{name}]") for name, cls in SECTIONS.items()}
     run: Run = built["run"]
     if not NAME.match(run.name):
         raise ConfigError(f"[run] name {run.name!r} must match {NAME.pattern}")
-    if run.stop_when not in ("", "quiescent", "tasks_done", "never"):
-        raise ConfigError("[run] stop_when must be quiescent, tasks_done or never")
-    for key, choices in ORG_CHOICES.items():
-        if getattr(built["org"], key) not in choices:
-            raise ConfigError(f"[org] {key} must be one of: {', '.join(choices)}")
+    try:
+        active, where = mods.activate(run.mods, base)
+    except mods.ModError as e:
+        raise ConfigError(f"[run] mods: {e}") from None
+    if where:
+        raw.setdefault("run", {})["mods"] = where  # the manifest records the resolved paths
+
+    def choice(kind: mods.Registry, name: str, where: str = "") -> None:
+        try:
+            kind.check(name, active)
+        except mods.ModError as e:
+            raise ConfigError(where + str(e)) from None
+
+    if run.stop_when:
+        choice(mods.stop_when, run.stop_when)
+    for key in ("assign", "claim", "comms", "review_by"):
+        choice(getattr(mods, key), getattr(built["org"], key))
     if built["org"].hire and built["org"].max_agents <= 0:
         raise ConfigError("[org] hire needs max_agents, the cap on the swarm's size")
     decide: Decide = built["decide"]
-    if decide.rule not in ("majority", "consensus", "leader") or decide.voters not in ("all", "team"):
-        raise ConfigError("[decide] rule must be majority, consensus or leader, and voters all or team")
-    if built["sandbox"].kind not in ("none", "docker"):
-        raise ConfigError("[sandbox] kind must be none or docker")
+    choice(mods.decision_rule, decide.rule, "[decide] ")
+    if decide.voters not in ("all", "team"):
+        raise ConfigError("[decide] voters must be all or team")
+    choice(mods.sandbox, built["sandbox"].kind)
+    for check in built["merge"].checks:
+        choice(mods.gate, check)
     decisions = list(raw.get("decisions", []))
     for d in decisions:
         if set(d) - {"question", "options", "rule", "rounds", "gate"} or not d.get("question"):
             raise ConfigError("[[decisions]] takes question, options, and optionally rule, rounds, gate")
         if not isinstance(d.get("options"), list) or len(d["options"]) < 2:
             raise ConfigError(f"[[decisions]] {d['question']!r} needs a list of 2 or more options")
+        if d.get("rule"):
+            choice(mods.decision_rule, d["rule"], f"[[decisions]] {d['question']!r}: ")
     if built["merge"].judge_harness not in ("claude", "codex"):
         raise ConfigError("[merge] judge_harness must be claude or codex")
-    if built["notify"].policy not in ("mentions", "lane", "none"):
-        raise ConfigError("[notify] policy must be mentions, lane or none")
+    choice(mods.notify, built["notify"].policy, "[notify] ")
     run.repo = str((base / run.repo).resolve())
     raw.setdefault("run", {})["repo"] = run.repo  # the manifest records the resolved path
     _new_workspace(Path(run.repo), run.base_branch)
@@ -351,16 +368,16 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     templates: dict[str, AgentSpec] = {}
     for item in raw.get("agents", []):
         spec = _build(AgentSpec, item, "[[agents]]")
-        if spec.harness not in HARNESSES:
-            raise ConfigError(f"agent {spec.name}: harness must be one of {sorted(HARNESSES)}")
-        if spec.harness == "command" and not spec.command:
-            raise ConfigError(f"agent {spec.name}: the command harness needs a command")
+        choice(mods.harness, spec.harness, f"agent {spec.name}: ")
+        problem = getattr(mods.harness.get(spec.harness), "check", lambda _: "")(spec)
+        if problem:
+            raise ConfigError(f"agent {spec.name}: {problem}")
         if not NAME.match(spec.name) or spec.name in RESERVED or spec.name in templates:
             raise ConfigError(f"agent name {spec.name!r} is invalid, reserved or duplicated")
         if spec.lane and not NAME.match(spec.lane):
             raise ConfigError(f"agent {spec.name}: lane {spec.lane!r} must match {NAME.pattern}")
-        if spec.notify not in ("", "mentions", "lane", "none"):
-            raise ConfigError(f"agent {spec.name}: notify must be mentions, lane or none")
+        if spec.notify:
+            choice(mods.notify, spec.notify, f"agent {spec.name}: ")
         templates[spec.name] = spec
     for spec in templates.values():
         seen, boss = {spec.name}, spec.reports_to
@@ -391,7 +408,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
             raise ConfigError(f"tripwire {t.name}: bad pattern: {e}") from None
     cfg = Config(
         **built, templates=templates, lanes=raw.get("lanes", {}), tasks=tasks, waves=waves,
-        tripwires=tripwires, decisions=decisions, data_dir=cfg_data_dir, effective=raw,
+        tripwires=tripwires, decisions=decisions, mods=active, mod=raw.get("mod", {}),
+        data_dir=cfg_data_dir, effective=raw,
     )  # fmt: skip
     if not cfg.initial_agents() and not waves:
         raise ConfigError("define at least one [[agents]] entry with count > 0")
