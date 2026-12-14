@@ -84,6 +84,13 @@ ADDED = [
     "agents ADD COLUMN boss TEXT DEFAULT ''",
     "tasks ADD COLUMN assigned_by TEXT DEFAULT ''",
     "tasks ADD COLUMN result TEXT DEFAULT ''",
+    "messages ADD COLUMN kind TEXT DEFAULT ''",  # '' | question | blocker: the last two expect a reply
+    "messages ADD COLUMN sent_to TEXT DEFAULT ''",  # who was told, as ',a,b,'
+    "messages ADD COLUMN answered REAL",  # when a question or blocker got its reply, or was withdrawn
+    "messages ADD COLUMN answered_by TEXT DEFAULT ''",
+    "messages ADD COLUMN pinned REAL",  # when it was pinned to its channel
+    "messages ADD COLUMN pinned_by TEXT DEFAULT ''",
+    "inbox ADD COLUMN rank INTEGER DEFAULT 2",  # delivery order: 0 operator, swarm and manager, 1 asks, 2 the rest
 ]
 
 

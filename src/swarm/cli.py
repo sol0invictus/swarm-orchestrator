@@ -42,7 +42,8 @@ def api(method: str, path: str, body: dict | None = None, raw: bool = False):
 def show(messages: list[dict]) -> None:
     for m in messages:
         thread = f" (thread {m['thread']})" if m["thread"] else ""
-        print(f"[{m['id']}]{thread} {m['author']}: {m['body']}")
+        ask = f" ({m['kind']}, {'answered' if m['answered'] else 'open'})" if m["kind"] else ""
+        print(f"[{m['id']}]{thread}{ask}{' (pinned)' if m['pinned'] else ''} {m['author']}: {m['body']}")
     if not messages:
         print("(no messages)")
 
@@ -186,9 +187,21 @@ def main() -> None:
     p.add_argument("channel")
     p.add_argument("text")
     p.add_argument("--thread", type=int)
-    p = sub.add_parser("dm", help="send a direct message")
-    p.add_argument("to")
+    dm = sub.add_parser("dm", help="send a direct message")
+    dm.add_argument("to")
+    dm.add_argument("text")
+    for q in (p, dm):
+        kind = q.add_mutually_exclusive_group()
+        kind.add_argument("--question", dest="kind", action="store_const", const="question", default="")
+        kind.add_argument("--blocker", dest="kind", action="store_const", const="blocker")
+    p = sub.add_parser("reply", help="answer a message, in its thread")
+    p.add_argument("id", type=int)
     p.add_argument("text")
+    sub.add_parser("asks", help="open questions and blockers: those waiting on you, and yours")
+    sub.add_parser("resolve", help="withdraw a question or blocker of yours").add_argument("id", type=int)
+    sub.add_parser("pin", help="keep a message at the top of its channel").add_argument("id", type=int)
+    sub.add_parser("unpin", help="remove a pin").add_argument("id", type=int)
+    sub.add_parser("pins", help="pinned messages").add_argument("channel", nargs="?", default="")
     sub.add_parser("search", help="search the board").add_argument("text")
     sub.add_parser("agents", help="who is in the swarm")
     sub.add_parser("tasks", help="list tasks")
@@ -294,12 +307,28 @@ def main() -> None:
         show(api("GET", f"/api/messages?channel={urllib.parse.quote(a.channel.lstrip('#'))}&limit={a.n}"))
     elif a.cmd == "post":
         r = api(
-            "POST", "/api/messages", {"channel": a.channel.lstrip("#"), "body": a.text, "thread": a.thread}
+            "POST",
+            "/api/messages",
+            {"channel": a.channel.lstrip("#"), "body": a.text, "thread": a.thread, "kind": a.kind},
         )
         print(f"posted as message {r['id']}")
     elif a.cmd == "dm":
-        r = api("POST", "/api/dm", {"to": a.to.lstrip("@"), "body": a.text})
+        r = api("POST", "/api/dm", {"to": a.to.lstrip("@"), "body": a.text, "kind": a.kind})
         print(f"sent as message {r['id']}")
+    elif a.cmd == "reply":
+        print(f"posted as message {api('POST', f'/api/messages/{a.id}/reply', {'body': a.text})['id']}")
+    elif a.cmd == "asks":
+        for title, rows in api("GET", "/api/asks").items():
+            print(title.replace("_", " ").capitalize() + ":")
+            show(rows)
+    elif a.cmd == "resolve":
+        api("POST", f"/api/messages/{a.id}/resolve")
+        print(f"message {a.id} no longer needs a reply")
+    elif a.cmd in ("pin", "unpin"):
+        api("POST", f"/api/messages/{a.id}/pin", {"pinned": a.cmd == "pin"})
+        print(f"message {a.id} {a.cmd}ned")
+    elif a.cmd == "pins":
+        show(api("GET", f"/api/pins?channel={urllib.parse.quote(a.channel.lstrip('#'))}"))
     elif a.cmd == "search":
         for m in api("GET", f"/api/search?q={urllib.parse.quote(a.text)}"):
             print(f"#{m['channel']} [{m['id']}] {m['author']}: {m['body']}")

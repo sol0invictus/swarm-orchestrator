@@ -85,15 +85,26 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             )
         return db.q("SELECT * FROM messages WHERE channel=? ORDER BY id DESC LIMIT ?", channel, limit)[::-1]
 
-    @app.post("/api/messages")
-    def post(body: dict = Body(...), me: str = Depends(on_board)):
+    def say(me: str, channel: str, text: str, thread: int | None = None, kind: str = "") -> dict:
         cap = 0 if me == "human" else cfg.limits.max_post_chars
+        if board.members(channel) is not None:
+            return {"id": board.post(db, me, channel, text, thread, cap, kind=kind)}
         reach, allowed = limits(me)
-        if allowed is not None and body["channel"] not in allowed:
+        if allowed is not None and channel not in allowed:
             raise board.BoardError(
                 f"you can only post in: {', '.join('#' + c for c in sorted(allowed)) or 'no channel; use DMs'}"
             )
-        return {"id": board.post(db, me, body["channel"], body["body"], body.get("thread"), cap, reach)}
+        return {"id": board.post(db, me, channel, text, thread, cap, reach, kind)}
+
+    def message(msg: int, me: str) -> dict:
+        m = db.one("SELECT * FROM messages WHERE id=?", msg)
+        if not m or not readable(me, m["channel"]):
+            raise board.BoardError(f"no message {msg} that you can read")
+        return m
+
+    @app.post("/api/messages")
+    def post(body: dict = Body(...), me: str = Depends(on_board)):
+        return say(me, body["channel"], body["body"], body.get("thread"), body.get("kind", ""))
 
     @app.post("/api/dm")
     def dm(body: dict = Body(...), me: str = Depends(on_board)):
@@ -105,8 +116,37 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             raise board.BoardError(
                 f"in this run you can only message: {', '.join(sorted(reach)) or 'nobody'}"
             )
-        cap = 0 if me == "human" else cfg.limits.max_post_chars
-        return {"id": board.post(db, me, board.dm_channel(me, to), body["body"], None, cap)}
+        return say(me, board.dm_channel(me, to), body["body"], None, body.get("kind", ""))
+
+    @app.post("/api/messages/{msg}/reply")
+    def reply(msg: int, body: dict = Body(...), me: str = Depends(on_board)):
+        return say(me, message(msg, me)["channel"], body["body"], msg)
+
+    @app.post("/api/messages/{msg}/resolve")
+    def resolve(msg: int, me: str = Depends(on_board)):
+        board.resolve(db, me, message(msg, me)["id"])
+        return {"ok": True}
+
+    @app.post("/api/messages/{msg}/pin")
+    def pin(msg: int, body: dict = Body({}), me: str = Depends(on_board)):
+        message(msg, me)
+        if body.get("pinned", True):
+            board.pin(db, me, msg, cfg.limits.max_pins)
+        else:
+            board.unpin(db, msg)
+        return {"ok": True}
+
+    @app.get("/api/pins")
+    def pins(channel: str = "", me: str = Depends(on_board)):
+        every = [r["channel"] for r in db.q("SELECT DISTINCT channel FROM messages WHERE pinned IS NOT NULL")]
+        return board.pins(db, [c for c in ([channel] if channel else every) if readable(me, c)])
+
+    @app.get("/api/asks")
+    def asks(me: str = Depends(on_board)):
+        """Open questions and blockers: all of them for the operator, an agent's own otherwise."""
+        if me == "human":
+            return {"waiting_on_you": board.asks(db, of="human"), "open": board.asks(db)}
+        return {"waiting_on_you": board.asks(db, of=me), "asked_by_you": board.asks(db, by=me)}
 
     @app.get("/api/search")
     def search(q: str, me: str = Depends(on_board)):

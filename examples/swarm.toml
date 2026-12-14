@@ -92,6 +92,7 @@ max_starts_per_minute = 0     # throttle turn starts, for provider rate limits
 max_open_submissions = 2      # per agent
 max_claimed_tasks = 0         # per agent at one time; 1 or 2 stops one agent taking everything
 max_post_chars = 1200
+max_pins = 8                  # pinned messages per channel; 0 for no cap
 idle_nudges = 2               # reminders in a row about a claimed, unfinished task
 
 [lanes]                       # shared instructions per lane; each lane gets a channel

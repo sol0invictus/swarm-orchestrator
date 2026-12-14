@@ -63,6 +63,24 @@ def _protocols(db: DB) -> dict:
     }
 
 
+def _asks(db: DB) -> dict:
+    """Questions and blockers agents raised, and how they were dealt with."""
+    asks = db.q(
+        "SELECT kind, ts, author, answered, answered_by FROM messages WHERE kind!='' AND author!='human'"
+    )
+    replied = [a for a in asks if a["answered"] and a["answered_by"] != a["author"]]
+    blockers = [a for a in replied if a["kind"] == "blocker"]
+    return {
+        "questions": sum(1 for a in asks if a["kind"] == "question"),
+        "blockers": sum(1 for a in asks if a["kind"] == "blocker"),
+        "asks_answered_share": _share(len(replied), len(asks)),
+        "asks_left_open": sum(1 for a in asks if not a["answered"]),
+        "median_minutes_to_answer": _median([(a["answered"] - a["ts"]) / 60 for a in replied]),
+        "median_minutes_blocked": _median([(a["answered"] - a["ts"]) / 60 for a in blockers]),
+        "pins": db.val("SELECT COUNT(*) FROM messages WHERE pinned IS NOT NULL"),
+    }
+
+
 def compute(db: DB) -> dict:
     started = float(db.meta("started_at"))
     finished = float(db.meta("finished_at", "0")) or None
@@ -174,6 +192,7 @@ def compute(db: DB) -> dict:
         "reply_share": _share(sum(1 for m in public if m["thread"]), len(public)),
         "mention_share": _share(sum(1 for m in public if m["mention"]), len(public)),
         "dm_share": _share(len(agent_msgs) - len(public), len(agent_msgs)),
+        **_asks(db),
         "unanswered_share": _share(sum(1 for m in roots if m["id"] not in answered), len(roots)),
         "cross_lane_share": _share(
             sum(1 for m in in_lanes if lane_of[m["author"]] != m["channel"]), len(in_lanes)

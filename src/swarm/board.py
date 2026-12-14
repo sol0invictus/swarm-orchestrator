@@ -8,6 +8,7 @@ from .db import DB
 MENTION = re.compile(r"@([a-z][a-z0-9-]*)")
 CHANNEL = re.compile(r"^[a-z][a-z0-9-]*$")
 SYSTEM = {"human", "merge-bot", "swarm"}
+KINDS = {"question", "blocker"}  # messages that expect a reply
 
 
 class BoardError(ValueError):
@@ -58,9 +59,12 @@ def recipients(db: DB, author: str, channel: str, body: str, thread: int | None)
 
 def post(
     db: DB, author: str, channel: str, body: str, thread: int | None = None, max_chars: int = 0,
-    reach: set[str] | None = None,
+    reach: set[str] | None = None, kind: str = "",
 ) -> int:  # fmt: skip
-    """`reach`, when given, is the set of agents the author is allowed to address."""
+    """`reach`, when given, is the set of agents the author is allowed to address. A `kind` marks a
+    message that expects a reply; it stays open until someone else replies in its thread."""
+    if kind and kind not in KINDS:
+        raise BoardError(f"a message is a {' or a '.join(sorted(KINDS))}, or has no kind")
     body = body.strip()
     if not body:
         raise BoardError("empty message")
@@ -79,12 +83,77 @@ def post(
     to = recipients(db, author, channel, body, thread)
     if reach is not None:
         to &= reach
+    asked = to | (
+        {"human"} if author != "human" and "human" in [*(m or []), *MENTION.findall(body)] else set()
+    )
+    if kind and not asked:
+        raise BoardError(f"a {kind} needs someone to answer it: @mention them, or send it as a DM")
+    now = time.time()
     msg = db.x(
-        "INSERT INTO messages(ts, channel, thread, author, body) VALUES(?,?,?,?,?)",
-        time.time(), channel, thread, author, body,
+        "INSERT INTO messages(ts, channel, thread, author, body, kind, sent_to) VALUES(?,?,?,?,?,?,?)",
+        now, channel, thread, author, body, kind, "".join(f",{a}" for a in sorted(asked)) + "," if asked else "",
     )[0]  # fmt: skip
-    db.many("INSERT OR IGNORE INTO inbox(agent, msg) VALUES(?,?)", [(a, msg) for a in to])
+    boss = {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents")} if to else {}
+    db.many(
+        "INSERT OR IGNORE INTO inbox(agent, msg, rank) VALUES(?,?,?)",
+        [(a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind else 2) for a in to],
+    )
+    if thread:  # a reply from anyone but the asker answers it
+        db.x(
+            "UPDATE messages SET answered=?, answered_by=? WHERE id=? AND kind!='' AND answered IS NULL AND author!=?",
+            now, author, thread, author,
+        )  # fmt: skip
     return msg
+
+
+def resolve(db: DB, who: str, msg: int) -> None:
+    """The asker, or the operator, withdraws a question or blocker that no longer needs a reply."""
+    m = db.one("SELECT author, kind, answered FROM messages WHERE id=?", msg)
+    if not m or not m["kind"]:
+        raise BoardError(f"message {msg} is not a question or a blocker")
+    if who not in (m["author"], "human"):
+        raise BoardError("only whoever asked can withdraw it; to answer it use `swarm reply`")
+    if m["answered"] is None:
+        db.x("UPDATE messages SET answered=?, answered_by=? WHERE id=?", time.time(), who, msg)
+
+
+def asks(db: DB, of: str | None = None, by: str | None = None) -> list[dict]:
+    """Open questions and blockers, oldest first: those waiting on `of`, or those `by` asked."""
+    where, args = "", []
+    if of is not None:
+        where, args = " AND sent_to LIKE ?", [f"%,{of},%"]
+    if by is not None:
+        where, args = where + " AND author=?", [*args, by]
+    return db.q(f"SELECT * FROM messages WHERE kind!='' AND answered IS NULL{where} ORDER BY id", *args)
+
+
+def pin(db: DB, who: str, msg: int, cap: int) -> None:
+    m = db.one("SELECT channel, pinned FROM messages WHERE id=?", msg)
+    if not m or members(m["channel"]) is not None:
+        raise BoardError(f"message {msg} is not in a shared channel")
+    if m["pinned"]:
+        return
+    if (
+        cap
+        and db.val("SELECT COUNT(*) FROM messages WHERE channel=? AND pinned IS NOT NULL", m["channel"])
+        >= cap
+    ):
+        raise BoardError(
+            f"#{m['channel']} already has {cap} pins. Unpin one first: `swarm pins {m['channel']}`"
+        )
+    db.x("UPDATE messages SET pinned=?, pinned_by=? WHERE id=?", time.time(), who, msg)
+
+
+def unpin(db: DB, msg: int) -> None:
+    db.x("UPDATE messages SET pinned=NULL, pinned_by='' WHERE id=?", msg)
+
+
+def pins(db: DB, channels: list[str]) -> list[dict]:
+    marks = ",".join("?" * len(channels))
+    return db.q(
+        f"SELECT * FROM messages WHERE pinned IS NOT NULL AND channel IN ({marks}) ORDER BY channel, id",
+        *channels,
+    )
 
 
 def tell(db: DB, agent: str, text: str) -> None:
@@ -93,9 +162,10 @@ def tell(db: DB, agent: str, text: str) -> None:
 
 
 def inbox(db: DB, agent: str, limit: int = 30) -> list[dict]:
-    """Undelivered messages for this agent, oldest first."""
+    """Undelivered messages for this agent: the operator, the swarm and its manager first, then
+    questions and blockers, then the rest, oldest first within each."""
     return db.q(
-        "SELECT m.* FROM inbox i JOIN messages m ON m.id=i.msg WHERE i.agent=? ORDER BY m.id LIMIT ?",
+        "SELECT m.* FROM inbox i JOIN messages m ON m.id=i.msg WHERE i.agent=? ORDER BY i.rank, m.id LIMIT ?",
         agent,
         limit,
     )
@@ -108,4 +178,5 @@ def delivered(db: DB, agent: str, messages: list[dict]) -> None:
 def render(m: dict) -> str:
     where = "DM" if m["channel"].startswith("dm:") else f"#{m['channel']}"
     thread = f", thread {m['thread']}" if m["thread"] else ""
-    return f"[{where} msg {m['id']}{thread}] {m['author']}: {m['body']}"
+    ask = f", {m['kind']}: answer with `swarm reply {m['id']}`" if m["kind"] and m["answered"] is None else ""
+    return f"[{where} msg {m['id']}{thread}{ask}] {m['author']}: {m['body']}"

@@ -143,6 +143,7 @@ class Limits:
     max_open_submissions: int = 2  # per agent
     max_claimed_tasks: int = 0  # per agent, at one time; stops one agent from hoarding the task list
     max_post_chars: int = 1200
+    max_pins: int = 8  # pinned messages per channel; 0 for no cap
     idle_nudges: int = 2  # "continue" prompts in a row with nothing new on the board
 
 

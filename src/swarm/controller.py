@@ -311,15 +311,25 @@ class Controller:
             channels = ", ".join(f"#{c}" for c in dict.fromkeys([*open_to, "merges"]))
             rules.append(f"""- Coordinate on the message board with the `swarm` command, which is on your PATH:
     swarm read <channel>            recent messages ({channels})
-    swarm post <channel> "<text>"   add --thread <msg id> to reply in a thread
+    swarm post <channel> "<text>"   to a channel; @name tells that agent
     swarm dm <agent> "<text>"       the operator is "human"
+    swarm reply <msg id> "<text>"   answer any message, in its thread
+    swarm pin <msg id>              keep a message at the top of its channel (`swarm pins` lists them)
     swarm search "<text>"
     swarm agents                    who is in the swarm, with lane and state
 - Before starting something, read the board so you do not duplicate work, and post a short note on
   what you are doing. Mention others as @name. Posts are capped at {cfg.limits.max_post_chars} characters.
 - DMs, @mentions and replies in your threads are delivered to you at the start of each turn. Other
   channel traffic is not; read it. Nobody reads the text you write in your turn: to answer a
-  message use `swarm dm` or `swarm post ... --thread <msg id>`.""")
+  message use `swarm reply <msg id>`.
+- When you need an answer, add --question to `swarm post` or `swarm dm`; when you cannot go on
+  without something, add --blocker. Both stay open, and whoever you asked keeps being reminded,
+  until someone replies. `swarm asks` lists what is open; `swarm resolve <msg id>` withdraws yours.
+- Pin what everyone must keep in mind: an agreed convention, a decision, an interface. Agents
+  with a cleared memory read the pins first.""")
+            pinned = board.pins(self.db, open_to)
+            if pinned:
+                rules.append("- Pinned on the board:\n" + "\n".join("    " + board.render(m) for m in pinned))
             if o.comms != "open":
                 who = (
                     "your manager, your reports and your teammates"
@@ -432,6 +442,8 @@ How the swarm works:
     def _next_prompt(self, spec: AgentSpec, row: dict) -> tuple[str, list[dict], str] | None:
         name, lim = spec.name, self.cfg.limits
         notes = board.inbox(self.db, name)
+        got = {m["id"] for m in notes}
+        owed = [m for m in board.asks(self.db, of=name) if m["id"] not in got]
         mine, free = self._task_view(name, spec.lane)
         first = row["turns"] == 0
         if protocols.gating(self.db):
@@ -446,7 +458,7 @@ How the swarm works:
         new = {t["id"] for t in free} - self.offered.get(name, set())
         if notes or first or name in self.retry:  # a failed turn is always tried again
             self.nudges[name] = 0
-        elif new or (mine and self.nudges[name] < lim.idle_nudges):
+        elif new or ((mine or owed) and self.nudges[name] < lim.idle_nudges):
             self.nudges[name] += 1
         else:
             return None
@@ -454,10 +466,14 @@ How the swarm works:
         parts = []
         if notes:
             how = (
-                " (answer with `swarm dm` or `swarm post --thread`, not in your turn text)"
+                " (answer with `swarm reply <msg id>`, not in your turn text)"
                 if self.cfg.run.board else ""
             )  # fmt: skip
             parts.append(f"[swarm] New for you{how}:\n" + "\n".join(board.render(m) for m in notes))
+        if owed:
+            parts.append(
+                "[swarm] Still waiting for your reply:\n" + "\n".join(board.render(m) for m in owed[:10])
+            )
         if mine:
             parts.append(
                 "[swarm] Tasks you have claimed: " + "; ".join(f"#{t['id']} {t['title']}" for t in mine)

@@ -15,6 +15,7 @@ from swarm.controller import Controller
 from swarm.db import DB
 from swarm.harness import HARNESSES, TurnContext
 from swarm.mergeq import git, parse_score
+from swarm.metrics import _asks as compute_asks
 from swarm.metrics import compute, export, write_report
 
 HEAD = """
@@ -63,9 +64,9 @@ def test_board_pushes_only_dms_mentions_and_own_threads(db):
     board.post(db, "bob", board.dm_channel("bob", "cy"), "private")
 
     assert db.val("SELECT thread FROM messages WHERE id=?", nested) == root
-    assert inbox(db, "ada") == [reply, nested, mention, dm]
+    assert inbox(db, "ada") == [dm, reply, nested, mention]  # the operator's message comes first
     assert inbox(db, "adam") == [mention]
-    board.delivered(db, "ada", board.inbox(db, "ada")[:3])
+    board.delivered(db, "ada", board.inbox(db, "ada")[1:])
     assert inbox(db, "ada") == [dm]
 
 
@@ -91,6 +92,53 @@ def test_post_rules(db):
         board.post(db, "ada", "general", "reply", thread=999)
     assert not board.can_access("ada", board.dm_channel("bob", "cy"))
     assert board.can_access("human", board.dm_channel("bob", "cy"))
+
+
+def test_questions_stay_open_until_answered_and_important_messages_come_first(db):
+    agents(db, ada="", bob="", cy="")
+    db.x("UPDATE agents SET boss='cy' WHERE name='ada'")
+    chatter = board.post(db, "bob", "general", "fyi @ada")
+    ask = board.post(db, "bob", "general", "@ada which port?", kind="question")
+    stuck = board.post(db, "bob", board.dm_channel("ada", "bob"), "need the schema", kind="blocker")
+    order = board.post(db, "cy", "general", "@ada drop that, do the parser")
+    stop = board.post(db, "human", board.dm_channel("ada", "human"), "pause")
+    # The manager and the operator first, then what needs an answer, then the rest.
+    assert inbox(db, "ada") == [order, stop, ask, stuck, chatter]
+    assert "question: answer with `swarm reply" in board.render(board.inbox(db, "ada")[2])
+    with pytest.raises(board.BoardError, match="needs someone to answer"):
+        board.post(db, "bob", "general", "anyone?", kind="question")
+    with pytest.raises(board.BoardError, match="blocker or a question"):
+        board.post(db, "bob", "general", "@ada hi", kind="shout")
+
+    assert [m["id"] for m in board.asks(db, of="ada")] == [ask, stuck]
+    board.post(db, "bob", "general", "it is urgent", thread=ask)  # the asker's own reply does not answer it
+    assert [m["id"] for m in board.asks(db, by="bob")] == [ask, stuck]
+    board.post(db, "ada", "general", "8080", thread=ask)
+    assert db.one("SELECT answered_by FROM messages WHERE id=?", ask) == {"answered_by": "ada"}
+    with pytest.raises(board.BoardError, match="only whoever asked"):
+        board.resolve(db, "ada", stuck)
+    board.resolve(db, "bob", stuck)
+    assert board.asks(db) == []
+    to_operator = board.post(db, "ada", "general", "@human may I delete the cache?", kind="question")
+    assert [m["id"] for m in board.asks(db, of="human")] == [to_operator]
+    got = compute_asks(db)
+    assert (got["questions"], got["blockers"], got["asks_left_open"]) == (2, 1, 1)
+    assert got["asks_answered_share"] == pytest.approx(1 / 3)  # a withdrawn ask was not answered
+
+
+def test_pins_are_capped_per_channel(db):
+    agents(db, ada="", bob="")
+    first, second = (board.post(db, "ada", "general", f"rule {i}") for i in (1, 2))
+    board.pin(db, "ada", first, cap=1)
+    board.pin(db, "bob", first, cap=1)  # pinning it again changes nothing
+    with pytest.raises(board.BoardError, match="already has 1 pins"):
+        board.pin(db, "bob", second, cap=1)
+    with pytest.raises(board.BoardError, match="not in a shared channel"):
+        board.pin(db, "ada", board.post(db, "ada", board.dm_channel("ada", "bob"), "psst"), cap=1)
+    assert [(m["id"], m["pinned_by"]) for m in board.pins(db, ["general"])] == [(first, "ada")]
+    board.unpin(db, first)
+    board.pin(db, "bob", second, cap=1)
+    assert [m["id"] for m in board.pins(db, ["general", "backend"])] == [second]
 
 
 # ---- harness output ---------------------------------------------------------------------
@@ -1109,3 +1157,35 @@ def test_hub_lists_projects_and_starts_views_and_resumes_runs(tmp_path):
     finally:
         server.should_exit = True
         thread.join()
+
+
+def test_agents_ask_reply_and_pin_through_the_api(make):
+    cfg, db, ctl = make(NEVER + ORG)
+    with serving(cfg, db, ctl) as (call, _):
+        ask = call(
+            "w1", "POST", "/api/dm", {"to": "lead1", "body": "which style guide?", "kind": "question"}
+        )[1]["id"]
+        prompt = ctl._next_prompt(ctl.specs["lead1"], db.agent("lead1"))
+        assert f"msg {ask}, question: answer with `swarm reply {ask}`" in prompt[0]
+        board.delivered(db, "lead1", prompt[1])
+        db.x("UPDATE agents SET turns=1, session_id='s' WHERE name='lead1'")
+        again = ctl._next_prompt(ctl.specs["lead1"], db.agent("lead1"))  # it is reminded until it answers
+        assert "Still waiting for your reply" in again[0] and again[2] == "nudge"
+        assert call("w1", "GET", "/api/asks")[1]["asked_by_you"][0]["id"] == ask
+        assert [m["id"] for m in call("lead1", "GET", "/api/asks")[1]["waiting_on_you"]] == [ask]
+        assert "no message" in call("w2", "POST", f"/api/messages/{ask}/reply", {"body": "x"})[1]["detail"]
+        assert call("lead1", "POST", f"/api/messages/{ask}/reply", {"body": "AP style"})[0] == 200
+        assert call("lead1", "GET", "/api/asks")[1]["waiting_on_you"] == []
+        assert board.inbox(db, "w1")[-1]["body"] == "AP style"
+
+        rule = call("lead1", "POST", "/api/messages", {"channel": "team-lead1", "body": "British spelling"})[
+            1
+        ]["id"]
+        assert call("w1", "POST", f"/api/messages/{rule}/pin")[0] == 200
+        assert "no message" in call("w2", "POST", f"/api/messages/{rule}/pin")[1]["detail"]  # not its team
+        assert [m["id"] for m in call("w3", "GET", "/api/pins")[1]] == [rule]
+        assert call("w2", "GET", "/api/pins")[1] == []
+        assert "Pinned on the board" in ctl._kickoff(ctl.specs["w3"], True)
+        assert "British spelling" not in ctl._kickoff(ctl.specs["w2"], True)
+        assert call("human", "POST", f"/api/messages/{rule}/pin", {"pinned": False})[0] == 200
+        assert call("w3", "GET", "/api/pins")[1] == []

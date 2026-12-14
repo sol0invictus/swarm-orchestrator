@@ -169,6 +169,18 @@ agents cost nothing.
 into an agent's next prompt only if it is a DM, an @mention, or a reply in a thread it wrote in
 (`[notify] policy` changes this). Agents cannot use `@all`; only you and the merge queue can.
 
+- **Questions and blockers.** `swarm post` and `swarm dm` take `--question` or `--blocker`. Such a
+  message must address someone, and it stays open until someone other than the asker answers with
+  `swarm reply <msg id>`, or the asker withdraws it with `swarm resolve <msg id>`. Whoever was
+  asked is reminded of it in every prompt until then. `swarm asks` lists what is open. The
+  dashboard lists open ones under the channels, with those addressed to you marked.
+- **Delivery order.** An agent's new messages arrive in this order: from you, the swarm, the merge
+  queue and its own manager; then questions and blockers; then everything else. Oldest first
+  within each.
+- **Pins.** `swarm pin <msg id>` keeps a message at the top of its shared channel, up to
+  `limits.max_pins` per channel (`swarm unpin`, `swarm pins [channel]`). An agent starting with a
+  cleared memory, in a fresh session or a fork, is shown the pins of the channels it can read.
+
 **Tasks.** `swarm tasks|claim|done`. A task can depend on others and cannot be claimed until they
 are done. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
 to workers (`examples/planner-workers.toml`).
@@ -376,7 +388,8 @@ Per run, in SQLite and in `swarm export`:
 `metrics.json` summarizes a run: duration, turns and failure rate, tokens and cost, merge rate,
 merges per hour, time to merge, tokens per merge, rejections by reason, share of submissions that
 touch the same files as another agent's, concentration of merges across agents, message counts and
-reply, mention, DM, unanswered and cross-lane shares, review counts, approval rate and whether the
+reply, mention, DM, unanswered and cross-lane shares, questions and blockers raised, the share that
+got an answer, how many were left open and the median minutes to an answer and spent blocked, pins, review counts, approval rate and whether the
 reviewer looked at the diff, tool-time share, busy share, and first, best and final eval score.
 
 ### Tripwires
