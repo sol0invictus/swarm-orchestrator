@@ -16,6 +16,8 @@ swarm serve|run swarm.toml
   '- dashboard    live state for hundreds of agents, charts, transcripts, pause / stop / message
 ```
 
+A narrated four-minute explainer is in `docs/explainer/agent-swarm-explainer.mp4`; `docs/explainer/make.sh` rebuilds it.
+
 ## Quick start
 
 ```bash

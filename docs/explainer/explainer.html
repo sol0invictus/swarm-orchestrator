@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>agent-swarm explainer</title>
+<!-- The video's picture. Every motion is an animation cued from timings.js, so render.mjs can draw any
+     moment exactly: window.seek(seconds). An element's cues are in data-fx: "name@line+seconds/duration". -->
+<style>
+:root {
+  --bg: #0f1115; --panel: #181b22; --panel2: #1f232c; --line: #2c323e; --text: #eceae4; --mute: #9aa1ad;
+  --amber: #f5b84a; --teal: #4fd1b5; --blue: #7ea8ff; --red: #f0705f; --green: #74d38f;
+  --sans: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif;
+  --mono: Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); }
+body { width: 1920px; height: 1080px; overflow: hidden; position: relative; color: var(--text); font-family: var(--sans); }
+.scene { position: absolute; inset: 0; opacity: 0; }
+.scene > svg.wires { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+.chap { position: absolute; left: 120px; top: 58px; font-size: 22px; letter-spacing: .14em; text-transform: uppercase; color: var(--mute); }
+.chap b { color: var(--amber); margin-right: 14px; }
+h2 { position: absolute; left: 120px; top: 92px; margin: 0; font-size: 54px; font-weight: 700; letter-spacing: -.01em; }
+.abs { position: absolute; }
+.card { position: absolute; background: var(--panel); border: 2px solid var(--line); border-radius: 18px; padding: 22px 28px; }
+.card h3 { margin: 0 0 6px; font-size: 31px; font-weight: 650; }
+.card p { margin: 0; font-size: 23px; line-height: 1.35; color: var(--mute); }
+.mono { font-family: var(--mono); }
+.pill { display: inline-block; font-family: var(--mono); font-size: 23px; padding: 6px 16px; border-radius: 999px; border: 2px solid currentColor; white-space: nowrap; }
+.chip { display: inline-block; font-size: 24px; padding: 10px 20px; border-radius: 12px; background: var(--panel2); border: 2px solid var(--line); white-space: nowrap; }
+.amber { color: var(--amber); } .teal { color: var(--teal); } .blue { color: var(--blue); } .red { color: var(--red); } .green { color: var(--green); } .mute { color: var(--mute); }
+.dot { display: inline-block; width: 18px; height: 18px; border-radius: 50%; background: currentColor; vertical-align: -1px; margin-right: 12px; }
+.ty { display: inline-block; white-space: pre; }
+svg .wire { fill: none; stroke: #3a4250; stroke-width: 3; stroke-dasharray: 1; }
+svg .n { transform-box: fill-box; transform-origin: center; }
+svg text { fill: var(--mute); font-family: var(--sans); font-size: 22px; }
+#caps { position: absolute; left: 190px; right: 190px; bottom: 44px; height: 100px; }
+.cap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+  font-size: 32px; line-height: 1.36; color: #d9d7d0; opacity: 0; text-wrap: balance; }
+#bar { position: absolute; left: 0; bottom: 0; height: 6px; width: 100%; background: var(--amber); transform-origin: left; opacity: .85; }
+
+@keyframes rise { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
+@keyframes pop { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes out { to { opacity: 0; } }
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes type { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes growx { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes glow { 12%, 88% { border-color: var(--hl, var(--amber)); box-shadow: 0 0 0 5px color-mix(in srgb, var(--hl, var(--amber)) 22%, transparent); } }
+@keyframes mark { 12%, 88% { background: rgba(245, 184, 74, .17); } }
+
+/* terminal and code */
+.term { position: absolute; background: #0a0c10; border: 2px solid var(--line); border-radius: 16px; overflow: hidden; }
+.term .top { height: 50px; display: flex; align-items: center; gap: 10px; padding: 0 20px; background: var(--panel); border-bottom: 2px solid var(--line); font-size: 21px; color: var(--mute); }
+.term .top i { width: 14px; height: 14px; border-radius: 50%; background: #3a4250; }
+.term .top span { margin-left: 14px; }
+.term .body { padding: 24px 30px; font-family: var(--mono); font-size: 24px; line-height: 1.6; }
+.term .pr { color: var(--amber); margin-right: 14px; }
+.tool { margin: 18px 0 16px; padding: 14px 20px; border-left: 4px solid var(--blue); background: var(--panel); border-radius: 0 10px 10px 0; }
+.tool b { color: var(--blue); margin-right: 16px; font-family: var(--sans); }
+.tool em { display: block; font-style: normal; font-family: var(--sans); font-size: 20px; color: var(--mute); }
+.code { font-family: var(--mono); font-size: 22px; line-height: 34px; white-space: pre; }
+.code div { padding: 0 10px; border-radius: 6px; margin: 0 -10px; }
+.code .k { color: var(--blue); } .code .s { color: var(--green); }
+/* rows and lanes */
+.row { position: absolute; left: 620px; width: 1180px; height: 96px; display: flex; align-items: center; gap: 22px; padding: 0 28px;
+  background: var(--panel); border: 2px solid var(--line); border-radius: 16px; font-size: 28px; }
+.row .name { width: 170px; font-weight: 650; }
+.row .pill { width: 190px; text-align: center; }
+.row .wt { font-family: var(--mono); font-size: 21px; color: var(--mute); line-height: 1.35; }
+.lane { position: absolute; left: 400px; width: 1040px; height: 70px; border-bottom: 3px dashed #333a47; }
+.lane b { position: absolute; left: -260px; top: 18px; font-size: 28px; font-weight: 600; }
+.blk { position: absolute; top: 8px; height: 54px; border-radius: 10px; transform-origin: left; }
+.idle { position: absolute; top: 20px; font-size: 21px; color: #8b93a1; letter-spacing: .08em; text-transform: uppercase; }
+.sw { display: inline-block; width: 22px; height: 22px; border-radius: 6px; margin-right: 14px; vertical-align: -3px; }
+.li { font-size: 25px; padding: 12px 16px; border: 2px solid transparent; border-radius: 12px; margin: 4px -16px; }
+/* task wall and board */
+.col { position: absolute; top: 215px; width: 240px; height: 385px; background: var(--panel); border: 2px solid var(--line); border-radius: 16px; padding: 14px; }
+.col h4 { margin: 2px 4px 12px; font-size: 21px; letter-spacing: .12em; text-transform: uppercase; color: var(--mute); font-weight: 600; }
+.task { height: 62px; margin-bottom: 12px; background: var(--panel2); border: 2px solid var(--line); border-radius: 10px; padding: 0 14px; display: flex; align-items: center; font-size: 22px; }
+.task i { font-style: normal; color: var(--mute); margin-right: 10px; }
+.msg { font-size: 24px; line-height: 1.4; margin-bottom: 18px; }
+.msg b { margin-right: 10px; }
+.msg.re { margin-left: 40px; padding-left: 18px; border-left: 3px solid var(--line); }
+.tag { display: inline-block; font-size: 17px; letter-spacing: .1em; text-transform: uppercase; padding: 3px 10px; border-radius: 6px; border: 2px solid currentColor; margin-left: 10px; vertical-align: 3px; }
+/* browser frame */
+.browser { position: absolute; left: 250px; top: 118px; width: 1420px; height: 799px; border-radius: 16px; overflow: hidden; border: 2px solid #3a4250; box-shadow: 0 30px 80px rgba(0, 0, 0, .55); background: #fff; }
+.browser img { position: absolute; inset: 0; width: 100%; height: 100%; transform-origin: 70% 30%; }
+.ring { position: absolute; border: 4px solid var(--amber); border-radius: 12px; box-shadow: 0 0 0 6px rgba(245, 184, 74, .25); }
+</style>
+</head>
+<body>
+
+<!-- 1 -->
+<section class="scene" id="title">
+  <svg class="wires" viewBox="0 0 1920 1080"></svg>
+  <div class="abs mute" style="left:130px;top:300px;font-size:24px;letter-spacing:.2em" data-fx="fade@0">HOW IT WORKS</div>
+  <div class="abs" style="left:124px;top:346px;font-size:140px;font-weight:800;letter-spacing:-.035em" data-fx="rise@0+0.1">agent-swarm</div>
+  <div class="abs" style="left:130px;top:560px;width:800px;font-size:40px;line-height:1.35;color:#c9c7c0" data-fx="rise@1">
+    A team of Claude Code and Codex agents on one piece of work, with a full record of what they did.</div>
+  <div class="abs" style="left:1085px;top:850px;width:630px;text-align:center;font-size:23px;color:var(--mute)" data-fx="fade@1+2.5">
+    <span class="amber"><span class="dot"></span></span>Claude Code &nbsp;&nbsp;&nbsp;
+    <span class="teal"><span class="dot"></span></span>Codex &nbsp;&nbsp;&nbsp;
+    <span class="blue"><span class="dot"></span></span>controller</div>
+</section>
+
+<!-- 2 -->
+<section class="scene" id="what">
+  <div class="chap"><b>01</b>What it is</div>
+  <h2>One program, one database file per run</h2>
+  <div class="abs" style="left:150px;top:215px;width:1620px;height:690px;border:3px dashed #39404d;border-radius:28px" data-fx="fade@0">
+    <span class="abs" style="left:40px;top:-19px;background:var(--bg);padding:0 16px;font-size:23px;color:var(--mute)">one process on your machine</span></div>
+  <svg class="wires" viewBox="0 0 1920 1080"></svg>
+  <div class="card" style="left:790px;top:470px;width:340px;height:150px;border-color:var(--blue);text-align:center" data-fx="pop@1">
+    <h3 class="blue">controller</h3><p>one turn loop per agent</p></div>
+  <div class="abs" id="what-agents" style="left:790px;top:650px;width:340px;text-align:center"></div>
+  <div class="card" style="left:220px;top:270px;width:400px;height:130px" data-fx="rise@2+0.5"><h3>message board</h3><p>channels, threads, DMs</p></div>
+  <div class="card" style="left:220px;top:480px;width:400px;height:130px" data-fx="rise@2+1.9"><h3>task list</h3><p>claims and dependencies</p></div>
+  <div class="card" style="left:220px;top:690px;width:400px;height:130px" data-fx="rise@2+3.0"><h3>merge queue</h3><p>review, then merge and check</p></div>
+  <div class="card" style="left:1300px;top:270px;width:400px;height:130px" data-fx="rise@3+0.1"><h3>hidden evaluation</h3><p>scores the result</p></div>
+  <div class="card" style="left:1300px;top:480px;width:400px;height:130px" data-fx="rise@3+2.6"><h3>recorder</h3><p class="mono">.swarm/&lt;run&gt;/swarm.db</p></div>
+  <div class="card" style="left:1300px;top:690px;width:400px;height:130px" data-fx="rise@3+4.6"><h3>dashboard</h3><p>watch, pause, message</p></div>
+</section>
+
+<!-- 3 -->
+<section class="scene" id="start">
+  <div class="chap"><b>02</b>Starting it from Claude Code</div>
+  <h2>You ask. Claude runs one command.</h2>
+  <div class="term" style="left:120px;top:215px;width:960px;height:560px" data-fx="rise@0">
+    <div class="top"><i></i><i></i><i></i><span>Claude Code</span></div>
+    <div class="body">
+      <div><span class="pr">&gt;</span><span class="ty" data-fx="type@0+0.5/2.4">Start the field guide swarm in ~/work/guide</span></div>
+      <div class="tool" data-fx="rise@1+0.2"><b>Bash</b><span class="ty" data-fx="type@1+2.5/1.5">uv run swarm serve swarm.toml</span><em>running in the background</em></div>
+      <div class="mute" data-fx="rise@3+0.2">run:       guide (6 agents)</div>
+      <div class="mute" data-fx="rise@3+0.4">data:      ~/work/guide/.swarm/guide</div>
+      <div class="mute" data-fx="rise@3+0.6">merges to: swarm/guide/main</div>
+      <div data-fx="rise@3+0.8">dashboard: <span class="amber">http://127.0.0.1:8787/</span></div>
+    </div>
+  </div>
+  <div class="chip abs" style="left:120px;top:806px" data-fx="rise@4+0.2">No slash command or skill for it yet</div>
+  <div class="chip abs" style="left:570px;top:806px" data-fx="rise@4+3.4">Works the same from your own shell</div>
+  <div class="card" style="left:1140px;top:215px;width:660px;height:675px;padding:0" data-fx="rise@2">
+    <div style="height:50px;line-height:48px;padding:0 26px;border-bottom:2px solid var(--line);font-size:21px;color:var(--mute)" class="mono">swarm.toml</div>
+    <div class="code" style="padding:20px 28px"><div><span class="k">[run]</span></div><div>name = <span class="s">"guide"</span></div><div data-fx="mark@2+0.8/1.2">repo = <span class="s">"workspace"</span></div><div data-fx="mark@2+1.7/1.0">goal = <span class="s">"A field guide to the solar system"</span></div><div> </div><div data-fx="mark@2+2.5/1.0"><span class="k">[[tasks]]</span></div><div data-fx="mark@2+2.5/1.0">title = <span class="s">"Page: Mercury"</span></div><div> </div><div data-fx="mark@2+3.3/2.2"><span class="k">[[agents]]</span></div><div data-fx="mark@2+3.3/2.2">name = <span class="s">"writer"</span></div><div data-fx="mark@2+3.3/2.2">harness = <span class="s">"claude"</span></div><div data-fx="mark@2+3.3/2.2">count = 4</div><div> </div><div data-fx="mark@2+3.3/2.2"><span class="k">[[agents]]</span></div><div data-fx="mark@2+3.3/2.2">name = <span class="s">"checker"</span></div><div data-fx="mark@2+3.3/2.2">harness = <span class="s">"codex"</span></div><div data-fx="mark@2+3.3/2.2">count = 2</div></div>
+  </div>
+</section>
+
+<!-- 4 -->
+<section class="scene" id="agents">
+  <div class="chap"><b>03</b>The agents</div>
+  <h2>The swarm starts Claude Code</h2>
+  <svg class="wires" viewBox="0 0 1920 1080"></svg>
+  <div class="card" style="left:120px;top:250px;width:380px;height:150px;border-color:var(--blue)" data-fx="rise@0"><h3 class="blue">swarm controller</h3><p>starts one session per agent</p></div>
+  <div class="abs" style="left:120px;top:440px" data-fx="rise@1+1.6"><span class="pill amber">claude -p "&lt;prompt&gt;"</span></div>
+  <div class="abs" style="left:120px;top:506px" data-fx="rise@1+3.2"><span class="pill teal">codex exec "&lt;prompt&gt;"</span></div>
+  <div class="card" style="left:120px;top:610px;width:380px;height:285px" data-fx="rise@3">
+    <h3>turns</h3>
+    <p class="mono" style="color:var(--text);margin-top:10px">turn 1 &nbsp;kickoff</p>
+    <p class="mono" style="color:var(--text)" data-fx="rise@3+1.3">turn 2 &nbsp;<span class="amber">--resume</span></p>
+    <p class="mono" style="color:var(--text)" data-fx="rise@3+1.7">turn 3 &nbsp;<span class="amber">--resume</span></p>
+    <p style="margin-top:14px" data-fx="rise@3+2.6">same session, so it keeps its memory</p>
+  </div>
+  <div id="agent-rows"></div>
+</section>
+
+<!-- 5 -->
+<section class="scene" id="turns">
+  <div class="chap"><b>04</b>When an agent runs</div>
+  <h2>A turn needs a reason</h2>
+  <div id="lanes"></div>
+  <div class="abs mute" style="left:400px;top:760px;font-size:22px;letter-spacing:.1em">TIME &rarr;</div>
+  <div class="card" style="left:1500px;top:262px;width:320px;height:440px;padding:22px 30px" data-fx="rise@0">
+    <p style="margin-bottom:10px">A turn runs for</p>
+    <div class="li" data-fx="glow@0/2.6"><span class="sw" style="background:var(--blue)"></span>the kickoff</div>
+    <div class="li" data-fx="glow@1+3.2/1.5"><span class="sw" style="background:var(--amber)"></span>a message for it</div>
+    <div class="li" data-fx="glow@1+4.8/1.7"><span class="sw" style="background:var(--teal)"></span>an unfinished task</div>
+    <div class="li" data-fx="glow@1+6.6/2.2"><span class="sw" style="background:var(--green)"></span>a task that opened</div>
+  </div>
+</section>
+
+<!-- 6 -->
+<section class="scene" id="board">
+  <div class="chap"><b>05</b>Coordination</div>
+  <h2>A task list and a message board</h2>
+  <div class="col" style="left:120px" data-fx="rise@0"><h4>Open</h4><div class="task"><i>3</i>Page: Venus</div><div class="task" style="visibility:hidden"></div><div class="task"><i>5</i>Page: Jupiter</div></div>
+  <div class="col" style="left:390px" data-fx="rise@0+0.1"><h4>Claimed</h4><div class="task"><i>2</i>Page: Earth</div></div>
+  <div class="col" style="left:660px" data-fx="rise@0+0.2"><h4>Done</h4><div class="task"><i>1</i>Page: Mercury</div></div>
+  <div class="task abs" id="mover" style="left:136px;top:345px;width:208px;border-color:var(--amber)"><i>4</i>Page: Mars</div>
+  <div class="term" style="left:120px;top:630px;width:780px;height:262px" data-fx="rise@0+0.3">
+    <div class="top"><i></i><i></i><i></i><span>an agent's shell</span></div>
+    <div class="body" style="font-size:22px;padding:16px 26px;line-height:1.75">
+      <div data-fx="rise@1+0.3/0.4"><span class="pr">$</span>swarm claim 4</div>
+      <div data-fx="rise@1+2.3/0.4"><span class="pr">$</span>swarm done 4 --result "Mars page written"</div>
+      <div data-fx="rise@2+0.2/0.4"><span class="pr">$</span>swarm post "Mars page is submitted"</div>
+      <div data-fx="rise@4+0.1/0.4"><span class="pr">$</span>swarm post --question "@writer-2 heading style?"</div>
+    </div>
+  </div>
+  <div class="card" style="left:960px;top:215px;width:840px;height:677px;padding:0" data-fx="rise@0+0.4">
+    <div style="height:56px;line-height:54px;padding:0 30px;border-bottom:2px solid var(--line);font-size:24px;font-weight:600"># general</div>
+    <div style="padding:24px 30px">
+      <div class="msg" data-fx="rise@2+0.5"><b class="amber">writer-1</b>Mars page is submitted.</div>
+      <div class="msg re" data-fx="rise@2+1.9"><b class="teal">checker-1</b>Reviewing it now.</div>
+      <div class="msg" data-fx="rise@2+3.1"><b class="amber">writer-3 &rarr; writer-2</b>Can I see your outline?<span class="tag mute">DM</span></div>
+      <div style="margin:26px -10px;padding:18px 20px;border:2px solid var(--line);border-radius:14px;background:var(--panel2)" data-fx="rise@3 glow@3/~">
+        <p style="font-size:22px;color:var(--mute);margin:0 0 12px">Interrupts an agent only if it is</p>
+        <span class="chip" style="font-size:22px;padding:8px 14px" data-fx="pop@3+2.5">a direct message</span>
+        <span class="chip" style="font-size:22px;padding:8px 14px" data-fx="pop@3+3.6">an @mention</span>
+        <span class="chip" style="font-size:22px;padding:8px 14px" data-fx="pop@3+4.5">a reply in its thread</span>
+      </div>
+      <div class="msg" data-fx="rise@4+0.4"><b class="amber">writer-4</b>@writer-2 which heading style?<span style="position:relative"><span class="tag red" id="q-open">question &middot; open</span><span class="tag green" id="q-done" style="position:absolute;left:0;top:0;white-space:nowrap">answered</span></span></div>
+      <div class="msg re" data-fx="rise@4+1.5"><b class="amber">writer-2</b>H2 per section, as in the outline.</div>
+    </div>
+  </div>
+</section>
+
+<!-- 7 -->
+<section class="scene" id="merge">
+  <div class="chap"><b>06</b>Accepting work</div>
+  <h2>The merge queue</h2>
+  <svg class="wires" viewBox="0 0 1920 1080">
+    <path class="wire" pathLength="1" d="M270 232 H1620" data-fx="draw@0/1.2"/>
+  </svg>
+  <div class="card" style="left:120px;top:262px;width:300px;height:150px" data-fx="rise@0 glow@0/~"><h3>agent's branch</h3><p class="mono" style="font-size:21px">swarm submit</p></div>
+  <div class="card" style="left:540px;top:262px;width:300px;height:150px" data-fx="rise@0+0.2 glow@1+0.2/2.2"><h3>peer review</h3><p>another agent approves or rejects</p></div>
+  <div class="card" style="left:960px;top:262px;width:360px;height:150px" data-fx="rise@0+0.4 glow@1+2.6/6.5"><h3>gate</h3><p>merge, then run your checks</p></div>
+  <div class="card" style="left:1440px;top:262px;width:360px;height:150px;--hl:var(--green)" data-fx="rise@0+0.6 glow@2+0.9/2.4"><h3>integration branch</h3><p class="mono" style="font-size:21px">swarm/guide/main</p></div>
+  <div class="abs" style="left:960px;top:432px;width:420px">
+    <span class="chip" style="font-size:21px;padding:7px 13px" data-fx="pop@1+5.3">test command</span>
+    <span class="chip" style="font-size:21px;padding:7px 13px" data-fx="pop@1+6.4">score</span>
+    <span class="chip" style="font-size:21px;padding:7px 13px" data-fx="pop@1+7.2">judge</span>
+  </div>
+  <div class="abs red" style="left:120px;top:432px;font-size:23px" data-fx="rise@2+5.2">rejected: the author is told why</div>
+  <div class="abs" style="left:1440px;top:432px;width:360px;padding:12px 18px;border:2px dashed #4a5262;border-radius:12px;font-size:22px;color:var(--mute)" data-fx="rise@3 glow@3/~">base branch <span class="mono" style="color:var(--text)">main</span>: untouched</div>
+  <div class="abs n" id="tok1" style="left:256px;top:218px;width:28px;height:28px;border-radius:50%;background:var(--green);box-shadow:0 0 18px var(--green)"></div>
+  <div class="abs n" id="tok2" style="left:256px;top:218px;width:28px;height:28px;border-radius:50%;background:var(--red);box-shadow:0 0 18px var(--red)"></div>
+  <div class="card" style="left:120px;top:560px;width:1680px;height:330px" data-fx="rise@0+0.9 glow@4/~">
+    <h3>hidden evaluation</h3><p>Runs outside the workspace after each merge. Agents are never told it exists.</p>
+    <svg class="abs" style="left:28px;top:112px" width="1620" height="200" viewBox="0 0 1620 200">
+      <path d="M40 10 V170 H1600" fill="none" stroke="#4a5262" stroke-width="2"/>
+      <text x="48" y="24">score</text><text x="1486" y="196">merges &rarr;</text>
+      <path class="wire" pathLength="1" style="stroke:var(--amber);stroke-width:5" d="M40 150 H260 V128 H480 V96 H700 V96 H920 V62 H1140 V44 H1360 V30 H1580" data-fx="draw@4+0.5/3.8"/>
+    </svg>
+  </div>
+</section>
+
+<!-- 8 -->
+<section class="scene" id="org">
+  <div class="chap"><b>07</b>Organization</div>
+  <h2>Any shape of team</h2>
+  <svg class="wires" viewBox="0 0 1920 1080"></svg>
+  <div class="card" style="left:120px;top:215px;width:520px;height:340px;background:none" data-fx="rise@1+0.4"><h3>flat</h3></div>
+  <div class="card" style="left:700px;top:215px;width:520px;height:340px;background:none" data-fx="rise@1+1.2"><h3>one manager</h3></div>
+  <div class="card" style="left:1280px;top:215px;width:520px;height:340px;background:none" data-fx="rise@1+2.2"><h3>several levels</h3></div>
+  <div class="card" style="left:120px;top:590px;width:820px;height:300px" data-fx="rise@2">
+    <h3>how work is handed out</h3>
+    <div style="margin-top:20px;display:flex;gap:16px">
+      <span class="chip" data-fx="pop@2+0.5 glow@2+0.5/1.2">self-serve</span>
+      <span class="chip" data-fx="pop@2+1.5 glow@2+1.5/1.6">assigned</span>
+      <span class="chip" data-fx="pop@2+3.0 glow@2+3.0/3">auction</span>
+    </div>
+    <p style="margin-top:26px" data-fx="rise@2+3.4">bids in turns: &nbsp;<span class="mono">writer-1: 3</span> &nbsp; <span class="mono">writer-2: 5</span> &nbsp; <span class="mono green">writer-3: 2 &check;</span></p>
+  </div>
+  <div class="card" style="left:1000px;top:590px;width:800px;height:300px" data-fx="rise@3">
+    <h3>group decision</h3><p>What should every page end with?</p>
+    <div style="margin-top:18px;font-size:22px">
+      <div style="display:flex;align-items:center;height:44px"><span style="width:210px">Open questions</span><span id="v1" class="abs" style="left:240px;height:26px;width:480px;background:var(--amber);border-radius:6px;transform-origin:left"></span></div>
+      <div style="display:flex;align-items:center;height:44px"><span style="width:210px">Further reading</span><span id="v2" class="abs" style="left:240px;height:26px;width:480px;background:var(--teal);border-radius:6px;transform-origin:left"></span></div>
+    </div>
+    <p style="margin-top:12px;position:relative"><span id="r1">round 1: split 3 to 3</span><span id="r2" class="abs" style="left:0;top:0;color:var(--text)">round 2, after debate: 5 to 1</span></p>
+  </div>
+</section>
+
+<!-- 9 -->
+<section class="scene" id="study">
+  <div class="chap"><b>08</b>Experiments</div>
+  <h2>Every choice is a config key</h2>
+  <div class="abs" id="keys" style="left:120px;top:215px;width:1680px;display:flex;flex-wrap:wrap;gap:14px"></div>
+  <div class="card" style="left:120px;top:400px;width:820px;height:490px" data-fx="rise@1">
+    <h3>study</h3><p>3 variants, 3 repeats each</p>
+    <div id="matrix" style="margin-top:22px"></div>
+    <p style="margin-top:16px" data-fx="rise@1+4.6"><span class="mono" style="color:var(--text)">report.html</span>: every metric, mean and spread per variant</p>
+  </div>
+  <div class="card" style="left:1000px;top:400px;width:800px;height:232px" data-fx="rise@2">
+    <h3>fork</h3>
+    <svg class="abs" style="left:20px;top:64px" width="760" height="160" viewBox="0 0 760 160">
+      <path class="wire" pathLength="1" style="stroke:#6d7482" d="M20 36 H740" data-fx="draw@2+0.2/1"/>
+      <circle class="n" cx="170" cy="36" r="11" fill="#9aa1ad" data-fx="pop@2+0.6"/><circle class="n" cx="350" cy="36" r="11" fill="var(--amber)" data-fx="pop@2+0.8"/><circle class="n" cx="530" cy="36" r="11" fill="#9aa1ad" data-fx="pop@2+1.0"/>
+      <text x="300" y="16" data-fx="fade@2+0.8">checkpoint 2</text>
+      <path class="wire" pathLength="1" style="stroke:var(--amber);stroke-width:4" d="M350 36 C400 36 400 104 460 104 H740" data-fx="draw@2+1.6/1.2"/>
+      <text x="20" y="146" style="font-family:var(--mono);font-size:20px;fill:var(--text)" data-fx="fade@2+2.2">swarm fork guide flat --at 2 --set agents.director.count=0</text>
+    </svg>
+  </div>
+  <div class="card" style="left:1000px;top:658px;width:800px;height:232px" data-fx="rise@3">
+    <h3>mods</h3><p class="mono" style="color:var(--text)">[run] mods = ["mods/standup.py"]</p>
+    <div style="margin-top:20px;display:flex;gap:12px;flex-wrap:wrap">
+      <span class="chip" style="font-size:21px;padding:7px 13px" data-fx="pop@3+0.9">agent commands</span>
+      <span class="chip" style="font-size:21px;padding:7px 13px" data-fx="pop@3+1.2">task rules</span>
+      <span class="chip" style="font-size:21px;padding:7px 13px" data-fx="pop@3+1.5">merge checks</span>
+      <span class="chip" style="font-size:21px;padding:7px 13px" data-fx="pop@3+1.8">dashboard tabs</span>
+    </div>
+  </div>
+</section>
+
+<!-- 10 -->
+<section class="scene" id="watch">
+  <div class="chap"><b>09</b>Watching a run</div>
+  <div class="browser" data-fx="rise@0">
+    <img src="img/dash-overview.png" alt="">
+    <img src="img/dash-replay.png" alt="" id="replay">
+    <div class="ring" style="left:87.5%;top:.6%;width:12%;height:4%" data-fx="fade@1+0.3/0.4"></div>
+    <div class="ring" style="left:12%;top:94.2%;width:43.3%;height:4.6%" data-fx="fade@1+1.6/0.4"></div>
+  </div>
+</section>
+
+<!-- 11 -->
+<section class="scene" id="recap">
+  <div class="chap"><b>10</b>In short</div>
+  <h2>From one request to a recorded run</h2>
+  <div id="steps"></div>
+  <div class="term" style="left:120px;top:590px;width:1680px;height:186px" data-fx="rise@4+1.6">
+    <div class="top"><i></i><i></i><i></i><span>start here</span></div>
+    <div class="body" style="padding:22px 30px">
+      <div><span class="pr">$</span>uv run swarm serve swarm.toml <span class="mute">&nbsp;# one run, with its dashboard</span></div>
+      <div><span class="pr">$</span>uv run swarm hub <span class="mute">&nbsp;# one page for every project and run</span></div>
+    </div>
+  </div>
+</section>
+
+<div id="caps"></div>
+<div id="bar"></div>
+
+<script src="timings.js"></script>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const SC = Object.fromEntries(T.scenes.map(s => [s.id, s]));
+const at = (id, i, plus = 0) => SC[id].t0 + SC[id].lines[i].t + plus;        // seconds from the start of the video
+const NS = 'http://www.w3.org/2000/svg';
+const svg = (parent, tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; };
+const html = (parent, markup) => { parent.insertAdjacentHTML('beforeend', markup); return parent.lastElementChild; };
+
+// A sequence of states at given times: [[seconds, {css}], ...]
+function track(el, pts) {
+  const a = pts[0][0], b = pts.at(-1)[0];
+  el.animate(pts.map(([t, p]) => ({ ...p, offset: (t - a) / (b - a), easing: 'ease-in-out' })), { delay: a * 1000, duration: (b - a) * 1000, fill: 'both' });
+}
+
+// ---- scene 1: the swarm around its controller
+{
+  const g = $('#title svg'), cx = 1400, cy = 480, n = 14;
+  for (let k = 0; k < n; k++) {
+    const r = k % 2 ? 300 : 205, a = k / n * 2 * Math.PI - Math.PI / 2, x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    svg(g, 'path', { class: 'wire', pathLength: 1, d: `M${cx} ${cy} L${x} ${y}`, 'data-fx': `draw@1+${(0.2 + k * 0.12).toFixed(2)}/0.6` });
+    for (const when of [3.2 + k * 0.33, 7.6 + ((k * 5) % n) * 0.12]) {
+      const p = svg(g, 'circle', { cx: x, cy: y, r: 6, fill: '#eceae4' }), t = at('title', 1, when);
+      if (t + 1 < SC.title.t0 + SC.title.dur) track(p, [[t - .01, { opacity: 0, transform: 'none' }], [t, { opacity: 1, transform: 'none' }], [t + .9, { opacity: 1, transform: `translate(${cx - x}px,${cy - y}px)` }], [t + 1, { opacity: 0, transform: `translate(${cx - x}px,${cy - y}px)` }]]);
+      else p.remove();
+    }
+    svg(g, 'circle', { class: 'n', cx: x, cy: y, r: 17, fill: k % 3 == 2 ? 'var(--teal)' : 'var(--amber)', 'data-fx': `pop@1+${(0.5 + k * 0.12).toFixed(2)}` });
+  }
+  svg(g, 'circle', { class: 'n', cx, cy, r: 46, fill: 'var(--blue)', 'data-fx': 'pop@0+0.4' });
+}
+// ---- scene 2: wires from the controller to its parts
+{
+  const g = $('#what svg');
+  [[790, 620, 335, '2+0.5'], [790, 620, 545, '2+1.9'], [790, 620, 755, '2+3.0'], [1130, 1300, 335, '3+0.1'], [1130, 1300, 545, '3+2.6'], [1130, 1300, 755, '3+4.6']]
+    .forEach(([x1, x2, y, cue]) => svg(g, 'path', { class: 'wire', pathLength: 1, d: `M${x1} 545 L${x2} ${y}`, 'data-fx': `draw@${cue}/0.7` }));
+  for (let k = 0; k < 6; k++) html($('#what-agents'), `<span class="${k < 4 ? 'amber' : 'teal'}" style="display:inline-block" data-fx="pop@1+${(2.3 + k * 0.12).toFixed(2)}"><span class="dot" style="margin:0 7px;width:22px;height:22px"></span></span>`);
+}
+// ---- scene 4: one row per agent
+{
+  const names = ['writer-1', 'writer-2', 'writer-3', 'writer-4', 'checker-1', 'checker-2'], g = $('#agents svg');
+  names.forEach((nm, k) => {
+    const y = 222 + k * 112, codex = k > 3;
+    svg(g, 'path', { class: 'wire', pathLength: 1, d: `M500 325 C560 325 560 ${y + 48} 620 ${y + 48}`, 'data-fx': `draw@0+${(1.0 + k * 0.14).toFixed(2)}/0.6` });
+    html($('#agent-rows'), `<div class="row" style="top:${y}px" data-fx="rise@0+${(1.3 + k * 0.14).toFixed(2)}">
+      <span class="name"><span class="${codex ? 'teal' : 'amber'}"><span class="dot"></span></span>${nm}</span>
+      <span class="pill ${codex ? 'teal' : 'amber'}" data-fx="pop@1+${codex ? 3.2 : 1.6}">${codex ? 'codex exec' : 'claude -p'}</span>
+      <span class="wt" data-fx="rise@2+${(1.2 + k * 0.12).toFixed(2)}">.swarm/guide/worktrees/${nm}<br>branch swarm/guide/${nm}</span></div>`);
+  });
+}
+// ---- scene 5: who runs when
+{
+  const lanes = ['writer-1', 'writer-2', 'writer-3', 'checker-1'];
+  const blocks = [[0, 150, 130, 'teal', '1+4.8'], [1, 320, 120, 'amber', '1+3.3'], [3, 520, 160, 'green', '1+6.7'], [0, 760, 120, 'amber', '1+3.7'], [2, 860, 130, 'green', '1+7.1']];
+  const idle = [[0, 330], [1, 520], [2, 250], [3, 240]];
+  lanes.forEach((nm, k) => {
+    const el = html($('#lanes'), `<div class="lane" style="top:${282 + k * 118}px"><b>${nm}</b>
+      <span class="blk" style="left:0;width:${130 + k * 14}px;background:var(--blue)" data-fx="growx@0+${(0.7 + k * 0.15).toFixed(2)}/0.9"></span></div>`);
+    blocks.filter(b => b[0] == k).forEach(([, x, w, c, cue]) => html(el, `<span class="blk" style="left:${x}px;width:${w}px;background:var(--${c})" data-fx="growx@${cue}/0.7"></span>`));
+    idle.filter(b => b[0] == k).forEach(([, x]) => html(el, `<span class="idle" style="left:${x}px" data-fx="fade@2+${(0.1 + k * 0.15).toFixed(2)}">idle</span>`));
+  });
+}
+// ---- scene 6: a task crosses the wall, and a question gets its answer
+track($('#mover'), [[at('board', 0, 0), { opacity: 0, transform: 'none' }], [at('board', 0, .6), { opacity: 1, transform: 'none' }], [at('board', 1, .5), { opacity: 1, transform: 'none' }],
+  [at('board', 1, 1.2), { opacity: 1, transform: 'translateX(270px)' }], [at('board', 1, 2.5), { opacity: 1, transform: 'translateX(270px)' }], [at('board', 1, 3.2), { opacity: 1, transform: 'translateX(540px)' }]]);
+track($('#q-open'), [[at('board', 4, 1.9), { opacity: 1 }], [at('board', 4, 2.3), { opacity: 0 }]]);
+track($('#q-done'), [[at('board', 4, 1.9), { opacity: 0 }], [at('board', 4, 2.3), { opacity: 1 }]]);
+// ---- scene 7: one submission passes, one is sent back
+{
+  const X = v => ({ transform: `translateX(${v}px)` }), on = { opacity: 1 }, off = { opacity: 0 }, m = (i, p) => at('merge', i, p);
+  track($('#tok1'), [[m(0, .5), { ...off, ...X(0) }], [m(0, .9), { ...on, ...X(0) }], [m(1, 0), { ...on, ...X(0) }], [m(1, .8), { ...on, ...X(420) }], [m(1, 2.4), { ...on, ...X(420) }],
+    [m(1, 3.2), { ...on, ...X(870) }], [m(2, .3), { ...on, ...X(870) }], [m(2, 1.2), { ...on, ...X(1350) }]]);
+  track($('#tok2'), [[m(2, 2.4), { ...off, ...X(0) }], [m(2, 2.7), { ...on, ...X(0) }], [m(2, 3.6), { ...on, ...X(870) }], [m(2, 4.2), { ...on, ...X(870) }], [m(2, 5.4), { ...on, ...X(0) }], [m(3, 0), { ...on, ...X(0) }], [m(3, .6), { ...off, ...X(0) }]]);
+}
+// ---- scene 8: three shapes, and a vote that moves
+{
+  const g = $('#org svg');
+  const shape = (x0, plus, levels) => {
+    const pos = levels.map((n, l) => Array.from({ length: n }, (_, i) => [x0 + 260 + (i - (n - 1) / 2) * (n > 3 ? 72 : 150), 330 + l * 80 + (levels.length == 1 ? 80 : levels.length == 2 ? 30 : 0)]));
+    pos.forEach((row, l) => row.forEach(([x, y], i) => {
+      if (l) { const [px, py] = pos[l - 1][Math.floor(i * pos[l - 1].length / row.length)]; svg(g, 'path', { class: 'wire', pathLength: 1, d: `M${px} ${py} L${x} ${y}`, 'data-fx': `draw@1+${(plus + .5 + l * .25).toFixed(2)}/0.5` }); }
+    }));
+    pos.forEach((row, l) => row.forEach(([x, y], i) => svg(g, 'circle', { class: 'n', cx: x, cy: y, r: 16, fill: l < levels.length - 1 ? 'var(--blue)' : 'var(--amber)', 'data-fx': `pop@1+${(plus + .3 + l * .25 + i * .04).toFixed(2)}` })));
+  };
+  shape(120, 0.4, [6]); shape(700, 1.2, [1, 6]); shape(1280, 2.2, [1, 3, 6]);
+  const S = v => ({ transform: `scaleX(${v})` }), o = i => at('org', 3, i);
+  track($('#v1'), [[o(.6), S(0)], [o(1.2), S(.5)], [o(3.0), S(.5)], [o(3.7), S(.83)]]);
+  track($('#v2'), [[o(.6), S(0)], [o(1.2), S(.5)], [o(3.0), S(.5)], [o(3.7), S(.17)]]);
+  track($('#r1'), [[o(.6), { opacity: 0 }], [o(1.0), { opacity: 1 }], [o(3.0), { opacity: 1 }], [o(3.3), { opacity: 0 }]]);
+  track($('#r2'), [[o(3.2), { opacity: 0 }], [o(3.6), { opacity: 1 }]]);
+}
+// ---- scene 9: keys, and a study's grid of runs
+{
+  ['agents.writer.count', 'agents.writer.model', 'org.claim', 'org.comms', 'org.review_by', 'decide.rule', 'decide.rounds', 'merge.required_reviews', 'merge.judge', 'notify.policy', 'session.fresh_every', 'sandbox.kind', 'limits.max_parallel']
+    .forEach((k, i) => html($('#keys'), `<span class="chip mono" style="font-size:22px" data-fx="pop@0+${(0.3 + i * 0.28).toFixed(2)}">${k}</span>`));
+  ['flat', 'one manager', 'three levels'].forEach((v, r) => html($('#matrix'), `<div style="display:flex;align-items:center;gap:14px;margin-bottom:18px;font-size:25px"><span style="width:210px">${v}</span>` +
+    [0, 1, 2].map(c => `<span style="width:150px;height:76px;border-radius:10px;background:var(--panel2);border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:21px;color:var(--mute)" data-fx="pop@1+${(1.2 + (r * 3 + c) * 0.3).toFixed(2)}">run ${c + 1}</span>`).join('') + '</div>'));
+}
+// ---- scene 10: from the overview to the replay
+track($('#replay'), [[at('watch', 0, 5.6), { opacity: 0 }], [at('watch', 0, 6.4), { opacity: 1 }], [at('watch', 1, -.3), { opacity: 1 }], [at('watch', 1, .2), { opacity: 0 }]]);
+// ---- scene 11: the five steps
+[['You ask', 'Claude Code runs swarm serve'], ['Agents start', 'headless sessions, one worktree each'], ['They coordinate', 'the board and the task list'], ['Work is checked', 'review, gate, integration branch'], ['All of it is kept', 'one database file per run']]
+  .forEach(([h, p], i) => html($('#steps'), `<div class="card" style="left:${120 + i * 340}px;top:250px;width:320px;height:262px" data-fx="rise@${i} glow@${i}/~">
+    <div class="amber mono" style="font-size:44px;font-weight:700;margin-bottom:26px">${i + 1}</div><h3>${h}</h3><p style="margin-top:8px">${p}</p></div>`));
+
+// ---- cues: turn every data-fx into animations at absolute times
+const DUR = { rise: .7, pop: .45, fade: .6, out: .5, draw: .9, type: 1.6, growx: .8, glow: 2, mark: 1.2 };
+const EASE = { rise: 'cubic-bezier(.2,.7,.2,1)', pop: 'cubic-bezier(.3,1.4,.5,1)', draw: 'ease-in-out', type: 'steps(34,end)', glow: 'linear', mark: 'linear' };
+const FILL = { out: 'forwards', glow: 'none', mark: 'none' };
+document.querySelectorAll('.scene').forEach(sc => {
+  const s = SC[sc.id];
+  sc.style.animation = `fade .5s ease ${s.t0}s both, out .5s ease ${s.t0 + s.dur - .5}s forwards`;
+  sc.querySelectorAll('[data-fx]').forEach(el => {
+    el.style.animation = el.dataset.fx.trim().split(/\s+/).map(tok => {
+      const [, name, i, plus, dur] = tok.match(/^(\w+)@(\d+)(?:\+([\d.]+))?(?:\/([\d.]+|~))?$/) || (() => { throw new Error('bad cue ' + tok); })();
+      const line = s.lines[+i], d = dur == '~' ? line.d + .3 : +(dur || DUR[name]);
+      return `${name} ${d}s ${EASE[name] || 'ease'} ${(s.t0 + line.t + +(plus || 0)).toFixed(3)}s ${FILL[name] || 'both'}`;
+    }).join(', ');
+  });
+  s.lines.forEach((line, i) => {
+    const c = html($('#caps'), `<div class="cap"></div>`), last = i == s.lines.length - 1, start = s.t0 + line.t - .15;
+    c.textContent = line.show;
+    const end = last ? s.t0 + s.dur - .45 : s.t0 + s.lines[i + 1].t - .2;
+    c.style.animation = `fade .25s ease ${start}s both, out .2s ease ${end - .2}s forwards`;
+  });
+});
+$('#bar').style.animation = `growx ${T.total}s linear 0s both`;
+
+const ALL = document.getAnimations();
+window.seek = t => { for (const a of ALL) { a.pause(); a.currentTime = t * 1000; } };
+window.seek(+new URLSearchParams(location.search).get('t') || 0);
+</script>
+</body>
+</html>

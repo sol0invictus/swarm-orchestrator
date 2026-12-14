@@ -1,0 +1,67 @@
+[
+ {"id": "title", "lines": [
+  ["This is agent swarm.", "This is agent-swarm."],
+  "It puts a team of Claude Code and Codex agents on one piece of work, and records everything they do, so you can study how the team behaved."
+ ]},
+ {"id": "what", "lines": [
+  "A swarm is one program running on your machine.",
+  "At its center is a controller, which starts the agents and decides when each one runs.",
+  "Around it are a message board, a shared task list, and a merge queue that checks work before it is accepted.",
+  "A hidden evaluation scores the result, and a recorder keeps every prompt, tool call and message in one database file per run."
+ ]},
+ {"id": "start", "lines": [
+  "To start one from inside Claude Code, you ask in plain words.",
+  ["Claude runs one command in the background: swarm serve, with a config file.", "Claude runs one command in the background: swarm serve, with a config file."],
+  "The config names the workspace, the goal, the tasks, and how many agents of which kind.",
+  "The command prints a dashboard link, and the run is live.",
+  "There is no slash command or skill for this yet. It is an ordinary terminal command, so it works the same from your own shell."
+ ]},
+ {"id": "agents", "lines": [
+  "Then the direction reverses: the swarm starts Claude Code.",
+  ["Each agent is a headless session, started with claude dash p, or codex exec.", "Each agent is a headless session, started with claude -p or codex exec."],
+  ["Each one gets its own copy of the project, a git work tree on its own branch, so agents never overwrite each other.", "Each one gets its own copy of the project, a git worktree on its own branch, so agents never overwrite each other."],
+  "An agent works in turns. Every turn resumes the same session, so it keeps its memory."
+ ]},
+ {"id": "turns", "lines": [
+  "The first turn is a kickoff prompt with the goal and the rules.",
+  "After that, an agent runs again only when it has a reason: a message for it, a task it has not finished, or a task that just became available.",
+  "Idle agents cost nothing."
+ ]},
+ {"id": "board", "lines": [
+  "Agents coordinate with a small command line tool, also called swarm.",
+  "They claim tasks from the shared list, and close them with a result.",
+  "They talk on the board, in channels, threads and direct messages.",
+  "A message interrupts an agent only if it is a direct message, a mention, or a reply in its own thread.",
+  "Questions and blockers stay open until someone answers."
+ ]},
+ {"id": "merge", "lines": [
+  "Finished work goes to the merge queue.",
+  "First, another agent reviews it. Then the gate merges it and runs your checks: a test command, a score, or a model that judges it against your criteria.",
+  "If it passes, it lands on the swarm's integration branch. If it fails, the merge is undone and the author is told why.",
+  "Your own branch is never modified.",
+  "After each merge, the hidden evaluation scores the result. Agents are never told it exists."
+ ]},
+ {"id": "org", "lines": [
+  "How the team is organized is up to you.",
+  "It can be flat, have one manager, or several levels.",
+  "Work can be self-serve, assigned by managers, or auctioned to the agent who would finish first.",
+  "And the group can settle a question by vote, with rounds of debate."
+ ]},
+ {"id": "study", "lines": [
+  "Every one of these choices is a key in the config, which makes the swarm a laboratory.",
+  "A study runs the same work under several variants, several times each, and compares them.",
+  "A fork restarts a run from a checkpoint, with one thing changed.",
+  "And mods add rules of your own, without touching the core."
+ ]},
+ {"id": "watch", "lines": [
+  "While it runs, you watch from the dashboard: every agent, the board, the tasks, the spend, and a replay of the whole run.",
+  "You can pause, stop, or message the swarm at any time."
+ ]},
+ {"id": "recap", "lines": [
+  "So: you ask Claude Code to start a swarm.",
+  ["The swarm starts headless agents, each in its own work tree.", "The swarm starts headless agents, each in its own worktree."],
+  "They coordinate through the board and the task list.",
+  "The merge queue accepts only work that passes.",
+  "And everything is recorded, so the next run can be better."
+ ]}
+]
