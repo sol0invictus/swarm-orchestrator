@@ -228,6 +228,7 @@ class Controller:
             board.tell(self.db, boss, f"{agent} now reports to you.")
 
     async def start(self) -> None:
+        self.db.set_meta("url", self.url)  # where this run is served, for `swarm mcp`
         for i, name in enumerate(self.specs):
             self._launch(name, i * self.cfg.run.stagger_seconds)
         self.aux = [asyncio.create_task(c) for c in (self.mq.loop(), self.mq.eval_loop(), self._watch())]

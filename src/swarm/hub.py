@@ -89,7 +89,12 @@ class Hub:
         self._save()
 
     def _save(self) -> None:
-        self.file.write_text(json.dumps({"token": self.token, "projects": self.folders}, indent=1))
+        saved = {
+            "token": self.token,
+            "projects": self.folders,
+            "url": self.url,
+        }  # url: where `swarm mcp` finds us
+        self.file.write_text(json.dumps(saved, indent=1))
 
     # ---- projects ----------------------------------------------------------------------
 
@@ -131,7 +136,7 @@ class Hub:
                 cached = self._cache[key] = (changed, _summary(data_dir))
             except (sqlite3.Error, ValueError):
                 return None  # not a run database, or one from a version too old to read
-        run, live = {**cached[1], "key": key, "study": study}, self.live.get(key)
+        run, live = {**cached[1], "key": key, "study": study, "path": str(data_dir)}, self.live.get(key)
         if run["finished_at"]:
             run["state"] = "finished"
         elif key in self._starting or (live and live.active):
@@ -345,7 +350,7 @@ def create_hub(hub: Hub):
         if not live:
             return await JSONResponse({"detail": "no such run"}, status_code=404)(scope, receive, send)
         if not live.active and scope["method"] not in ("GET", "HEAD"):
-            detail = "This run is open for viewing only. Resume it from the projects page to change it."
+            detail = "This run is open for viewing only: resume it to change it."
             return await JSONResponse({"detail": detail}, status_code=409)(scope, receive, send)
         # The hub's operator is the operator of every run it serves.
         mine, run = f"Bearer {hub.token}".encode(), f"Bearer {live.db.meta('operator_token')}".encode()

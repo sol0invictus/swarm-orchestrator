@@ -1,0 +1,32 @@
+# A small starting point. Every key has a default; the agent-swarm README and examples/swarm.toml list them all.
+
+[run]
+name = "draft"                # the run's name; its state lives in .swarm/draft next to this file
+repo = "workspace"            # a git repository, or a missing or empty folder that the swarm creates
+goal = "Say in one or two sentences what the finished work is."
+stop_when = "tasks_done"      # or "quiescent": when nothing is running and no message is waiting
+
+[merge]
+required_reviews = 1          # another agent approves each submission; 0 for none
+test_command = ""             # a command that must succeed on the merged result, e.g. "pytest -q"
+judge = ""                    # or acceptance criteria in plain words, read by a model
+
+[limits]                      # 0 = no cap
+max_turns = 20                # per agent
+max_usd = 5.0                 # per agent (Claude Code only; Codex reports no cost)
+max_run_minutes = 60
+max_parallel = 4              # agents working at the same time
+
+[[agents]]                    # a template: count = 3 gives writer1, writer2, writer3
+name = "writer"
+harness = "claude"            # claude | codex
+model = "sonnet"
+count = 3
+
+[[tasks]]
+title = "The first piece of work"
+body = "What done looks like."
+
+[[tasks]]
+title = "A piece that needs the first"
+deps = [1]                    # position in this list

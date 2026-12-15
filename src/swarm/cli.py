@@ -1,6 +1,6 @@
 """The `swarm` command.
 
-Operator:  serve, run, status, report, export, study, judge
+Operator:  serve, run, hub, mcp, status, report, export, checkpoints, fork, study, judge
 Agents:    read, post, dm, search, agents, org, report-to, hire, tasks, task-add, assign, claim, done,
            submit, reviews, diff, approve, reject   (through SWARM_URL and SWARM_TOKEN, which the
            controller sets)
@@ -170,6 +170,7 @@ def main() -> None:
     p.add_argument("folders", nargs="*", help="project folders to add (they are remembered)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8700)
+    sub.add_parser("mcp", help="the operator's controls as an MCP server, for Claude Code and Codex")
     p = sub.add_parser("study", help="run or report a study (variants x repeats)")
     p.add_argument("action", choices=["run", "report"])
     p.add_argument("study")
@@ -283,6 +284,10 @@ def main() -> None:
             hub.serve(a.folders, a.host, a.port)
         except ValueError as e:
             sys.exit(f"swarm: {e}")
+    elif a.cmd == "mcp":
+        from .mcp_server import server
+
+        server().run()
     elif a.cmd == "status":
         status(a.target)
     elif a.cmd == "report":

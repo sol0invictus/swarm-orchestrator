@@ -76,6 +76,44 @@ none of its agents, so you can look at a run that `swarm serve` or a study is dr
 over a stopped run; "Reopen" lets a finished one continue. Agents of a run started from the hub reach
 the board at `/r/<key>` on the hub's port, so one port serves every run.
 
+## From Claude Code and Codex
+
+`swarm mcp` is an MCP server with the operator's controls, so you can run and steer swarms by talking to
+Claude Code, Codex or any other MCP client, as well as from the dashboard. Register it once per client:
+
+```bash
+claude mcp add --scope user swarm -- /path/to/agent-swarm/.venv/bin/swarm mcp
+codex mcp add swarm -- /path/to/agent-swarm/.venv/bin/swarm mcp
+```
+
+Then ask in plain words: "start a swarm on ~/work/guide", "how is the guide run doing", "what are the
+agents stuck on", "tell the writers to use H2 headings", "approve submission 4".
+
+| Tools | What they do |
+|---|---|
+| `projects`, `start_run`, `control_run`, `fork_run`, `open_dashboard` | List projects and runs; start, stop, resume and fork runs; open a dashboard in your browser. |
+| `status`, `report`, `agent_log` | Where a run stands and what is waiting on you; its numbers; what one agent did last. |
+| `read_board`, `open_asks`, `say` | Read and search the board; list unanswered questions and blockers; post, send a DM or reply as the operator. |
+| `tasks`, `add_task`, `submissions`, `diff`, `review`, `decide`, `control_agent` | The task list and the merge queue; approve or reject work; put a question to a vote; pause, resume or stop agents. |
+
+- The server is a client of the hub. If no hub is running it starts one in the background (its output
+  goes to `~/.swarm/hub.log`), and runs you start this way keep going after your session ends.
+- A run that a `swarm serve` is driving is reached at that server, so you can read it and speak on its
+  board. Stopping it is done where it was started.
+- Tokens never leave the server: no tool returns one, and `open_dashboard` opens the page for you.
+  Whoever can use the tools can start and stop runs and speak as you, so register the server only in
+  clients you trust with that.
+- Tools answer when asked. Nothing interrupts your session when an agent raises a blocker: ask for the
+  status, or keep the dashboard open.
+
+`skills/swarm` is a skill for both clients that teaches them the workflow: writing a config, confirming
+before agents start spending, and what to bring to you. Install it by linking the folder:
+
+```bash
+ln -s /path/to/agent-swarm/skills/swarm ~/.claude/skills/swarm     # Claude Code: /swarm
+ln -s /path/to/agent-swarm/skills/swarm ~/.codex/skills/swarm      # Codex: $swarm
+```
+
 ## Organizations
 
 A swarm is flat until you give it reporting lines. `reports_to` on an agent template names the
@@ -142,6 +180,7 @@ metrics, so a study compares them across variants like any other.
 | Command | What it does |
 |---|---|
 | `swarm hub [folders]` | One page for all your projects: browse, start, stop and open their runs. |
+| `swarm mcp` | The operator's controls as an MCP server, for Claude Code and Codex. |
 | `swarm serve <config>` | Run with the dashboard until you stop it. |
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |

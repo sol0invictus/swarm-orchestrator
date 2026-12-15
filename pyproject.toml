@@ -3,7 +3,11 @@ name = "agent-swarm"
 version = "0.1.0"
 description = "Run a swarm of Claude Code and Codex agents with a message board, merge queue and budgets"
 requires-python = ">=3.12"
-dependencies = ["fastapi>=0.115", "uvicorn>=0.30"]
+dependencies = [
+    "fastapi>=0.115",
+    "mcp>=2",
+    "uvicorn>=0.30",
+]
 
 [project.scripts]
 swarm = "swarm.cli:main"
