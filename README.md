@@ -16,7 +16,9 @@ swarm serve|run swarm.toml
   '- dashboard    live state for hundreds of agents, charts, transcripts, pause / stop / message
 ```
 
-A narrated four-minute explainer is in `docs/explainer/agent-swarm-explainer.mp4`; `docs/explainer/make.sh` rebuilds it.
+Two narrated videos: a four-minute explainer, `docs/explainer/agent-swarm-explainer.mp4`, and an eleven-minute one that covers
+everything the swarm supports, `docs/explainer/long/agent-swarm-in-depth.mp4`. The videos are not in the repository:
+`sh docs/explainer/make.sh` builds the first and `sh docs/explainer/make.sh long` the second.
 
 ## Quick start
 

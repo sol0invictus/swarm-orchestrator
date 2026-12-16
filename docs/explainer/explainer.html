@@ -3,90 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>agent-swarm explainer</title>
-<!-- The video's picture. Every motion is an animation cued from timings.js, so render.mjs can draw any
-     moment exactly: window.seek(seconds). An element's cues are in data-fx: "name@line+seconds/duration". -->
-<style>
-:root {
-  --bg: #0f1115; --panel: #181b22; --panel2: #1f232c; --line: #2c323e; --text: #eceae4; --mute: #9aa1ad;
-  --amber: #f5b84a; --teal: #4fd1b5; --blue: #7ea8ff; --red: #f0705f; --green: #74d38f;
-  --sans: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif;
-  --mono: Menlo, monospace;
-}
-* { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); }
-body { width: 1920px; height: 1080px; overflow: hidden; position: relative; color: var(--text); font-family: var(--sans); }
-.scene { position: absolute; inset: 0; opacity: 0; }
-.scene > svg.wires { position: absolute; inset: 0; width: 1920px; height: 1080px; }
-.chap { position: absolute; left: 120px; top: 58px; font-size: 22px; letter-spacing: .14em; text-transform: uppercase; color: var(--mute); }
-.chap b { color: var(--amber); margin-right: 14px; }
-h2 { position: absolute; left: 120px; top: 92px; margin: 0; font-size: 54px; font-weight: 700; letter-spacing: -.01em; }
-.abs { position: absolute; }
-.card { position: absolute; background: var(--panel); border: 2px solid var(--line); border-radius: 18px; padding: 22px 28px; }
-.card h3 { margin: 0 0 6px; font-size: 31px; font-weight: 650; }
-.card p { margin: 0; font-size: 23px; line-height: 1.35; color: var(--mute); }
-.mono { font-family: var(--mono); }
-.pill { display: inline-block; font-family: var(--mono); font-size: 23px; padding: 6px 16px; border-radius: 999px; border: 2px solid currentColor; white-space: nowrap; }
-.chip { display: inline-block; font-size: 24px; padding: 10px 20px; border-radius: 12px; background: var(--panel2); border: 2px solid var(--line); white-space: nowrap; }
-.amber { color: var(--amber); } .teal { color: var(--teal); } .blue { color: var(--blue); } .red { color: var(--red); } .green { color: var(--green); } .mute { color: var(--mute); }
-.dot { display: inline-block; width: 18px; height: 18px; border-radius: 50%; background: currentColor; vertical-align: -1px; margin-right: 12px; }
-.ty { display: inline-block; white-space: pre; }
-svg .wire { fill: none; stroke: #3a4250; stroke-width: 3; stroke-dasharray: 1; }
-svg .n { transform-box: fill-box; transform-origin: center; }
-svg text { fill: var(--mute); font-family: var(--sans); font-size: 22px; }
-#caps { position: absolute; left: 190px; right: 190px; bottom: 44px; height: 100px; }
-.cap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
-  font-size: 32px; line-height: 1.36; color: #d9d7d0; opacity: 0; text-wrap: balance; }
-#bar { position: absolute; left: 0; bottom: 0; height: 6px; width: 100%; background: var(--amber); transform-origin: left; opacity: .85; }
-
-@keyframes rise { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
-@keyframes pop { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
-@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes out { to { opacity: 0; } }
-@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-@keyframes type { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
-@keyframes growx { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-@keyframes glow { 12%, 88% { border-color: var(--hl, var(--amber)); box-shadow: 0 0 0 5px color-mix(in srgb, var(--hl, var(--amber)) 22%, transparent); } }
-@keyframes mark { 12%, 88% { background: rgba(245, 184, 74, .17); } }
-
-/* terminal and code */
-.term { position: absolute; background: #0a0c10; border: 2px solid var(--line); border-radius: 16px; overflow: hidden; }
-.term .top { height: 50px; display: flex; align-items: center; gap: 10px; padding: 0 20px; background: var(--panel); border-bottom: 2px solid var(--line); font-size: 21px; color: var(--mute); }
-.term .top i { width: 14px; height: 14px; border-radius: 50%; background: #3a4250; }
-.term .top span { margin-left: 14px; }
-.term .body { padding: 24px 30px; font-family: var(--mono); font-size: 24px; line-height: 1.6; }
-.term .pr { color: var(--amber); margin-right: 14px; }
-.tool { margin: 18px 0 16px; padding: 14px 20px; border-left: 4px solid var(--blue); background: var(--panel); border-radius: 0 10px 10px 0; }
-.tool b { color: var(--blue); margin-right: 16px; font-family: var(--sans); }
-.tool em { display: block; font-style: normal; font-family: var(--sans); font-size: 20px; color: var(--mute); }
-.code { font-family: var(--mono); font-size: 22px; line-height: 34px; white-space: pre; }
-.code div { padding: 0 10px; border-radius: 6px; margin: 0 -10px; }
-.code .k { color: var(--blue); } .code .s { color: var(--green); }
-/* rows and lanes */
-.row { position: absolute; left: 620px; width: 1180px; height: 96px; display: flex; align-items: center; gap: 22px; padding: 0 28px;
-  background: var(--panel); border: 2px solid var(--line); border-radius: 16px; font-size: 28px; }
-.row .name { width: 170px; font-weight: 650; }
-.row .pill { width: 190px; text-align: center; }
-.row .wt { font-family: var(--mono); font-size: 21px; color: var(--mute); line-height: 1.35; }
-.lane { position: absolute; left: 400px; width: 1040px; height: 70px; border-bottom: 3px dashed #333a47; }
-.lane b { position: absolute; left: -260px; top: 18px; font-size: 28px; font-weight: 600; }
-.blk { position: absolute; top: 8px; height: 54px; border-radius: 10px; transform-origin: left; }
-.idle { position: absolute; top: 20px; font-size: 21px; color: #8b93a1; letter-spacing: .08em; text-transform: uppercase; }
-.sw { display: inline-block; width: 22px; height: 22px; border-radius: 6px; margin-right: 14px; vertical-align: -3px; }
-.li { font-size: 25px; padding: 12px 16px; border: 2px solid transparent; border-radius: 12px; margin: 4px -16px; }
-/* task wall and board */
-.col { position: absolute; top: 215px; width: 240px; height: 385px; background: var(--panel); border: 2px solid var(--line); border-radius: 16px; padding: 14px; }
-.col h4 { margin: 2px 4px 12px; font-size: 21px; letter-spacing: .12em; text-transform: uppercase; color: var(--mute); font-weight: 600; }
-.task { height: 62px; margin-bottom: 12px; background: var(--panel2); border: 2px solid var(--line); border-radius: 10px; padding: 0 14px; display: flex; align-items: center; font-size: 22px; }
-.task i { font-style: normal; color: var(--mute); margin-right: 10px; }
-.msg { font-size: 24px; line-height: 1.4; margin-bottom: 18px; }
-.msg b { margin-right: 10px; }
-.msg.re { margin-left: 40px; padding-left: 18px; border-left: 3px solid var(--line); }
-.tag { display: inline-block; font-size: 17px; letter-spacing: .1em; text-transform: uppercase; padding: 3px 10px; border-radius: 6px; border: 2px solid currentColor; margin-left: 10px; vertical-align: 3px; }
-/* browser frame */
-.browser { position: absolute; left: 250px; top: 118px; width: 1420px; height: 799px; border-radius: 16px; overflow: hidden; border: 2px solid #3a4250; box-shadow: 0 30px 80px rgba(0, 0, 0, .55); background: #fff; }
-.browser img { position: absolute; inset: 0; width: 100%; height: 100%; transform-origin: 70% 30%; }
-.ring { position: absolute; border: 4px solid var(--amber); border-radius: 12px; box-shadow: 0 0 0 6px rgba(245, 184, 74, .25); }
-</style>
+<!-- The video's picture. The cue engine is in stage.js: an element's cues are in data-fx, "name@line+seconds/duration". -->
+<link rel="stylesheet" href="stage.css">
 </head>
 <body>
 
@@ -329,20 +247,8 @@ svg text { fill: var(--mute); font-family: var(--sans); font-size: 22px; }
 <div id="bar"></div>
 
 <script src="timings.js"></script>
+<script src="stage.js"></script>
 <script>
-const $ = (s, r = document) => r.querySelector(s);
-const SC = Object.fromEntries(T.scenes.map(s => [s.id, s]));
-const at = (id, i, plus = 0) => SC[id].t0 + SC[id].lines[i].t + plus;        // seconds from the start of the video
-const NS = 'http://www.w3.org/2000/svg';
-const svg = (parent, tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; };
-const html = (parent, markup) => { parent.insertAdjacentHTML('beforeend', markup); return parent.lastElementChild; };
-
-// A sequence of states at given times: [[seconds, {css}], ...]
-function track(el, pts) {
-  const a = pts[0][0], b = pts.at(-1)[0];
-  el.animate(pts.map(([t, p]) => ({ ...p, offset: (t - a) / (b - a), easing: 'ease-in-out' })), { delay: a * 1000, duration: (b - a) * 1000, fill: 'both' });
-}
-
 // ---- scene 1: the swarm around its controller
 {
   const g = $('#title svg'), cx = 1400, cy = 480, n = 14;
@@ -432,32 +338,7 @@ track($('#replay'), [[at('watch', 0, 5.6), { opacity: 0 }], [at('watch', 0, 6.4)
   .forEach(([h, p], i) => html($('#steps'), `<div class="card" style="left:${120 + i * 340}px;top:250px;width:320px;height:262px" data-fx="rise@${i} glow@${i}/~">
     <div class="amber mono" style="font-size:44px;font-weight:700;margin-bottom:26px">${i + 1}</div><h3>${h}</h3><p style="margin-top:8px">${p}</p></div>`));
 
-// ---- cues: turn every data-fx into animations at absolute times
-const DUR = { rise: .7, pop: .45, fade: .6, out: .5, draw: .9, type: 1.6, growx: .8, glow: 2, mark: 1.2 };
-const EASE = { rise: 'cubic-bezier(.2,.7,.2,1)', pop: 'cubic-bezier(.3,1.4,.5,1)', draw: 'ease-in-out', type: 'steps(34,end)', glow: 'linear', mark: 'linear' };
-const FILL = { out: 'forwards', glow: 'none', mark: 'none' };
-document.querySelectorAll('.scene').forEach(sc => {
-  const s = SC[sc.id];
-  sc.style.animation = `fade .5s ease ${s.t0}s both, out .5s ease ${s.t0 + s.dur - .5}s forwards`;
-  sc.querySelectorAll('[data-fx]').forEach(el => {
-    el.style.animation = el.dataset.fx.trim().split(/\s+/).map(tok => {
-      const [, name, i, plus, dur] = tok.match(/^(\w+)@(\d+)(?:\+([\d.]+))?(?:\/([\d.]+|~))?$/) || (() => { throw new Error('bad cue ' + tok); })();
-      const line = s.lines[+i], d = dur == '~' ? line.d + .3 : +(dur || DUR[name]);
-      return `${name} ${d}s ${EASE[name] || 'ease'} ${(s.t0 + line.t + +(plus || 0)).toFixed(3)}s ${FILL[name] || 'both'}`;
-    }).join(', ');
-  });
-  s.lines.forEach((line, i) => {
-    const c = html($('#caps'), `<div class="cap"></div>`), last = i == s.lines.length - 1, start = s.t0 + line.t - .15;
-    c.textContent = line.show;
-    const end = last ? s.t0 + s.dur - .45 : s.t0 + s.lines[i + 1].t - .2;
-    c.style.animation = `fade .25s ease ${start}s both, out .2s ease ${end - .2}s forwards`;
-  });
-});
-$('#bar').style.animation = `growx ${T.total}s linear 0s both`;
-
-const ALL = document.getAnimations();
-window.seek = t => { for (const a of ALL) { a.pause(); a.currentTime = t * 1000; } };
-window.seek(+new URLSearchParams(location.search).get('t') || 0);
+start();
 </script>
 </body>
 </html>

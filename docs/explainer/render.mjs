@@ -1,11 +1,12 @@
 // Draw frames of explainer.html: node render.mjs <out dir> [fps] [first second] [last second] [only these seconds, comma separated]
+// PAGE names another video's page; the default is the explainer.html beside this file.
 import { chromium } from 'playwright';
 import { fileURLToPath, pathToFileURL } from 'url';
 import path from 'path';
 import fs from 'fs';
 
 const [, , out, fps = '30', from = '0', to = '', only = ''] = process.argv;
-const page_url = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'explainer.html')).href;
+const page_url = pathToFileURL(path.resolve(process.env.PAGE || path.join(path.dirname(fileURLToPath(import.meta.url)), 'explainer.html'))).href;
 fs.mkdirSync(out, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
 const open = async () => {

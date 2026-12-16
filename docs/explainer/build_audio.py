@@ -6,8 +6,9 @@ import sys
 import wave
 from pathlib import Path
 
-HERE = Path(__file__).parent
 OUT = Path(sys.argv[1])  # working folder for the audio
+# The video's folder: narration.json is read from it and timings.js written to it.
+HERE = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).parent
 RATE, LEAD, GAP, TAIL = 44100, 0.8, 0.38, 0.9
 
 

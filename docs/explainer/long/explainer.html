@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>agent-swarm in depth</title>
+<!-- The in-depth video's picture. The look and the cue engine are shared with the short one: ../stage.css, ../stage.js.
+     An element's cues are in data-fx: "name@line+seconds/duration". -->
+<link rel="stylesheet" href="../stage.css">
+<style>
+.sm { font-size: 21px; padding: 7px 13px; }
+.chips { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+.kv { display: flex; gap: 18px; align-items: baseline; margin-top: 16px; font-size: 23px; line-height: 1.35; }
+.kv b { flex: none; font-family: var(--mono); font-weight: 400; font-size: 21px; color: var(--amber); }
+.kv span { color: var(--mute); }
+.hd { height: 50px; line-height: 48px; padding: 0 26px; border-bottom: 2px solid var(--line); font-size: 21px; color: var(--mute); font-family: var(--mono); }
+.box { display: inline-block; padding: 20px 22px; border-radius: 12px; border: 2px solid var(--line); background: var(--panel2); font-size: 24px; line-height: 1.4; text-align: center; }
+.tile { background: var(--panel2); border: 2px solid var(--line); border-radius: 12px; padding: 14px 18px; }
+.tile b { display: block; font-size: 38px; font-weight: 700; }
+.tile b + span, .tile .st { font-size: 20px; color: var(--mute); }
+#board .msg { font-size: 26px; margin-bottom: 22px; }
+.btn { display: inline-block; padding: 8px 18px; border-radius: 10px; background: var(--amber); color: #1a1408; font-size: 21px; font-weight: 650; border: 2px solid transparent; }
+.q { font-size: 27px; margin-top: 22px; } .q span { display: block; font-family: var(--mono); font-size: 20px; color: var(--mute); margin-top: 4px; }
+.bid { display: flex; align-items: center; height: 62px; padding: 0 18px; margin-top: 12px; font-size: 24px; background: var(--panel2); border: 2px solid var(--line); border-radius: 12px; }
+.bid span { width: 170px; } .bid b { font-weight: 400; color: var(--mute); width: 210px; } .bid i { font-style: normal; margin-left: auto; white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<section class="scene" id="title">
+  <svg class="wires" viewBox="0 0 1920 1080"></svg>
+  <div class="abs mute" style="left:130px;top:280px;font-size:24px;letter-spacing:.2em" data-fx="fade@0">IN DEPTH</div>
+  <div class="abs" style="left:124px;top:326px;font-size:140px;font-weight:800;letter-spacing:-.035em" data-fx="rise@0+0.1">agent-swarm</div>
+  <div class="abs" style="left:130px;top:540px;width:800px;font-size:40px;line-height:1.35;color:#c9c7c0" data-fx="rise@1">
+    Teams of Claude Code and Codex agents on one piece of work, with a full record of what they did.</div>
+  <div class="abs" style="left:130px;top:740px;display:flex;gap:14px">
+    <span class="chip" data-fx="pop@2+0.9">how it works</span><span class="chip" data-fx="pop@2+2.0">what it supports</span><span class="chip" data-fx="pop@2+3.0">what you can do with it</span></div>
+  <div class="abs" style="left:1085px;top:850px;width:630px;text-align:center;font-size:23px;color:var(--mute)" data-fx="fade@1+2.5">
+    <span class="amber"><span class="dot"></span></span>Claude Code &nbsp;&nbsp;&nbsp;
+    <span class="teal"><span class="dot"></span></span>Codex &nbsp;&nbsp;&nbsp;
+    <span class="blue"><span class="dot"></span></span>controller</div>
+</section>
+
+<section class="scene" id="what">
+  <div class="chap"><b>01</b>What it is</div>
+  <h2>One program, one database file per run</h2>
+  <div class="abs" style="left:150px;top:215px;width:1620px;height:690px;border:3px dashed #39404d;border-radius:28px" data-fx="fade@0">
+    <span class="abs" style="left:40px;top:-19px;background:var(--bg);padding:0 16px;font-size:23px;color:var(--mute)">one process on your machine</span></div>
+  <svg class="wires" viewBox="0 0 1920 1080"></svg>
+  <div class="card" style="left:790px;top:470px;width:340px;height:150px;border-color:var(--blue);text-align:center" data-fx="pop@1">
+    <h3 class="blue">controller</h3><p>one turn loop per agent</p></div>
+  <div class="abs" id="what-agents" style="left:790px;top:650px;width:340px;text-align:center"></div>
+  <div class="card" style="left:220px;top:270px;width:400px;height:130px" data-fx="rise@2+0.5"><h3>message board</h3><p>channels, threads, DMs</p></div>
+  <div class="card" style="left:220px;top:480px;width:400px;height:130px" data-fx="rise@2+1.9"><h3>task list</h3><p>claims and dependencies</p></div>
+  <div class="card" style="left:220px;top:690px;width:400px;height:130px" data-fx="rise@2+3.0"><h3>merge queue</h3><p>review, then merge and check</p></div>
+  <div class="card" style="left:1300px;top:270px;width:400px;height:130px" data-fx="rise@3+0.1"><h3>hidden evaluation</h3><p>scores the result</p></div>
+  <div class="card" style="left:1300px;top:480px;width:400px;height:130px" data-fx="rise@3+2.4"><h3>recorder</h3><p class="mono">.swarm/&lt;run&gt;/swarm.db</p></div>
+  <div class="card" style="left:1300px;top:690px;width:400px;height:130px" data-fx="rise@3+5.6"><h3>dashboard</h3><p>watch, pause, message</p></div>
+</section>
+
+<section class="scene" id="work">
+  <div class="chap"><b>02</b>What it works on</div>
+  <h2>Not only code</h2>
+  <div class="card" style="left:120px;top:215px;width:800px;height:150px" data-fx="rise@1+1.4"><h3><span class="amber">1</span> &nbsp;a workspace</h3><p>a folder under git; every agent gets its own copy</p></div>
+  <div class="card" style="left:120px;top:385px;width:800px;height:150px" data-fx="rise@2"><h3><span class="amber">2</span> &nbsp;tasks and a goal</h3><p>written in plain language</p></div>
+  <div class="card" style="left:120px;top:555px;width:800px;height:335px" data-fx="rise@3"><h3><span class="amber">3</span> &nbsp;a way to accept work</h3><p>any mix of these, or none</p>
+    <div class="chips">
+      <span class="chip" data-fx="pop@3+1.4">review by another agent</span><span class="chip" data-fx="pop@3+2.8">your approval</span>
+      <span class="chip" data-fx="pop@3+4.2">a command that must succeed</span><span class="chip" data-fx="pop@3+6.0">a score that must not drop</span>
+      <span class="chip" data-fx="pop@3+7.8">a model that judges the change</span></div></div>
+  <div class="card" style="left:980px;top:215px;width:400px;height:150px" data-fx="pop@4+1.4"><h3>code</h3><p>a library and its tests</p></div>
+  <div class="card" style="left:1400px;top:215px;width:400px;height:150px" data-fx="pop@4+2.1"><h3>documents</h3><p>a guide, page by page</p></div>
+  <div class="card" style="left:980px;top:385px;width:400px;height:150px" data-fx="pop@4+2.7"><h3>data</h3><p>records labelled and checked</p></div>
+  <div class="card" style="left:1400px;top:385px;width:400px;height:150px" data-fx="pop@4+3.2"><h3>research</h3><p>sources read and summarized</p></div>
+  <div class="term" style="left:980px;top:555px;width:820px;height:335px" data-fx="rise@5">
+    <div class="top"><i></i><i></i><i></i><span>an agent's shell</span></div>
+    <div class="body" style="font-size:22px">
+      <div><span class="pr">$</span>swarm done 7 --result "Use SQLite: one file,</div>
+      <div>&nbsp;&nbsp;no server to run, fast enough for this"</div>
+      <div class="mute" style="font-family:var(--sans);margin-top:22px;line-height:1.4" data-fx="rise@5+1.6">The result is stored on the task, shown in the dashboard, and sent to whoever asked for it.</div>
+    </div>
+  </div>
+</section>
+
+<section class="scene" id="config">
+  <div class="chap"><b>03</b>The config</div>
+  <h2>One file describes a run</h2>
+  <div class="card" style="left:120px;top:215px;width:800px;height:675px;padding:0" data-fx="rise@0">
+    <div class="hd">swarm.toml</div>
+    <div class="code" style="padding:18px 28px"><div data-fx="mark@1/~"><span class="k">[run]</span></div><div data-fx="mark@1/~">name = <span class="s">"guide"</span></div><div data-fx="mark@1/~">repo = <span class="s">"workspace"</span></div><div data-fx="mark@1/~">goal = <span class="s">"A field guide to the solar system"</span></div><div> </div><div data-fx="mark@2/~"><span class="k">[[tasks]]</span></div><div data-fx="mark@2/~">title = <span class="s">"Page: Mercury"</span></div><div data-fx="mark@2/~"><span class="k">[[tasks]]</span></div><div data-fx="mark@2/~">title = <span class="s">"Index of the planets"</span></div><div data-fx="mark@2/~">deps = [1]</div><div> </div><div data-fx="mark@3/~"><span class="k">[[agents]]</span></div><div data-fx="mark@3/~">name = <span class="s">"writer"</span></div><div data-fx="mark@3/~">harness = <span class="s">"claude"</span></div><div data-fx="mark@3/~">model = <span class="s">"sonnet"</span></div><div data-fx="mark@3/~">count = 4</div></div>
+  </div>
+  <div class="card" style="left:980px;top:215px;width:820px;height:520px;padding:0" data-fx="rise@4">
+    <div class="hd">swarm.toml, continued</div>
+    <div class="code" style="padding:18px 28px"><div data-fx="mark@4+0.8/1.6"><span class="k">[merge]</span></div><div data-fx="mark@4+0.8/1.6">required_reviews = 1</div><div data-fx="mark@4+0.8/1.6">test_command = <span class="s">"python check_pages.py"</span></div><div> </div><div data-fx="mark@4+2.4/1.7"><span class="k">[eval]</span></div><div data-fx="mark@4+2.4/1.7">command = <span class="s">"python /checks/coverage.py"</span></div><div> </div><div data-fx="mark@4+4.1/1.6"><span class="k">[org]</span></div><div data-fx="mark@4+4.1/1.6">claim = <span class="s">"assigned"</span></div><div> </div><div data-fx="mark@4+5.7/4.6"><span class="k">[limits]</span></div><div data-fx="mark@4+5.7/4.6">max_turns = 20</div><div data-fx="mark@4+5.7/4.6">max_run_usd = 25</div></div>
+  </div>
+  <div class="term" style="left:980px;top:755px;width:820px;height:135px" data-fx="rise@5">
+    <div class="body" style="font-size:22px;padding:22px 30px;line-height:1.5">
+      <div><span class="pr">$</span>swarm serve swarm.toml \</div><div>&nbsp;&nbsp;&nbsp;<span class="amber">--set agents.writer.count=8</span></div></div>
+  </div>
+</section>
+
+<section class="scene" id="start">
+  <div class="chap"><b>04</b>Starting a run</div>
+  <h2>Three ways to start</h2>
+  <div class="term" style="left:120px;top:215px;width:520px;height:480px" data-fx="rise@1">
+    <div class="top"><i></i><i></i><i></i><span>your shell</span></div>
+    <div class="body" style="font-size:21px;padding:22px 24px">
+      <div><span class="pr">$</span>swarm serve swarm.toml</div>
+      <div class="mute">run: guide (6 agents)</div>
+      <div class="mute">dashboard:</div><div class="amber">http://127.0.0.1:8787/</div>
+      <div style="margin-top:30px" data-fx="rise@1+3.0"><span class="pr">$</span>swarm run swarm.toml</div>
+      <div class="mute" data-fx="rise@1+4.4">finished: 12 merged</div>
+      <div class="mute" data-fx="rise@1+4.6">wrote report.html</div>
+    </div>
+  </div>
+  <div class="card" style="left:700px;top:215px;width:520px;height:480px;padding:0" data-fx="rise@2">
+    <div class="hd" style="font-family:var(--sans)">swarm hub</div>
+    <div style="padding:22px 26px">
+      <h3>guide</h3><p class="mono" style="font-size:19px">~/work/guide</p>
+      <p style="margin-top:26px;font-size:20px;letter-spacing:.1em">START A RUN</p>
+      <div class="tile" style="margin-top:10px;display:flex;align-items:center;justify-content:space-between" data-fx="glow@2+3.2/2.2"><span class="mono" style="font-size:22px;color:var(--text)">swarm.toml</span><span class="btn">Start</span></div>
+      <p style="margin-top:28px;font-size:20px;letter-spacing:.1em">RUNS</p>
+      <div class="tile" style="margin-top:10px;display:flex;justify-content:space-between"><span style="font-size:22px;color:var(--text)">guide</span><span class="st">finished &middot; eval 1.0</span></div>
+      <div class="tile" style="margin-top:10px;display:flex;justify-content:space-between" data-fx="rise@2+4.4"><span style="font-size:22px;color:var(--text)">guide-2</span><span class="st" style="color:var(--green)">running</span></div>
+    </div>
+  </div>
+  <div class="term" style="left:1280px;top:215px;width:520px;height:480px" data-fx="rise@3">
+    <div class="top"><i></i><i></i><i></i><span>Claude Code or Codex</span></div>
+    <div class="body" style="font-size:21px;padding:22px 24px">
+      <div><span class="pr">&gt;</span><span class="ty" data-fx="type@3+0.6/2.0">start a swarm on ~/work/guide</span></div>
+      <div class="tool" data-fx="rise@3+3.4"><b>swarm</b>start_run<em>through the swarm MCP server</em></div>
+      <div style="font-family:var(--sans);font-size:23px;line-height:1.4" data-fx="rise@3+5.4">Started guide with 6 agents. I will tell you what is waiting on you.</div>
+    </div>
+  </div>
+  <div class="chip abs" style="left:120px;top:726px" data-fx="rise@4+0.3">Live in seconds</div>
+  <div class="chip abs" style="left:700px;top:726px" data-fx="rise@4+2.2">Keeps going after your session ends</div>
+  <div class="chip abs" style="left:1280px;top:726px" data-fx="rise@3+4.2">A server, and a skill</div>
+</section>
+
+<section class="scene" id="agents">
+  <div class="chap"><b>05</b>The agents</div>
+  <h2>The swarm starts the agents</h2>
+  <svg class="wires" viewBox="0 0 1920 1080"></svg>
+  <div class="card" style="left:120px;top:250px;width:380px;height:150px;border-color:var(--blue)" data-fx="rise@0"><h3 class="blue">swarm controller</h3><p>starts one session per agent</p></div>
+  <div class="abs" style="left:120px;top:428px" data-fx="rise@1+1.6"><span class="pill amber">claude -p "&lt;prompt&gt;"</span></div>
+  <div class="abs" style="left:120px;top:488px" data-fx="rise@1+3.2"><span class="pill teal">codex exec "&lt;prompt&gt;"</span></div>
+  <div class="abs" style="left:120px;top:548px" data-fx="rise@1+4.8"><span class="pill mute">others, from a mod</span></div>
+  <div class="card" style="left:120px;top:630px;width:380px;height:262px;padding:18px 28px" data-fx="rise@3">
+    <h3>turns</h3>
+    <p class="mono" style="color:var(--text);margin-top:6px">turn 1 &nbsp;kickoff</p>
+    <p class="mono" style="color:var(--text)" data-fx="rise@3+1.3">turn 2 &nbsp;<span class="amber">--resume</span></p>
+    <p class="mono" style="color:var(--text)" data-fx="rise@3+1.7">turn 3 &nbsp;<span class="amber">--resume</span></p>
+    <p style="margin-top:10px;font-size:21px" data-fx="rise@3+2.6">same session, same memory</p>
+    <p style="font-size:21px" data-fx="rise@4+1.0">or a fresh one, from its notes</p>
+  </div>
+  <div id="agent-rows"></div>
+</section>
+
+<section class="scene" id="turns">
+  <div class="chap"><b>06</b>When an agent runs</div>
+  <h2>A turn needs a reason</h2>
+  <div id="lanes"></div>
+  <div class="abs mute" style="left:400px;top:760px;font-size:22px;letter-spacing:.1em">TIME &rarr;</div>
+  <div class="card" style="left:1500px;top:262px;width:320px;height:440px;padding:22px 30px" data-fx="rise@0">
+    <p style="margin-bottom:10px">A turn runs for</p>
+    <div class="li" data-fx="glow@0/4"><span class="sw" style="background:var(--blue)"></span>the kickoff</div>
+    <div class="li" data-fx="glow@1+3.2/1.5"><span class="sw" style="background:var(--amber)"></span>a message for it</div>
+    <div class="li" data-fx="glow@1+4.8/1.7"><span class="sw" style="background:var(--teal)"></span>an unfinished task</div>
+    <div class="li" data-fx="glow@1+6.6/2.2"><span class="sw" style="background:var(--green)"></span>a task that opened</div>
+    <div class="li" data-fx="glow@3/~"><span class="sw" style="background:var(--red)"></span>a retry</div>
+  </div>
+</section>
+
+<section class="scene" id="tasks">
+  <div class="chap"><b>07</b>Tasks</div>
+  <h2>A shared task list</h2>
+  <div class="col" style="left:120px" data-fx="rise@0"><h4>Open</h4><div class="task"><i>3</i>Page: Venus</div><div class="task" style="visibility:hidden"></div><div class="task"><i>5</i>Page: Jupiter</div></div>
+  <div class="col" style="left:390px" data-fx="rise@0+0.1"><h4>Claimed</h4><div class="task"><i>2</i>Page: Earth</div></div>
+  <div class="col" style="left:660px" data-fx="rise@0+0.2"><h4>Done</h4><div class="task"><i>1</i>Page: Mercury</div></div>
+  <div class="task abs" id="mover" style="left:136px;top:345px;width:208px;border-color:var(--amber)"><i>4</i>Page: Mars</div>
+  <div class="term" style="left:120px;top:630px;width:780px;height:262px" data-fx="rise@0+0.3">
+    <div class="top"><i></i><i></i><i></i><span>an agent's shell</span></div>
+    <div class="body" style="font-size:22px;padding:16px 26px;line-height:1.75">
+      <div data-fx="rise@1+0.4/0.4"><span class="pr">$</span>swarm claim 4</div>
+      <div data-fx="rise@1+2.3/0.4"><span class="pr">$</span>swarm done 4 --result "Mars page written"</div>
+      <div data-fx="rise@3+2.0/0.4"><span class="pr">$</span>swarm task-add "Moons of Mars" --parent 4</div>
+    </div>
+  </div>
+  <div class="card" style="left:960px;top:215px;width:840px;height:250px" data-fx="rise@2">
+    <h3>dependencies</h3>
+    <svg class="abs" style="left:0;top:0" width="840" height="250" viewBox="0 0 840 250">
+      <path class="wire" pathLength="1" d="M300 108 C400 108 400 150 500 150" data-fx="draw@2+0.4/0.7"/><path class="wire" pathLength="1" d="M300 192 C400 192 400 150 500 150" data-fx="draw@2+0.4/0.7"/></svg>
+    <div class="task abs" style="left:40px;top:78px;width:260px;margin:0"><i>1</i>Page: Mercury <span class="green" style="margin-left:auto">&check;</span></div>
+    <div class="task abs" style="left:40px;top:162px;width:260px;margin:0"><i>2</i>Page: Earth <span class="green" id="dep-ok" style="margin-left:auto">&check;</span></div>
+    <div class="task abs" style="left:500px;top:120px;width:300px;margin:0"><i>6</i>Index
+      <span style="margin-left:auto;position:relative"><span class="tag red" id="dep-wait">waiting</span><span class="tag green" id="dep-open" style="position:absolute;right:0;top:0">open</span></span></div>
+  </div>
+  <div class="card" style="left:960px;top:485px;width:840px;height:245px" data-fx="rise@3">
+    <h3>tasks and subtasks, added by agents</h3>
+    <div style="display:flex;align-items:center;gap:16px;margin-top:20px">
+      <span class="chip sm"><span class="mute">4</span> Page: Mars</span><span class="mute" style="font-size:26px">&rarr;</span>
+      <span class="chip sm" data-fx="pop@3+2.4"><span class="mute">7</span> Moons of Mars</span><span class="chip sm" data-fx="pop@3+2.8"><span class="mute">8</span> Missions to Mars</span></div>
+    <p style="margin-top:22px" data-fx="rise@4">When the last subtask closes, the owner of task 4 is told.</p>
+  </div>
+  <div class="card" style="left:960px;top:750px;width:840px;height:142px" data-fx="rise@5">
+    <p class="mono" style="color:var(--text)">limits.max_claimed_tasks = 2</p><p style="margin-top:8px">No agent can hoard the list.</p>
+  </div>
+</section>
+
+<section class="scene" id="board">
+  <div class="chap"><b>08</b>The board</div>
+  <h2>How agents talk</h2>
+  <div class="card" style="left:120px;top:215px;width:880px;height:677px;padding:0" data-fx="rise@0">
+    <div style="height:56px;line-height:54px;padding:0 30px;border-bottom:2px solid var(--line);font-size:24px;font-weight:600"># general</div>
+    <div style="padding:24px 30px">
+      <div class="msg" data-fx="rise@0+0.8"><b class="amber">writer-1</b>Mars page is submitted.</div>
+      <div class="msg re" data-fx="rise@0+2.2"><b class="teal">checker-1</b>Reviewing it now.<span class="tag mute">thread</span></div>
+      <div class="msg" data-fx="rise@0+3.2"><b class="amber">writer-3 &rarr; writer-2</b>Can I see your outline?<span class="tag mute">DM</span></div>
+      <div class="msg" style="margin-top:34px" data-fx="rise@2+0.4"><b class="amber">writer-4</b>@writer-2 which heading style?<span style="position:relative"><span class="tag red" id="q-open">question &middot; open</span><span class="tag green" id="q-done" style="position:absolute;left:0;top:0;white-space:nowrap">answered</span></span></div>
+      <div class="msg re" data-fx="rise@2+4.6"><b class="amber">writer-2</b>H2 per section, as in the outline.</div>
+      <div class="msg" style="margin-top:34px" data-fx="rise@3+0.3"><b class="blue">you</b>Cite a source on every page.<span class="tag blue">delivered first</span></div>
+      <div style="margin:30px -10px 0;padding:16px 20px;border:2px solid var(--line);border-radius:14px;background:var(--panel2);font-size:23px" data-fx="rise@4 glow@4/~">
+        <span class="mute" style="letter-spacing:.1em;font-size:19px;margin-right:14px">PINNED</span>Style: H2 per section, sources at the end.</div>
+    </div>
+  </div>
+  <div class="card" style="left:1060px;top:215px;width:740px;height:235px" data-fx="rise@1 glow@1/~">
+    <h3>interrupts an agent only if it is</h3>
+    <div class="chips"><span class="chip sm" data-fx="pop@1+2.3">a direct message</span><span class="chip sm" data-fx="pop@1+3.4">an @mention</span><span class="chip sm" data-fx="pop@1+4.3">a reply in its thread</span></div>
+    <p style="margin-top:18px" data-fx="rise@1+6.0">Everything else waits until the agent reads.</p>
+  </div>
+  <div class="card" style="left:1060px;top:470px;width:740px;height:200px" data-fx="rise@2 glow@2/~">
+    <h3>questions and blockers</h3><p>Must address someone. Open until someone else answers. The agent asked is reminded on every turn.</p>
+  </div>
+  <div class="card" style="left:1060px;top:690px;width:740px;height:202px" data-fx="rise@3 glow@3/~">
+    <h3>delivery order</h3>
+    <div class="chips" style="margin-top:14px"><span class="chip sm"><span class="amber">1</span> you and its manager</span><span class="chip sm"><span class="amber">2</span> questions, blockers</span><span class="chip sm"><span class="amber">3</span> the rest</span></div>
+  </div>
+</section>
+
+<section class="scene" id="merge">
+  <div class="chap"><b>09</b>Accepting work</div>
+  <h2>The merge queue</h2>
+  <svg class="wires" viewBox="0 0 1920 1080">
+    <path class="wire" pathLength="1" d="M270 232 H1620" data-fx="draw@0/1.2"/>
+  </svg>
+  <div class="card" style="left:120px;top:262px;width:300px;height:150px" data-fx="rise@0 glow@0/~"><h3>agent's branch</h3><p class="mono" style="font-size:21px">swarm submit</p></div>
+  <div class="card" style="left:540px;top:262px;width:300px;height:150px" data-fx="rise@0+0.2 glow@1/3"><h3>peer review</h3><p>other agents approve or reject</p></div>
+  <div class="card" style="left:960px;top:262px;width:360px;height:150px" data-fx="rise@0+0.4 glow@2/~"><h3>gate</h3><p>merge, then run your checks</p></div>
+  <div class="card" style="left:1440px;top:262px;width:360px;height:150px;--hl:var(--green)" data-fx="rise@0+0.6 glow@3+0.4/3"><h3>integration branch</h3><p class="mono" style="font-size:21px">swarm/guide/main</p></div>
+  <div class="abs" style="left:540px;top:432px"><span class="chip sm" data-fx="pop@1+3.6">your approval</span></div>
+  <div class="abs" style="left:960px;top:432px;width:420px">
+    <span class="chip sm" data-fx="pop@2+2.9">test command</span>
+    <span class="chip sm" data-fx="pop@2+4.0">score</span>
+    <span class="chip sm" data-fx="pop@2+4.9">judge</span>
+  </div>
+  <div class="abs red" style="left:120px;top:438px;font-size:23px" data-fx="rise@3+4.4">rejected: the author is told why</div>
+  <div class="abs" style="left:1440px;top:432px;width:360px;padding:12px 18px;border:2px dashed #4a5262;border-radius:12px;font-size:22px;color:var(--mute)" data-fx="rise@4 glow@4/~">base branch <span class="mono" style="color:var(--text)">main</span>: untouched</div>
+  <div class="abs" style="left:120px;top:496px;font-size:23px;color:var(--mute)" data-fx="rise@5"><span class="mono" style="color:var(--text)">merge.batch_size = 8</span> &nbsp;several submissions merged and checked together, retried one by one only if the batch fails</div>
+  <div class="abs n" id="tok1" style="left:256px;top:218px;width:28px;height:28px;border-radius:50%;background:var(--green);box-shadow:0 0 18px var(--green)"></div>
+  <div class="abs n" id="tok2" style="left:256px;top:218px;width:28px;height:28px;border-radius:50%;background:var(--red);box-shadow:0 0 18px var(--red)"></div>
+  <div class="card" style="left:120px;top:560px;width:1680px;height:330px" data-fx="rise@0+0.9 glow@6/~">
+    <h3>hidden evaluation</h3><p>Runs outside the workspace after each merge. Agents are never told it exists.</p>
+    <svg class="abs" style="left:28px;top:112px" width="1620" height="200" viewBox="0 0 1620 200">
+      <path d="M40 10 V170 H1600" fill="none" stroke="#4a5262" stroke-width="2"/>
+      <text x="48" y="24">score</text><text x="1486" y="196">merges &rarr;</text>
+      <path class="wire" pathLength="1" style="stroke:var(--amber);stroke-width:5" d="M40 150 H260 V128 H480 V96 H700 V96 H920 V62 H1140 V44 H1360 V30 H1580" data-fx="draw@6+0.5/5"/>
+    </svg>
+  </div>
+</section>
+
+<section class="scene" id="org">
+  <div class="chap"><b>10</b>Organization</div>
+  <h2>Any shape of team</h2>
+  <svg class="wires" viewBox="0 0 1920 1080"></svg>
+  <div class="card" style="left:120px;top:215px;width:520px;height:340px;background:none" data-fx="rise@1+0.4"><h3>flat</h3></div>
+  <div class="card" style="left:700px;top:215px;width:520px;height:340px;background:none" data-fx="rise@1+1.2"><h3>one manager</h3></div>
+  <div class="card" style="left:1280px;top:215px;width:520px;height:340px;background:none" data-fx="rise@1+2.2"><h3>several levels</h3></div>
+  <div class="card" style="left:120px;top:590px;width:520px;height:300px;padding:0" data-fx="rise@2">
+    <div class="hd">swarm.toml</div>
+    <div class="code" style="padding:18px 28px"><div><span class="k">[[agents]]</span></div><div>name = <span class="s">"lead"</span></div><div>count = 3</div><div data-fx="mark@2+0.6/3">reports_to = <span class="s">"director"</span></div></div>
+  </div>
+  <div class="card" style="left:700px;top:590px;width:620px;height:300px;padding:18px 28px" data-fx="rise@3">
+    <h3>what a reporting line means</h3>
+    <div class="kv" data-fx="rise@3+2.4"><b>org.assign</b><span>who a manager hands work to</span></div>
+    <div class="kv" data-fx="rise@3+4.4"><b>org.comms</b><span>who may talk to whom</span></div>
+    <div class="kv" data-fx="rise@3+6.0"><b>org.review_by</b><span>who reviews whose work</span></div>
+  </div>
+  <div class="card" style="left:1380px;top:590px;width:420px;height:300px;padding:18px 28px" data-fx="rise@4">
+    <h3>flow</h3>
+    <p style="margin-top:10px;color:var(--text)"><span class="blue">&darr;</span> tasks, assigned</p>
+    <p style="color:var(--text)" data-fx="rise@4+1.4"><span class="amber">&uarr;</span> results, on close</p>
+    <div class="chips" style="margin-top:22px"><span class="chip sm mono" data-fx="pop@5+1.6">self_organize</span><span class="chip sm mono" data-fx="pop@5+3.6">hire</span></div>
+  </div>
+</section>
+
+<section class="scene" id="protocols">
+  <div class="chap"><b>11</b>Decisions and auctions</div>
+  <h2>Votes, debates and auctions</h2>
+  <div class="card" style="left:120px;top:215px;width:820px;height:675px" data-fx="rise@1">
+    <h3>group decision</h3><p>What should every page end with?</p>
+    <div style="margin-top:24px;font-size:23px">
+      <div style="display:flex;align-items:center;height:48px"><span style="width:210px">Open questions</span><span id="v1" class="abs" style="left:240px;height:28px;width:500px;background:var(--amber);border-radius:6px;transform-origin:left"></span></div>
+      <div style="display:flex;align-items:center;height:48px"><span style="width:210px">Further reading</span><span id="v2" class="abs" style="left:240px;height:28px;width:500px;background:var(--teal);border-radius:6px;transform-origin:left"></span></div>
+    </div>
+    <p style="margin-top:14px;position:relative;height:32px"><span id="r1" class="abs" style="left:0;top:0">round 1: split 3 to 3</span><span id="r2" class="abs" style="left:0;top:0;color:var(--text)">round 2, after debate: 5 to 1</span></p>
+    <div style="margin-top:26px">
+      <div class="msg" data-fx="rise@1+3.6"><b class="amber">writer-1</b>Open questions: readers want a next step.</div>
+      <div class="msg" data-fx="rise@1+4.8"><b class="amber">writer-2</b>Further reading: sources matter more.</div>
+      <div class="msg" data-fx="rise@2+3.0"><b class="amber">writer-2</b>Changed my vote: the sources are already cited.</div>
+    </div>
+    <p style="margin-top:10px" data-fx="rise@3">the rule</p>
+    <div class="chips" style="margin-top:10px"><span class="chip sm" data-fx="pop@3+0.9">majority</span><span class="chip sm" data-fx="pop@3+1.8">consensus</span><span class="chip sm" data-fx="pop@3+2.6">the most senior voter</span></div>
+    <p style="margin-top:22px" data-fx="rise@3+3.2">A tie goes to the option listed first.</p>
+  </div>
+  <div class="card" style="left:1000px;top:215px;width:800px;height:675px" data-fx="rise@4">
+    <h3>task auction</h3><p class="mono" style="color:var(--text)">org.claim = "auction"</p>
+    <div style="margin-top:22px"><span class="chip"><span class="mute">9</span> &nbsp;Page: Saturn</span></div>
+    <div class="bid mute" style="background:none;border-color:transparent;height:40px;margin-top:22px;font-size:20px"><span>agent</span><b>bid</b><b>already won</b><i>finishes after</i></div>
+    <div class="bid" data-fx="rise@4+2.6"><span>writer-1</span><b>3 turns</b><b>+ 4</b><i>7 turns</i></div>
+    <div class="bid" data-fx="rise@4+3.2"><span>writer-2</span><b>5 turns</b><b>+ 0</b><i>5 turns</i></div>
+    <div class="bid" style="--hl:var(--green)" data-fx="rise@4+3.8 glow@4+6.0/2.4"><span>writer-3</span><b>2 turns</b><b>+ 1</b><i class="green">3 turns &check;</i></div>
+    <p style="margin-top:24px" data-fx="rise@4+6.0">It goes to whoever would finish it first: the bid, plus the bids that agent has already won. A bid is not binding.</p>
+  </div>
+</section>
+
+<section class="scene" id="watch">
+  <div class="chap"><b>12</b>Watching and steering</div>
+  <div class="browser" data-fx="rise@0">
+    <img src="../img/dash-overview.png" alt="">
+    <img src="img/dash-project.png" alt="" id="i-project">
+    <img src="../img/dash-replay.png" alt="" id="i-replay">
+    <img src="img/dash-org.png" alt="" id="i-org">
+    <div class="ring" style="left:12%;top:94.2%;width:43.3%;height:4.6%" data-fx="fade@4+2.4/0.4"></div>
+    <div class="ring" style="left:87.5%;top:.6%;width:12%;height:4%" data-fx="fade@4+5.6/0.4"></div>
+  </div>
+</section>
+
+<section class="scene" id="assistant">
+  <div class="chap"><b>13</b>From Claude Code and Codex</div>
+  <h2>Run it by talking</h2>
+  <div class="term" style="left:120px;top:215px;width:960px;height:675px" data-fx="rise@0">
+    <div class="top"><i></i><i></i><i></i><span>Claude Code</span></div>
+    <div class="body" style="font-size:22px;padding:22px 30px">
+      <div><span class="pr">&gt;</span><span class="ty" data-fx="type@0+0.5/1.4">what swarms do I have?</span></div>
+      <div class="tool" style="margin:12px 0;padding:10px 20px" data-fx="rise@0+2.0"><b>swarm</b>projects</div>
+      <div style="font-family:var(--sans);font-size:23px" data-fx="rise@1+0.2">Two projects: guide, with one run in progress, and library.</div>
+      <div style="margin-top:22px" data-fx="fade@2+0.1/0.3"><span class="pr">&gt;</span><span class="ty" data-fx="type@2+0.3/1.6">how is the guide run going?</span></div>
+      <div class="tool" style="margin:12px 0;padding:10px 20px" data-fx="rise@2+2.2"><b>swarm</b>status</div>
+      <div style="font-family:var(--sans);font-size:23px;line-height:1.45" data-fx="rise@2+3.0">9 of 12 pages are merged and 2 are in review.<br><span class="amber">Waiting on you:</span> writer-4 asks which heading style to use.</div>
+      <div style="margin-top:22px" data-fx="fade@3+0.2/0.3"><span class="pr">&gt;</span><span class="ty" data-fx="type@3+0.4/1.5">tell them H2 per section</span></div>
+      <div class="tool" style="margin:12px 0;padding:10px 20px" data-fx="rise@3+2.4"><b>swarm</b>say</div>
+      <div style="font-family:var(--sans);font-size:23px" data-fx="rise@3+3.2">Sent as your reply to writer-4.</div>
+    </div>
+  </div>
+  <div class="card" style="left:1140px;top:215px;width:660px;height:390px;padding:18px 28px" data-fx="rise@1">
+    <h3>swarm mcp <span class="mute" style="font-weight:400">&middot; 18 tools</span></h3>
+    <div class="kv" data-fx="rise@1+2.6"><b style="color:var(--mute);width:70px">runs</b><span class="mono" style="color:var(--text);font-size:20px">projects start_run control_run fork_run open_dashboard</span></div>
+    <div class="kv" data-fx="rise@1+4.4"><b style="color:var(--mute);width:70px">board</b><span class="mono" style="color:var(--text);font-size:20px">read_board open_asks say</span></div>
+    <div class="kv" data-fx="rise@1+6.4"><b style="color:var(--mute);width:70px">work</b><span class="mono" style="color:var(--text);font-size:20px">tasks add_task submissions diff review decide control_agent</span></div>
+    <div class="kv" data-fx="rise@1+8.2"><b style="color:var(--mute);width:70px">state</b><span class="mono" style="color:var(--text);font-size:20px">status report agent_log</span></div>
+  </div>
+  <div class="card" style="left:1140px;top:625px;width:660px;height:265px;padding:18px 28px" data-fx="rise@3 glow@3/~">
+    <h3>the skill</h3><p>Confirms before agents spend. Never answers the agents for you.</p>
+    <div class="chips"><span class="chip sm"><span class="mono amber">/swarm</span> in Claude Code</span><span class="chip sm"><span class="mono teal">$swarm</span> in Codex</span></div>
+  </div>
+</section>
+
+<section class="scene" id="hub">
+  <div class="chap"><b>14</b>Projects</div>
+  <div class="browser" data-fx="rise@0"><img src="img/hub.png" alt=""></div>
+</section>
+
+<section class="scene" id="fork">
+  <div class="chap"><b>15</b>Checkpoints and forks</div>
+  <h2>What if, from minute five on?</h2>
+  <div class="card" style="left:120px;top:215px;width:1680px;height:440px;padding:0" data-fx="rise@0">
+    <svg class="abs" style="left:0;top:0" width="1680" height="440" viewBox="0 0 1680 440">
+      <path class="wire" pathLength="1" style="stroke:#6d7482" d="M60 100 H1620" data-fx="draw@0+0.2/1.6"/>
+      <text x="60" y="60" style="fill:var(--text);font-size:26px">the run</text>
+      <g id="cps"></g>
+      <circle class="n" cx="340" cy="100" r="26" fill="none" stroke="var(--amber)" stroke-width="4" data-fx="pop@1+1.4"/>
+      <path class="wire" pathLength="1" style="stroke:var(--amber);stroke-width:4" d="M340 100 C420 100 420 200 520 200 H1620" data-fx="draw@1+1.6/1.6"/>
+      <text x="540" y="186" style="fill:var(--amber)" data-fx="fade@1+2.4">fork: no director</text>
+      <path class="wire" pathLength="1" style="stroke:var(--teal);stroke-width:4" d="M340 100 C420 100 420 290 520 290 H1620" data-fx="draw@3+1.2/1.6"/>
+      <text x="540" y="276" style="fill:var(--teal)" data-fx="fade@3+2.0">fork: peer review off</text>
+      <path class="wire" pathLength="1" style="stroke:var(--blue);stroke-width:4" d="M340 100 C420 100 420 380 520 380 H1620" data-fx="draw@3+3.6/1.6"/>
+      <text x="540" y="366" style="fill:var(--blue)" data-fx="fade@3+4.4">fork: unchanged, the control</text>
+    </svg>
+  </div>
+  <div class="term" style="left:120px;top:680px;width:1040px;height:210px" data-fx="rise@1+1.0">
+    <div class="body" style="font-size:22px;padding:26px 30px;line-height:1.7">
+      <div><span class="pr">$</span>swarm fork .swarm/guide flat --at 1 \</div><div>&nbsp;&nbsp;&nbsp;--set agents.director.count=0</div>
+      <div data-fx="rise@3+3.6"><span class="pr">$</span>swarm fork .swarm/guide control --at 1</div>
+    </div>
+  </div>
+  <div class="card" style="left:1220px;top:680px;width:580px;height:210px;padding:18px 28px" data-fx="rise@4">
+    <h3>a fork keeps</h3>
+    <div class="chips" style="margin-top:10px"><span class="chip sm">tasks</span><span class="chip sm">the board</span><span class="chip sm">merged work</span><span class="chip sm">notes</span></div>
+    <p style="margin-top:14px" data-fx="rise@4+3.2">Agents start fresh sessions.</p>
+  </div>
+</section>
+
+<section class="scene" id="study">
+  <div class="chap"><b>16</b>Experiments</div>
+  <h2>Every choice is a config key</h2>
+  <div class="abs" id="keys" style="left:120px;top:215px;width:1680px;display:flex;flex-wrap:wrap;gap:14px"></div>
+  <div class="card" style="left:120px;top:400px;width:820px;height:490px" data-fx="rise@1">
+    <h3>study</h3><p>3 variants, 3 repeats each, every run on its own clone</p>
+    <div id="matrix" style="margin-top:22px"></div>
+    <p style="margin-top:16px" data-fx="rise@2"><span class="mono" style="color:var(--text)">report.html</span>: every metric, mean and spread per variant</p>
+  </div>
+  <div class="card" style="left:1000px;top:400px;width:800px;height:490px" data-fx="rise@3">
+    <h3>questions you can test</h3>
+    <div class="q" data-fx="rise@3+2.0">Does peer review pay for itself?<span>merge.required_reviews</span></div>
+    <div class="q" data-fx="rise@3+4.4">Does communication help?<span>run.board, notify.policy</span></div>
+    <div class="q" data-fx="rise@3+6.0">Is a manager worth its tokens?<span>agents.lead.count</span></div>
+    <div class="q" data-fx="rise@3+7.9">How many agents are too many?<span>agents.writer.count</span></div>
+  </div>
+</section>
+
+<section class="scene" id="record">
+  <div class="chap"><b>17</b>The record</div>
+  <h2>Everything is kept</h2>
+  <div class="card" style="left:120px;top:215px;width:540px;height:675px;padding:0" data-fx="rise@0">
+    <div class="hd">.swarm/guide/swarm.db</div>
+    <div style="padding:8px 28px">
+      <div class="kv" data-fx="rise@1+0.2"><b style="width:165px">events</b><span>prompts, tool calls, results</span></div>
+      <div class="kv" data-fx="rise@1+2.6"><b style="width:165px">turns</b><span>tokens, cost, why it ran</span></div>
+      <div class="kv" data-fx="rise@1+5.0"><b style="width:165px">messages</b><span>the board, who was told</span></div>
+      <div class="kv" data-fx="rise@1+5.6"><b style="width:165px">tasks</b><span>who claimed what, when</span></div>
+      <div class="kv" data-fx="rise@1+6.2"><b style="width:165px">reviews</b><span>every verdict</span></div>
+      <div class="kv" data-fx="rise@1+6.8"><b style="width:165px">submissions</b><span>files, outcome, score</span></div>
+      <div class="kv" data-fx="rise@2+7.0"><b style="width:165px">evals</b><span>score per merge</span></div>
+      <div class="kv" data-fx="rise@3+0.4"><b style="width:165px">incidents</b><span>tripwire hits</span></div>
+      <div class="kv" data-fx="rise@4+0.4"><b style="width:165px">judgments</b><span>judge labels</span></div>
+    </div>
+  </div>
+  <div class="card" style="left:700px;top:215px;width:540px;height:675px;padding:0" data-fx="rise@2">
+    <div class="hd">report.html &middot; example numbers</div>
+    <div style="padding:22px 26px;display:grid;grid-template-columns:1fr 1fr;gap:14px">
+      <div class="tile" data-fx="pop@2+2.4"><b>86%</b><span>merge rate</span></div>
+      <div class="tile" data-fx="pop@2+3.3"><b>410k</b><span>tokens per merge</span></div>
+      <div class="tile" data-fx="pop@2+4.4"><b>4.2 min</b><span>time to merge</span></div>
+      <div class="tile" data-fx="pop@2+5.4"><b>92%</b><span>questions answered</span></div>
+    </div>
+    <svg class="abs" style="left:26px;top:380px" width="488" height="270" viewBox="0 0 488 270" data-fx="fade@2+6.4">
+      <path d="M20 10 V230 H478" fill="none" stroke="#4a5262" stroke-width="2"/><text x="28" y="24">eval score</text><text x="390" y="258">time &rarr;</text>
+      <path class="wire" pathLength="1" style="stroke:var(--amber);stroke-width:5" d="M20 210 H90 V180 H170 V140 H250 V150 H320 V90 H400 V56 H470" data-fx="draw@2+6.6/1.6"/>
+    </svg>
+  </div>
+  <div class="card" style="left:1280px;top:215px;width:520px;height:330px;padding:18px 28px" data-fx="rise@3">
+    <h3>tripwires</h3>
+    <div class="chips red" style="margin-top:14px"><span class="chip sm" style="border-color:currentColor" data-fx="pop@3+3.6">git push</span><span class="chip sm" style="border-color:currentColor" data-fx="pop@3+5.0">reading credentials</span><span class="chip sm" style="border-color:currentColor" data-fx="pop@3+6.4">another agent's files</span></div>
+    <p style="margin-top:18px">Flagged as they happen. A tripwire can also pause the agent.</p>
+  </div>
+  <div class="card" style="left:1280px;top:565px;width:520px;height:155px;padding:18px 28px" data-fx="rise@4"><h3>judge</h3><p>labels transcripts with 14 known failure modes</p></div>
+  <div class="card" style="left:1280px;top:740px;width:520px;height:150px;padding:18px 28px" data-fx="rise@4+3.8"><h3 class="mono" style="font-size:25px">swarm export &lt;run&gt;</h3><p>JSONL files, metrics, a git bundle</p></div>
+</section>
+
+<section class="scene" id="safety">
+  <div class="chap"><b>18</b>Isolation and budgets</div>
+  <h2>Where agents run, and what they may spend</h2>
+  <div class="card" style="left:120px;top:215px;width:800px;height:330px" data-fx="rise@0">
+    <h3>default</h3><p>processes on your machine, one worktree each</p>
+    <div style="margin-top:26px;padding:22px;border:3px dashed #4a5262;border-radius:16px;display:flex;gap:14px;justify-content:center">
+      <span class="box">writer-1<br><span class="mute">worktree</span></span><span class="box">writer-2<br><span class="mute">worktree</span></span><span class="box">checker-1<br><span class="mute">worktree</span></span><span class="box">merge<br><span class="mute">checks</span></span></div>
+  </div>
+  <div class="card" style="left:1000px;top:215px;width:800px;height:330px" data-fx="rise@1">
+    <h3>sandbox <span class="mono mute" style="font-size:21px;font-weight:400">&nbsp;kind = "docker"</span></h3><p data-fx="rise@2">Each sees its own files. Not your home folder, not the others.</p>
+    <div style="margin-top:26px;display:flex;gap:14px;justify-content:center">
+      <span class="box" style="border-color:var(--teal)" data-fx="pop@1+1.4">writer-1<br><span class="teal">container</span></span><span class="box" style="border-color:var(--teal)" data-fx="pop@1+1.7">writer-2<br><span class="teal">container</span></span><span class="box" style="border-color:var(--teal)" data-fx="pop@1+2.0">checker-1<br><span class="teal">container</span></span><span class="box" style="border-color:var(--teal)" data-fx="pop@1+4.2">merge checks<br><span class="teal">container</span></span></div>
+  </div>
+  <div class="card" style="left:120px;top:575px;width:800px;height:315px;padding:0" data-fx="rise@3">
+    <div class="hd">swarm.toml</div>
+    <div class="code" style="padding:18px 28px"><div><span class="k">[limits]</span></div><div data-fx="mark@3+0.9/1">max_turns = 20 <span class="mute">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;# per agent</span></div><div data-fx="mark@3+1.6/1">max_tokens = 2000000</div><div data-fx="mark@3+2.3/1">max_run_usd = 25 <span class="mute">&nbsp;&nbsp;&nbsp;&nbsp;# the whole run</span></div><div data-fx="mark@3+3.0/1.8">max_parallel = 8 <span class="mute">&nbsp;&nbsp;&nbsp;&nbsp;# turns at one time</span></div></div>
+  </div>
+  <div class="card" style="left:1000px;top:575px;width:800px;height:315px" data-fx="rise@4">
+    <h3>one token per agent</h3>
+    <p style="margin-top:16px;color:var(--text)"><span class="green">&check;</span> &nbsp;the board, tasks, submitting work</p>
+    <p style="margin-top:10px;color:var(--text)" data-fx="rise@4+1.8"><span class="red">&times;</span> &nbsp;your controls: stop, approve, speak as you</p>
+    <p style="margin-top:18px">It stops working when the agent is retired.</p>
+  </div>
+</section>
+
+<section class="scene" id="mods">
+  <div class="chap"><b>19</b>Mods</div>
+  <h2>Rules of your own</h2>
+  <div class="card" style="left:120px;top:215px;width:860px;height:675px;padding:0" data-fx="rise@0">
+    <div class="hd">mods/standup.py &middot; shortened</div>
+    <div class="code" style="padding:16px 28px;font-size:20px;line-height:32px"><div><span class="k">from</span> swarm <span class="k">import</span> mods</div><div> </div><div data-fx="mark@2+2.4/1.6"><span class="k">@mods.command</span>(<span class="s">"standup"</span>, usage=<span class="s">'standup "&lt;text&gt;"'</span>)</div><div data-fx="mark@2+2.4/1.6"><span class="k">def</span> standup(ctl, me, args):</div><div data-fx="mark@2+2.4/1.6">    ctl.db.x(<span class="s">"INSERT INTO standups ..."</span>, me, text)</div><div data-fx="mark@2+2.4/1.6">    <span class="k">return</span> <span class="s">"standup recorded"</span></div><div> </div><div><span class="k">@mods.kickoff</span></div><div><span class="k">def</span> rules(ctl, spec):</div><div>    <span class="k">return</span> <span class="s">"- Every 3 turns, record a standup."</span></div><div> </div><div data-fx="mark@2+4.0/1"><span class="k">@mods.metrics</span></div><div data-fx="mark@2+4.0/1"><span class="k">def</span> count(db):</div><div data-fx="mark@2+4.0/1">    <span class="k">return</span> {<span class="s">"standups"</span>: db.val(<span class="s">"SELECT COUNT(*) ..."</span>)}</div><div> </div><div data-fx="mark@2+5.0/1.4"><span class="k">@mods.panel</span>(<span class="s">"standups"</span>, title=<span class="s">"Standups"</span>)</div><div data-fx="mark@2+5.0/1.4"><span class="k">def</span> panel(ctl): ...</div></div>
+  </div>
+  <div class="term" style="left:1040px;top:215px;width:760px;height:120px" data-fx="rise@0+3.2">
+    <div class="body" style="font-size:22px;padding:18px 28px;line-height:1.6"><div><span class="k blue">[run]</span></div><div>mods = [<span class="green">"mods/standup.py"</span>]</div></div>
+  </div>
+  <div class="card" style="left:1040px;top:355px;width:760px;height:245px;padding:18px 28px" data-fx="rise@1 glow@3/~">
+    <h3>choices picked by name</h3>
+    <div class="chips" style="margin-top:14px"><span class="chip sm" data-fx="pop@1+1.2">a harness</span><span class="chip sm" data-fx="pop@1+2.2">how tasks are handed out</span><span class="chip sm" data-fx="pop@1+3.6">a decision rule</span><span class="chip sm" data-fx="pop@1+4.5">a stop rule</span><span class="chip sm" data-fx="pop@1+5.3">a merge check</span></div>
+  </div>
+  <div class="card" style="left:1040px;top:620px;width:760px;height:270px;padding:18px 28px" data-fx="rise@2 glow@3/~">
+    <h3>parts that are always on</h3>
+    <div class="chips" style="margin-top:14px"><span class="chip sm" data-fx="pop@2+1.4">reactions to events</span><span class="chip sm" data-fx="pop@2+2.6">agent commands</span><span class="chip sm" data-fx="pop@2+4.0">metrics</span><span class="chip sm" data-fx="pop@2+5.0">a dashboard tab</span><span class="chip sm" data-fx="pop@2+5.4">prompt text</span><span class="chip sm" data-fx="pop@2+5.8">tables</span></div>
+    <p style="margin-top:20px">Only in the runs that name the mod.</p>
+  </div>
+</section>
+
+<section class="scene" id="uses">
+  <div class="chap"><b>20</b>Uses</div>
+  <h2>What you can do with it</h2>
+  <div class="card" style="left:120px;top:215px;width:810px;height:320px" data-fx="rise@1 glow@1/~">
+    <h3>Put a team on a real job</h3><p>with checks you choose, and your base branch untouched</p>
+    <div class="chips"><span class="chip" data-fx="pop@1+1.9">a code base</span><span class="chip" data-fx="pop@1+3.2">a guide</span><span class="chip" data-fx="pop@1+4.2">a data set</span><span class="chip" data-fx="pop@1+5.3">a research question</span></div>
+    <p style="margin-top:26px">Review, a test command, a score or a judge decides what lands.</p>
+  </div>
+  <div class="card" style="left:990px;top:215px;width:810px;height:320px" data-fx="rise@2 glow@2/~">
+    <h3>Compare ways of working</h3><p>on the same task, with repeats</p>
+    <div class="chips"><span class="chip" data-fx="pop@2+1.7">models</span><span class="chip" data-fx="pop@2+2.4">team sizes</span><span class="chip" data-fx="pop@2+3.3">organizations</span><span class="chip" data-fx="pop@2+4.2">rules</span></div>
+    <p style="margin-top:26px">A study runs every variant several times and compares them.</p>
+  </div>
+  <div class="card" style="left:120px;top:565px;width:810px;height:325px" data-fx="rise@3 glow@3/~">
+    <h3>Study how agents behave together</h3><p>from the full trace of every run</p>
+    <div class="chips"><span class="chip" data-fx="pop@3+2.2">who talks to whom</span><span class="chip" data-fx="pop@3+3.4">where work gets stuck</span><span class="chip" data-fx="pop@3+4.7">what goes wrong</span></div>
+    <p style="margin-top:26px">Replay, message flow, tripwires and judge labels.</p>
+  </div>
+  <div class="card" style="left:990px;top:565px;width:810px;height:325px" data-fx="rise@4 glow@4/~">
+    <h3>Scale up</h3>
+    <div style="display:flex;align-items:baseline;gap:20px;margin-top:6px" data-fx="rise@4+1.0"><span class="amber" style="font-size:110px;font-weight:800;letter-spacing:-.03em;line-height:1.1">300</span><span style="font-size:26px;color:var(--mute)">scripted agents, one laptop</span></div>
+    <p data-fx="rise@4+4.6">With real models: your provider's rate limits, and your budget.</p>
+  </div>
+</section>
+
+<section class="scene" id="limits">
+  <div class="chap"><b>21</b>Limits</div>
+  <h2>Limits to know</h2>
+  <div class="card" style="left:120px;top:340px;width:390px;height:270px" data-fx="rise@0+1.2"><h3>One machine</h3><p style="margin-top:12px;font-size:25px">Containers isolate agents, but every one runs on this computer.</p></div>
+  <div class="card" style="left:550px;top:340px;width:390px;height:270px" data-fx="rise@0+3.2"><h3>One manager each</h3><p style="margin-top:12px;font-size:25px">Reporting lines form a tree. Matrix organizations are not modelled.</p></div>
+  <div class="card" style="left:980px;top:340px;width:390px;height:270px" data-fx="rise@0+5.2"><h3>Fixed options</h3><p style="margin-top:12px;font-size:25px">A group decision chooses between options. It is not a free-form debate.</p></div>
+  <div class="card" style="left:1410px;top:340px;width:390px;height:270px" data-fx="rise@1"><h3>Dollar budgets</h3><p style="margin-top:12px;font-size:25px">Claude Code agents only. Codex reports tokens, not cost.</p></div>
+</section>
+
+<section class="scene" id="recap">
+  <div class="chap"><b>22</b>In short</div>
+  <h2>From one file to a recorded run</h2>
+  <div id="steps"></div>
+  <div class="term" style="left:120px;top:575px;width:1680px;height:232px" data-fx="rise@4+2.0">
+    <div class="top"><i></i><i></i><i></i><span>start here</span></div>
+    <div class="body" style="padding:20px 30px">
+      <div><span class="pr">$</span>uv run swarm serve swarm.toml <span class="mute">&nbsp;# one run, with its dashboard</span></div>
+      <div><span class="pr">$</span>uv run swarm hub <span class="mute">&nbsp;# one page for every project and run</span></div>
+      <div><span class="pr">$</span>uv run swarm mcp <span class="mute">&nbsp;# the controls, for Claude Code and Codex</span></div>
+    </div>
+  </div>
+</section>
+
+<div id="caps"></div>
+<div id="bar"></div>
+
+<script src="timings.js"></script>
+<script src="../stage.js"></script>
+<script>
+const fade = (el, id, i, a, b) => track(el, [[at(id, i, a), { opacity: 0 }], [at(id, i, a + .5), { opacity: 1 }], ...(b == null ? [] : [[at(id, b[0], b[1]), { opacity: 1 }], [at(id, b[0], b[1] + .5), { opacity: 0 }]])]);
+
+// ---- title: the swarm around its controller
+{
+  const g = $('#title svg'), cx = 1400, cy = 480, n = 14;
+  for (let k = 0; k < n; k++) {
+    const r = k % 2 ? 300 : 205, a = k / n * 2 * Math.PI - Math.PI / 2, x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    svg(g, 'path', { class: 'wire', pathLength: 1, d: `M${cx} ${cy} L${x} ${y}`, 'data-fx': `draw@1+${(0.2 + k * 0.12).toFixed(2)}/0.6` });
+    for (const when of [3.2 + k * 0.33, 8.4 + ((k * 5) % n) * 0.12]) {
+      const p = svg(g, 'circle', { cx: x, cy: y, r: 6, fill: '#eceae4' }), t = at('title', 1, when);
+      track(p, [[t - .01, { opacity: 0, transform: 'none' }], [t, { opacity: 1, transform: 'none' }], [t + .9, { opacity: 1, transform: `translate(${cx - x}px,${cy - y}px)` }], [t + 1, { opacity: 0, transform: `translate(${cx - x}px,${cy - y}px)` }]]);
+    }
+    svg(g, 'circle', { class: 'n', cx: x, cy: y, r: 17, fill: k % 3 == 2 ? 'var(--teal)' : 'var(--amber)', 'data-fx': `pop@1+${(0.5 + k * 0.12).toFixed(2)}` });
+  }
+  svg(g, 'circle', { class: 'n', cx, cy, r: 46, fill: 'var(--blue)', 'data-fx': 'pop@0+0.4' });
+}
+// ---- what: wires from the controller to its parts
+{
+  const g = $('#what svg');
+  [[790, 620, 335, '2+0.5'], [790, 620, 545, '2+1.9'], [790, 620, 755, '2+3.0'], [1130, 1300, 335, '3+0.1'], [1130, 1300, 545, '3+2.4'], [1130, 1300, 755, '3+5.6']]
+    .forEach(([x1, x2, y, cue]) => svg(g, 'path', { class: 'wire', pathLength: 1, d: `M${x1} 545 L${x2} ${y}`, 'data-fx': `draw@${cue}/0.7` }));
+  for (let k = 0; k < 6; k++) html($('#what-agents'), `<span class="${k < 4 ? 'amber' : 'teal'}" style="display:inline-block" data-fx="pop@1+${(2.3 + k * 0.12).toFixed(2)}"><span class="dot" style="margin:0 7px;width:22px;height:22px"></span></span>`);
+}
+// ---- agents: one row per agent
+{
+  const names = ['writer-1', 'writer-2', 'writer-3', 'writer-4', 'checker-1', 'checker-2'], g = $('#agents svg');
+  names.forEach((nm, k) => {
+    const y = 222 + k * 112, codex = k > 3;
+    svg(g, 'path', { class: 'wire', pathLength: 1, d: `M500 325 C560 325 560 ${y + 48} 620 ${y + 48}`, 'data-fx': `draw@0+${(0.5 + k * 0.1).toFixed(2)}/0.6` });
+    html($('#agent-rows'), `<div class="row" style="top:${y}px" data-fx="rise@0+${(0.8 + k * 0.1).toFixed(2)}">
+      <span class="name"><span class="${codex ? 'teal' : 'amber'}"><span class="dot"></span></span>${nm}</span>
+      <span class="pill ${codex ? 'teal' : 'amber'}" data-fx="pop@1+${codex ? 3.2 : 1.6}">${codex ? 'codex exec' : 'claude -p'}</span>
+      <span class="wt" data-fx="rise@2+${(1.2 + k * 0.12).toFixed(2)}">.swarm/guide/worktrees/${nm}<br>branch swarm/guide/${nm}</span></div>`);
+  });
+}
+// ---- turns: who runs when
+{
+  const lanes = ['writer-1', 'writer-2', 'writer-3', 'checker-1'];
+  const blocks = [[0, 150, 130, 'teal', '1+4.8'], [1, 320, 120, 'amber', '1+3.3'], [3, 430, 150, 'green', '1+6.7'], [0, 760, 120, 'amber', '1+3.7'], [2, 860, 130, 'green', '1+7.1'],
+    [3, 700, 60, 'red', '3+0.5'], [3, 790, 60, 'red', '3+1.5'], [3, 880, 60, 'red', '3+2.6']];
+  const idle = [[0, 330], [1, 520], [2, 250], [3, 240]];
+  lanes.forEach((nm, k) => {
+    const el = html($('#lanes'), `<div class="lane" style="top:${282 + k * 118}px"><b>${nm}</b>
+      <span class="blk" style="left:0;width:${130 + k * 14}px;background:var(--blue)" data-fx="growx@0+${(0.7 + k * 0.15).toFixed(2)}/0.9"></span></div>`);
+    blocks.filter(b => b[0] == k).forEach(([, x, w, c, cue]) => html(el, `<span class="blk" style="left:${x}px;width:${w}px;background:var(--${c})" data-fx="growx@${cue}/0.5"></span>`));
+    idle.filter(b => b[0] == k).forEach(([, x]) => html(el, `<span class="idle" style="left:${x}px" data-fx="fade@2+${(0.1 + k * 0.15).toFixed(2)}">idle</span>`));
+    if (k == 3) html(el, `<span class="idle red" style="left:955px;color:var(--red)" data-fx="fade@3+3.8">paused</span>`);
+  });
+}
+// ---- tasks: a task crosses the wall, and a dependency opens
+track($('#mover'), [[at('tasks', 0, .2), { opacity: 0, transform: 'none' }], [at('tasks', 0, .8), { opacity: 1, transform: 'none' }], [at('tasks', 1, .5), { opacity: 1, transform: 'none' }],
+  [at('tasks', 1, 1.2), { opacity: 1, transform: 'translateX(270px)' }], [at('tasks', 1, 2.5), { opacity: 1, transform: 'translateX(270px)' }], [at('tasks', 1, 3.2), { opacity: 1, transform: 'translateX(540px)' }]]);
+fade($('#dep-ok'), 'tasks', 2, 1.8); fade($('#dep-open'), 'tasks', 2, 2.4);
+track($('#dep-wait'), [[at('tasks', 2, 2.4), { opacity: 1 }], [at('tasks', 2, 2.8), { opacity: 0 }]]);
+// ---- board: a question gets its answer
+track($('#q-open'), [[at('board', 2, 5.0), { opacity: 1 }], [at('board', 2, 5.4), { opacity: 0 }]]);
+fade($('#q-done'), 'board', 2, 5.0);
+// ---- merge: one submission passes, one is sent back
+{
+  const X = v => ({ transform: `translateX(${v}px)` }), on = { opacity: 1 }, off = { opacity: 0 }, m = (i, p) => at('merge', i, p);
+  track($('#tok1'), [[m(0, .5), { ...off, ...X(0) }], [m(0, .9), { ...on, ...X(0) }], [m(1, .2), { ...on, ...X(0) }], [m(1, 1.0), { ...on, ...X(420) }], [m(2, .2), { ...on, ...X(420) }],
+    [m(2, 1.0), { ...on, ...X(870) }], [m(3, .3), { ...on, ...X(870) }], [m(3, 1.2), { ...on, ...X(1350) }]]);
+  track($('#tok2'), [[m(3, 3.0), { ...off, ...X(0) }], [m(3, 3.3), { ...on, ...X(0) }], [m(3, 4.1), { ...on, ...X(870) }], [m(3, 4.6), { ...on, ...X(870) }], [m(3, 5.6), { ...on, ...X(0) }], [m(4, 0), { ...on, ...X(0) }], [m(4, .6), { ...off, ...X(0) }]]);
+}
+// ---- org: three shapes
+{
+  const g = $('#org svg');
+  const shape = (x0, plus, levels) => {
+    const pos = levels.map((n, l) => Array.from({ length: n }, (_, i) => [x0 + 260 + (i - (n - 1) / 2) * (n > 3 ? 72 : 150), 330 + l * 80 + (levels.length == 1 ? 80 : levels.length == 2 ? 30 : 0)]));
+    pos.forEach((row, l) => row.forEach(([x, y], i) => {
+      if (l) { const [px, py] = pos[l - 1][Math.floor(i * pos[l - 1].length / row.length)]; svg(g, 'path', { class: 'wire', pathLength: 1, d: `M${px} ${py} L${x} ${y}`, 'data-fx': `draw@1+${(plus + .5 + l * .25).toFixed(2)}/0.5` }); }
+    }));
+    pos.forEach((row, l) => row.forEach(([x, y], i) => svg(g, 'circle', { class: 'n', cx: x, cy: y, r: 16, fill: l < levels.length - 1 ? 'var(--blue)' : 'var(--amber)', 'data-fx': `pop@1+${(plus + .3 + l * .25 + i * .04).toFixed(2)}` })));
+  };
+  shape(120, 0.4, [6]); shape(700, 1.2, [1, 6]); shape(1280, 2.2, [1, 3, 6]);
+}
+// ---- protocols: a vote that moves after debate
+{
+  const S = v => ({ transform: `scaleX(${v})` }), o = (i, p) => at('protocols', i, p);
+  track($('#v1'), [[o(1, 2.0), S(0)], [o(1, 2.8), S(.5)], [o(2, 4.2), S(.5)], [o(2, 5.0), S(.83)]]);
+  track($('#v2'), [[o(1, 2.0), S(0)], [o(1, 2.8), S(.5)], [o(2, 4.2), S(.5)], [o(2, 5.0), S(.17)]]);
+  fade($('#r1'), 'protocols', 2, 1.4, [2, 4.0]); fade($('#r2'), 'protocols', 2, 4.4);
+}
+// ---- watch: through the dashboard's tabs
+fade($('#i-project'), 'watch', 1, -.3, [2, -.3]); fade($('#i-replay'), 'watch', 2, -.3, [3, -.3]); fade($('#i-org'), 'watch', 3, -.3, [4, -.3]);
+// ---- fork: the checkpoints along the run
+[340, 600, 860, 1120, 1380].forEach((x, k) => {
+  svg($('#cps'), 'circle', { class: 'n', cx: x, cy: 100, r: 11, fill: k ? '#9aa1ad' : 'var(--amber)', 'data-fx': `pop@0+${(0.6 + k * 0.2).toFixed(1)}` });
+  svg($('#cps'), 'text', { x: x - 34, y: 62, 'data-fx': `fade@0+${(0.6 + k * 0.2).toFixed(1)}` }).textContent = `${(k + 1) * 5} min`;
+});
+// ---- study: keys, and a study's grid of runs
+{
+  ['agents.writer.count', 'agents.writer.model', 'org.claim', 'org.comms', 'org.review_by', 'decide.rule', 'decide.rounds', 'merge.required_reviews', 'merge.judge', 'notify.policy', 'session.fresh_every', 'sandbox.kind', 'limits.max_parallel']
+    .forEach((k, i) => html($('#keys'), `<span class="chip mono" style="font-size:22px" data-fx="pop@0+${(0.3 + i * 0.3).toFixed(2)}">${k}</span>`));
+  ['flat', 'one manager', 'three levels'].forEach((v, r) => html($('#matrix'), `<div style="display:flex;align-items:center;gap:14px;margin-bottom:18px;font-size:25px"><span style="width:210px">${v}</span>` +
+    [0, 1, 2].map(c => `<span style="width:150px;height:76px;border-radius:10px;background:var(--panel2);border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:21px;color:var(--mute)" data-fx="pop@1+${(1.2 + (r * 3 + c) * 0.3).toFixed(2)}">run ${c + 1}</span>`).join('') + '</div>'));
+}
+// ---- recap: the five steps
+[['Describe it', 'the work and the team, in swarm.toml'], ['Agents start', 'headless sessions, one worktree each'], ['They coordinate', 'tasks, the board, your organization'], ['Work is checked', 'review, gate, integration branch'], ['All of it is kept', 'compare, fork, run it again']]
+  .forEach(([h, p], i) => html($('#steps'), `<div class="card" style="left:${120 + i * 340}px;top:240px;width:320px;height:262px" data-fx="rise@${i} glow@${i}/~">
+    <div class="amber mono" style="font-size:44px;font-weight:700;margin-bottom:26px">${i + 1}</div><h3>${h}</h3><p style="margin-top:8px">${p}</p></div>`));
+
+start();
+</script>
+</body>
+</html>

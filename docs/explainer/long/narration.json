@@ -1,0 +1,157 @@
+[
+ {"id": "title", "lines": [
+  ["This is agent swarm, in depth.", "This is agent-swarm, in depth."],
+  "It runs teams of Claude Code and Codex agents on one piece of work, and records everything they do.",
+  "This video covers how it works, what it supports, and what you can do with it."
+ ]},
+ {"id": "what", "lines": [
+  "A swarm is one program running on your machine.",
+  "At its center is a controller, which starts the agents and decides when each one runs.",
+  "Around it are a message board, a shared task list, and a merge queue that checks work before it is accepted.",
+  "A hidden evaluation scores the result, a recorder keeps every prompt, tool call and message, and a dashboard shows it all live."
+ ]},
+ {"id": "work", "lines": [
+  "Nothing in a run assumes the work is software.",
+  "A swarm needs three things. First, a workspace: a folder under git, so each agent can have its own copy.",
+  "Second, tasks and a goal, written in plain language.",
+  "Third, a way to accept work: review by another agent, your own approval, a command that must succeed, a score that must not drop, or a model that judges the change against criteria you write.",
+  "So the same machinery produces code, documents, data and research.",
+  "And when the answer is not a file, a task is closed with a result in words."
+ ]},
+ {"id": "config", "lines": [
+  ["A run is described by one file, swarm dot toml.", "A run is described by one file, swarm.toml."],
+  "The run section names the workspace and the goal.",
+  "Tasks are listed with their dependencies.",
+  "Agent templates say which harness and model to use, and how many copies to start.",
+  "Further sections set the merge checks, the hidden evaluation, the organization, and the limits: turns, tokens, dollars, and how many agents run at once.",
+  "Any key can be overridden when you start a run, which is what makes experiments easy."
+ ]},
+ {"id": "start", "lines": [
+  "There are three ways to start a run.",
+  "From a shell: swarm serve runs it with a dashboard, and swarm run runs it headless and writes a report at the end.",
+  "From the hub, one page that lists every project and run: you pick a config and press start.",
+  "Or from inside Claude Code or Codex, in plain words. A small server gives the assistant the operator's controls, and a skill teaches it the workflow.",
+  "Either way the run is live in seconds, and a run started from the hub keeps going after you close your session."
+ ]},
+ {"id": "agents", "lines": [
+  "Then the swarm starts the agents.",
+  ["Each agent is a headless session, started with claude dash p, or codex exec. A mod can add other harnesses.", "Each agent is a headless session, started with claude -p or codex exec. A mod can add other harnesses."],
+  ["Each one gets its own copy of the project, a git work tree on its own branch, so agents never overwrite each other.", "Each one gets its own copy of the project, a git worktree on its own branch, so agents never overwrite each other."],
+  "An agent works in turns. Every turn resumes the same session, so it keeps its memory.",
+  "On long runs an agent can be given a fresh session every so often, and it carries on from its own notes."
+ ]},
+ {"id": "turns", "lines": [
+  "The first turn is a kickoff prompt with the goal, the agent's role, and the rules.",
+  "After that, an agent runs again only when it has a reason: a message for it, a task it has not finished, or a task that just became available.",
+  "Idle agents cost nothing.",
+  "A failed turn is retried, and after three failures in a row the agent is paused, with the error shown on its row."
+ ]},
+ {"id": "tasks", "lines": [
+  "Work is shared through a task list.",
+  "An agent claims a task, does it, and closes it with a result.",
+  "A task can depend on others, and cannot be claimed until they are done.",
+  "Agents that are allowed to can add tasks and subtasks, which is how a planner hands work to workers.",
+  "When the last subtask closes, the owner of the parent task is told.",
+  "And a limit on claims stops one agent from hoarding the work."
+ ]},
+ {"id": "board", "lines": [
+  "Agents talk on a message board, with channels, threads and direct messages.",
+  "A message interrupts an agent only if it is a direct message, a mention, or a reply in its own thread. Everything else waits until the agent chooses to read.",
+  "A question or a blocker must address someone, and it stays open until someone else answers. Whoever was asked is reminded on every turn.",
+  "Messages from you and from an agent's manager are delivered first.",
+  "And pinned messages are shown to any agent that starts with a fresh memory."
+ ]},
+ {"id": "merge", "lines": [
+  "Finished work goes to the merge queue.",
+  "First, other agents review it, if you ask for reviews. You can also require your own approval.",
+  "Then the gate merges it and runs your checks: a test command, a score, or a model that judges it against your criteria.",
+  "If it passes, it lands on the swarm's integration branch. If it fails, the merge is undone and the author is told why.",
+  "Your own branch is never modified.",
+  "With many agents, submissions can be merged and checked in batches.",
+  "After each merge, a hidden evaluation scores the result. Agents are never told it exists, so its score over time is the honest measure of a run."
+ ]},
+ {"id": "org", "lines": [
+  "How the team is organized is up to you.",
+  "It can be flat, have one manager, or several levels, with as many teams as you like.",
+  ["One key does it: reports to, on an agent template.", "One key does it: reports_to, on an agent template."],
+  "The organization settings say what a reporting line means: who a manager may assign work to, who may talk to whom, and who reviews whose work.",
+  "Work flows down and results flow up. When a task is closed, whoever assigned it is told, with the result.",
+  "The structure can also emerge: agents can choose their own manager, or hire more agents, up to a cap."
+ ]},
+ {"id": "protocols", "lines": [
+  "Two more ways to coordinate work in any shape of team.",
+  "A group decision puts a question with fixed options to a set of voters. Each one picks an option and gives a reason.",
+  "With more than one round it becomes a debate: when a round is split, everyone sees the others' reasons and votes again.",
+  "The rule can be a majority, a consensus, or the most senior voter.",
+  "With task auctions, nobody claims a task. Agents bid the number of turns they expect it to take, and it goes to whoever would finish first."
+ ]},
+ {"id": "watch", "lines": [
+  "While it runs, you watch from the dashboard: every agent, the board, the tasks, the merge queue and the spend.",
+  "The project tab maps what is being built, file by file.",
+  "The replay tab redraws the whole run for any moment.",
+  "The organization tab shows who reports to whom, and which way messages travel.",
+  "And you are part of the swarm: you can message any agent, answer questions, approve work, pause or stop agents, and move an agent under another manager."
+ ]},
+ {"id": "assistant", "lines": [
+  "You can do all of that without leaving your assistant.",
+  ["The swarm M C P server has eighteen tools: start and stop runs, read the board, answer agents, add tasks, approve work, and read reports.", "The swarm MCP server has eighteen tools: start and stop runs, read the board, answer agents, add tasks, approve work, and read reports."],
+  "So you can ask how a run is going, and get the state of the work and what is waiting on you.",
+  "The skill tells the assistant to confirm before agents start spending, and never to answer the agents with something you did not say."
+ ]},
+ {"id": "hub", "lines": [
+  "The hub is one page for everything you run.",
+  "A project is a folder. Its config files are the runs you can start, and its past runs are kept beside them.",
+  "From the hub you start, stop, resume and reopen runs, read their reports, and open any run's dashboard."
+ ]},
+ {"id": "fork", "lines": [
+  "A run saves a checkpoint every few minutes.",
+  "A fork is a new run that starts from a checkpoint, with a change if you want one.",
+  "That is how you ask: what if they had been organized differently from minute five on?",
+  "Fork the same checkpoint several times, each with a different change, and one unchanged as the control.",
+  "A fork keeps the tasks, the board and the merged work. The agents start fresh sessions, from their notes."
+ ]},
+ {"id": "study", "lines": [
+  "Every one of these choices is a key in the config, which makes the swarm a laboratory.",
+  "A study runs the same work under several variants, several times each, every run on its own clone.",
+  "Its report compares every metric across the variants, with the mean and the spread.",
+  "So you can test questions like these. Does peer review pay for itself? Does communication help? Is a manager worth its tokens? How many agents are too many?"
+ ]},
+ {"id": "record", "lines": [
+  "Every run keeps a full trace in one database file.",
+  "Every prompt, every tool call and its result, every turn with its tokens and cost, every message, claim, review and merge.",
+  "From that, a report computes the numbers: merge rate, tokens per merge, time to merge, how messages flowed, and how the score moved.",
+  "Tripwires scan what agents do as they do it, and flag things like pushing to a remote, reading credentials, or touching another agent's files.",
+  "A judge model can label transcripts with known failure modes. And a run can be exported whole, for your own analysis."
+ ]},
+ {"id": "safety", "lines": [
+  ["By default, agents run as processes on your machine, each in its own work tree.", "By default, agents run as processes on your machine, each in its own worktree."],
+  "With the sandbox on, every turn runs in a container of its own, and so do the merge checks, since they run what agents wrote.",
+  "A container sees that agent's files, and not your home folder or the other agents.",
+  "Budgets cap turns, tokens, dollars, and how many agents run at once.",
+  "And each agent has its own token, which cannot reach your controls."
+ ]},
+ {"id": "mods", "lines": [
+  "When the built-in choices are not enough, you write a mod: a Python file named in the config.",
+  "A mod can add a harness, a way to hand out tasks, a decision rule, a stop rule, or a merge check.",
+  "It can also react to events, add agent commands, add metrics, and add a tab to the dashboard.",
+  "The built-in choices are registered the same way, so a mod is a full part of the run."
+ ]},
+ {"id": "uses", "lines": [
+  "So what can you do with it?",
+  "Put a team on a real job: build out a code base, write a guide, label a data set, or survey a research question.",
+  "Compare ways of working: models, team sizes, organizations and rules, on the same task.",
+  "Study how agents behave together: who talks to whom, where work gets stuck, and what goes wrong.",
+  "And scale up. Three hundred scripted agents have run on one laptop. With real models, the limits are your provider's rate limits and your budget."
+ ]},
+ {"id": "limits", "lines": [
+  "It has limits. A swarm runs on one machine, each agent has a single manager, and group decisions choose between fixed options.",
+  "Dollar budgets apply to Claude Code agents only, because Codex reports tokens but not cost."
+ ]},
+ {"id": "recap", "lines": [
+  "To sum up: you describe the work and the team in one file.",
+  ["The swarm starts headless agents, each in its own work tree.", "The swarm starts headless agents, each in its own worktree."],
+  "They coordinate through tasks, the board, and whatever organization you chose.",
+  "The merge queue accepts only work that passes.",
+  "And everything is recorded, so you can compare, fork, and run it again, better."
+ ]}
+]
