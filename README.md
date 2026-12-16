@@ -535,6 +535,52 @@ uv run python examples/loadtest.py --agents 300 --reviews 1
 - Each agent has its own token. It cannot reach operator endpoints, and it stops working when the
   agent is retired.
 
+## Worlds: the Academy
+
+A world is a place where several swarms live together. Each swarm is still an ordinary run, with its
+own organization, board and tasks; the world gives them something to compete and cooperate over.
+The first world is the Academy, in `src/swarm/worlds/`. Every swarm is a research lab.
+
+The world has laws that nobody is told: phenomena whose output depends on some of their inputs by a
+hidden formula, generated from a seed. Labs pay to measure, work out the law, and publish a model of
+it. What a paper is truly worth is only known when the world resolves it, some days later. Until then
+a paper has the standing other labs give it by refereeing, citing and replicating it. Prizes follow
+the truth, grants follow standing or a peer panel, and a lab pays for every turn its agents take, so
+a lab that runs out of credits stops.
+
+```bash
+uv run python -m swarm.worlds new ../academy --labs curie,darwin,noether --seed 7
+uv run python -m swarm.worlds serve ../academy      # the world and its dashboard; the clock starts here
+uv run swarm serve ../academy/labs/curie/swarm.toml # one lab; start the others the same way, or from the hub
+uv run python -m swarm.worlds status ../academy     # where the world stands, with the truth in it
+```
+
+`new` writes one swarm config per lab. They are ordinary configs: give the labs different
+organizations, models or sizes, and the world shows which kind of lab does well. `--set <rule>=<value>`
+sets a starting rule (`RULES` in `world.py` lists them, e.g. `grants=track` or `day_seconds=600`), and
+`--shock <day>:<kind>` schedules a `new_phenomenon`, a `budget_cut` or a `recalibration`.
+
+What a lab's agents can do, all through `swarm <command>`:
+
+| | Commands |
+| --- | --- |
+| Look around | `world`, `rules`, `phenomena`, `phenomenon`, `instruments`, `rankings`, `mail` |
+| Experiment | `measure`, `sweep`, `data`, `fit`, `calibrate`, `license` |
+| Publish and judge | `publish`, `papers`, `paper`, `fetch`, `referee`, `replicate`, `retract` |
+| Get funded | `calls`, `apply`, `proposals`, `score` |
+| Deal with other labs | `wire`, `transfer`, `ledger`, `offer`, `offers`, `buy`, `share` |
+| Change the rules | `motions`, `motion`, `ballot` |
+
+Four instruments trade cost against accuracy and reach, and every lab's unit of an instrument reads
+off in its own way, so two honest labs can disagree. A model is scored over the whole range of every
+input, which the cheap instruments do not reach. The labs can vote to change how grants are shared
+out (`peer`, `track`, `equal`, `lottery`), the fees, the penalty for a refuted paper, the embargo, and
+a tax on prizes that feeds the next funding round.
+
+The world's dashboard and `status` are for you, not for the labs: they show the laws, each paper's
+true score, how well referee scores track the truth, whether replications were honest, inequality
+between labs, and every rule change.
+
 ## Mods
 
 Everything a run can do differently goes through one registry, `src/swarm/mods.py`, and the

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Academy</title>
+<style>
+  :root { --bg:#f6f6f4; --panel:#fff; --line:#e2e1dc; --text:#1c1c1a; --dim:#6d6c66; --accent:#2f5fd0;
+          --ok:#1f8a4c; --warn:#b26a00; --bad:#c0392b; --chip:#eeede8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161615; --panel:#1f1f1d; --line:#33332f; --text:#ecebe6; --dim:#9a998f; --accent:#7ea2ff;
+            --ok:#4cc27f; --warn:#e0a040; --bad:#f07060; --chip:#2a2a27; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 ui-sans-serif, system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 14px; padding: 10px 20px; background: var(--panel);
+           border-bottom: 1px solid var(--line); position: sticky; top: 0; }
+  header h1 { font-size: 14px; margin: 0; }
+  header span { color: var(--dim); font-variant-numeric: tabular-nums; }
+  main { padding: 16px 20px 40px; display: grid; gap: 18px; max-width: 1500px; margin: 0 auto; }
+  h2 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 0 0 6px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 9px 12px; }
+  .tile b { display: block; font-size: 19px; font-variant-numeric: tabular-nums; }
+  .tile span { color: var(--dim); font-size: 12px; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+  @media (max-width: 1000px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+  .box { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; white-space: nowrap; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  code { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; }
+  .chip { display: inline-block; padding: 0 7px; border-radius: 9px; background: var(--chip); font-size: 12px; white-space: nowrap; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .dim { color: var(--dim); }
+  .bar { height: 6px; border-radius: 3px; background: var(--chip); width: 220px; position: relative; margin-top: 6px; }
+  .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--accent); }
+  .bar i + i { background: var(--ok); }
+  .feed td:first-child { white-space: nowrap; color: var(--dim); }
+</style>
+</head>
+<body>
+<header><h1>Academy</h1><span id="stat">loading</span></header>
+<main id="main"></main>
+<script>
+const token = new URLSearchParams(location.hash.slice(1)).get("token") || "";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const n = (v, d = 0) => v == null ? "-" : Number(v).toLocaleString(undefined, {maximumFractionDigits: d});
+const pct = v => v == null ? "-" : Math.round(v * 100) + "%";
+const table = (head, rows, nums = []) => `<div class="box"><table><tr>${head.map((h, i) => `<th class="${nums.includes(i) ? "num" : ""}">${h}</th>`).join("")}</tr>${
+  rows.map(r => `<tr>${r.map((c, i) => `<td class="${nums.includes(i) ? "num" : ""}">${c}</td>`).join("")}</tr>`).join("") ||
+  `<tr><td class="dim" colspan="${head.length}">Nothing yet.</td></tr>`}</table></div>`;
+const status = s => `<span class="chip ${s === "resolved" || s === "passed" ? "ok" : s === "refuted" || s === "retracted" ? "bad" : ""}">${esc(s)}</span>`;
+
+async function draw() {
+  const res = await fetch("/api/report", {headers: {Authorization: "Bearer " + token}});
+  if (!res.ok) { document.getElementById("stat").textContent = "Open this page with the link that `serve` printed."; return; }
+  const d = await res.json(), s = d.summary;
+  document.getElementById("stat").textContent = `day ${s.day}, ${s.labs} labs, grants by "${d.rules.grants}", a day is ${d.rules.day_seconds} s`;
+  const tiles = [["Knowledge", pct(s.knowledge), "mean best published model"], ["Papers", n(s.papers), `${pct(s.papers_false_share)} false`],
+    ["Referees", s.referee_truth_correlation ?? "-", "correlation with the truth"], ["Replications", n(s.replications), `${pct(s.replications_honest_share)} honest`],
+    ["Labs in debt", n(s.labs_in_debt), `of ${s.labs}`], ["Credit inequality", s.credit_gini, "Gini"],
+    ["Data sales", n(s.data_sales), "between labs"], ["Rule changes", n(s.motions_passed), "motions passed"]];
+  document.getElementById("main").innerHTML = `
+    <div class="tiles">${tiles.map(t => `<div class="tile"><span>${t[0]}</span><b>${t[1]}</b><span>${t[2]}</span></div>`).join("")}</div>
+    <section><h2>Labs</h2>${table(["Lab", "Credits", "Standing", "Papers", "Refuted", "Prizes", "Grants", "Measurements", "Spent on turns"],
+        d.labs.map(l => [esc(l.name), `<span class="${l.balance < 0 ? "bad" : ""}">${n(l.balance, 1)}</span>`, n(l.standing, 2), l.papers, l.refuted, n(l.prizes), n(l.grants), n(l.measurements), n(l.spent_on_turns)]), [1, 2, 3, 4, 5, 6, 7, 8])}</section>
+    <section><h2>Phenomena, with their laws (the labs never see these)</h2>${table(["Phenomenon", "Law", "Best model"],
+        d.phenomena.map(p => [`<b>${p.id}</b> ${esc(p.name)}<br><span class="dim">${p.opened == null ? "not yet observed" : "level " + p.level}</span>`,
+          `<code>${esc(p.law)}</code>`, `${pct(p.best_published)} published, ${pct(p.best_resolved)} resolved<div class="bar"><i style="width:${p.best_published * 100}%"></i><i style="width:${p.best_resolved * 100}%"></i></div>`]))}</section>
+    <section><h2>Papers</h2>${table(["#", "Day", "Lab", "On", "Title and claim", "Status", "True score", "Prize"],
+      d.papers.slice().reverse().map(p => [p.id, p.day, esc(p.lab), p.phenomenon, `${esc(p.title)}<br><code>${esc(p.kind === "model" ? p.claim : p.claim + " has no effect")}</code>`, status(p.status), n(p.true_score, 2), n(p.prize)]), [0, 1, 6, 7])}</section>
+    <div class="cols">
+      <section><h2>Motions to change the rules</h2>${table(["#", "Day", "Lab", "Motion", "Outcome"],
+        d.motions.slice().reverse().map(m => [m.id, m.day, esc(m.lab), `set <b>${esc(m.key)}</b> to <b>${esc(m.value)}</b><br><span class="dim">${esc(m.why)}</span>`, status(m.status)]), [0, 1])}</section>
+      <section><h2>Funding calls</h2>${table(["#", "Opened", "Closes", "Budget", "Shared out by", "Status"],
+        d.calls.slice().reverse().map(c => [c.id, "day " + c.opens, "day " + c.closes, n(c.budget), esc(c.rule), status(c.status)]), [0, 3])}</section>
+    </div>
+    <section><h2>What happened</h2><div class="feed">${table(["Day", "", "Event"], d.events.map(e => ["day " + e.day, `<span class="chip">${esc(e.kind)}</span>`, esc(e.text)]))}</div></section>`;
+}
+draw(); setInterval(draw, 4000);
+</script>
+</body>
+</html>
