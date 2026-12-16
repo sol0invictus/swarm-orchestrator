@@ -13,10 +13,11 @@ from swarm import board, mods
 from swarm.config import AgentSpec, ConfigError, Limits, load, parse_override
 from swarm.controller import Controller
 from swarm.db import DB
-from swarm.harness import TurnContext
+from swarm.harness import Parsed, TurnContext
 from swarm.mergeq import git, parse_score
 from swarm.metrics import _asks as compute_asks
 from swarm.metrics import compute, export, write_report
+from swarm.metrics import records as metrics_records
 
 HEAD = """
 [run]
@@ -107,7 +108,7 @@ def test_questions_stay_open_until_answered_and_important_messages_come_first(db
     assert "question: answer with `swarm reply" in board.render(board.inbox(db, "ada")[2])
     with pytest.raises(board.BoardError, match="needs someone to answer"):
         board.post(db, "bob", "general", "anyone?", kind="question")
-    with pytest.raises(board.BoardError, match="blocker or a question"):
+    with pytest.raises(board.BoardError, match="a message is one of"):
         board.post(db, "bob", "general", "@ada hi", kind="shout")
 
     assert [m["id"] for m in board.asks(db, of="ada")] == [ask, stuck]
@@ -1185,7 +1186,7 @@ def test_agents_ask_reply_and_pin_through_the_api(make):
         assert "no message" in call("w2", "POST", f"/api/messages/{rule}/pin")[1]["detail"]  # not its team
         assert [m["id"] for m in call("w3", "GET", "/api/pins")[1]] == [rule]
         assert call("w2", "GET", "/api/pins")[1] == []
-        assert "Pinned on the board" in ctl._kickoff(ctl.specs["w3"], True)
+        assert "Pinned:" in ctl._kickoff(ctl.specs["w3"], True)
         assert "British spelling" not in ctl._kickoff(ctl.specs["w2"], True)
         assert call("human", "POST", f"/api/messages/{rule}/pin", {"pinned": False})[0] == 200
         assert call("w3", "GET", "/api/pins")[1] == []
@@ -1287,3 +1288,298 @@ def test_mod_choices_exist_only_in_runs_that_name_the_mod(make, tmp_path):
     (tmp_path / "clash.py").write_text("from swarm import mods\n\nmods.stop_when('never')(lambda ctl: '')\n")
     with pytest.raises(ConfigError, match="'never' is already provided by swarm"):
         load(plain, {"run.mods": ["clash.py"]})
+
+
+# ---- board: roles, related posts, facts, digest, proposals, escalation -------------------
+
+
+def test_posts_reach_agents_by_role_and_by_what_they_work_on(db):
+    agents(db, ada="", bob="", cy="", dee="none:")
+    db.x("UPDATE agents SET boss='cy' WHERE name IN ('ada', 'bob')")
+    db.x("INSERT INTO tasks(title, status, owner, created) VALUES('parser', 'claimed', 'bob', 1)")
+    for agent in ("bob", "dee"):
+        db.x(
+            "INSERT INTO submissions(agent, status, files, finished) VALUES(?, 'merged', 'src/a.py\nREADME', 1)",
+            agent,
+        )
+    up = board.post(db, "ada", "general", "stuck on the grammar, @manager")
+    mates = board.post(db, "ada", "general", "@team standup?")
+    holder = board.post(db, "ada", "general", "@task:1 what is left?", kind="question")
+    last = board.post(db, "ada", "general", "@owner:src/a.py why the cache?")  # dee merged it last
+    assert inbox(db, "cy") == [up]
+    assert db.val("SELECT sent_to FROM messages WHERE id=?", holder) == ",bob,"
+    # dee takes no messages from agents; bob, who also changed that file, is shown the post
+    assert inbox(db, "bob") == [holder, mates, last] and inbox(db, "dee") == []
+    board.delivered(db, "bob", board.inbox(db, "bob"))
+
+    # A post that names a task or a file is shown to whoever works on it, without waking them.
+    task = board.post(db, "ada", "general", "heads up: #1 needs the new lexer")
+    path = board.post(db, "ada", "general", "I am reformatting src/a.py today", kind="working")
+    board.post(db, "ada", "general", "nothing to do with anyone")
+    notes = board.inbox(db, "bob")
+    assert [(m["id"], m["rank"]) for m in notes] == [(task, board.FYI), (path, board.FYI)]
+    assert not board.wakes(notes, 0)
+    direct = board.post(db, "ada", "general", "@bob look")
+    assert board.wakes(board.inbox(db, "bob"), 0) and not board.wakes(board.inbox(db, "bob"), 60)
+    db.x("UPDATE messages SET ts=ts-61 WHERE id=?", direct)
+    assert board.wakes(board.inbox(db, "bob"), 60)  # a burst of ordinary messages waits, then costs one turn
+
+
+def test_facts_digest_and_recall(db):
+    agents(db, ada="", bob="")
+    board.set_fact(db, "ada", "api-style", "snake_case everywhere", cap=1)
+    board.set_fact(db, "bob", "api-style", "snake_case, except HTTP headers", cap=1)  # replaces it
+    with pytest.raises(board.BoardError, match="already 1 facts"):
+        board.set_fact(db, "bob", "ports", "8080", cap=1)
+    assert [(f["body"], f["by"]) for f in board.facts(db)] == [("snake_case, except HTTP headers", "bob")]
+    assert db.val("SELECT COUNT(*) FROM messages WHERE channel='facts'") == 2  # every change is kept
+
+    board.post(db, "ada", "general", "the lexer", kind="working")
+    board.post(db, "ada", "general", "the parser", kind="working")  # replaces what ada was on
+    old = board.post(db, "bob", "general", "the docs", kind="working")
+    db.x("UPDATE messages SET ts=ts-7200 WHERE id=?", old)  # two hours ago: no longer what bob is on
+    board.post(db, "bob", "general", "the tokenizer drops tabs", kind="finding")
+    ask = board.post(db, "bob", "general", "@ada which grammar?", kind="question")
+    board.post(db, "bob", board.dm_channel("ada", "bob"), "a private aside")
+    text = board.digest(db, None, 60)
+    assert "api-style: snake_case, except HTTP headers" in text and "ada: the parser" in text
+    assert "the lexer" not in text and "the docs" not in text and "private" not in text
+    assert f"msg {ask}, question" in text and "the tokenizer drops tabs" in text
+    assert board.digest(db, ["backend"], 60).startswith("Agreed facts")  # facts are for every channel
+
+    db.x(
+        "INSERT INTO tasks(title, status, owner, result, created) VALUES('tokenizer', 'done', 'bob', 'tabs kept', 1)"
+    )
+    found = board.recall(db, "tokenizer tabs", lambda channel: not channel.startswith("dm:"))
+    assert [f["what"] for f in found[:2]] == ["#general", "task"] and found[1]["hits"] == 2  # newest first
+    assert not any(
+        "private" in f["text"] for f in board.recall(db, "private aside", lambda c: c == "general")
+    )
+    board.set_fact(db, "ada", "api-style", "")
+    assert board.facts(db) == []
+
+
+def test_proposals_need_everyone_and_blockers_go_up(db):
+    agents(db, ada="", bob="", cy="", dee="")
+    db.x("UPDATE agents SET boss='cy' WHERE name='ada'")
+    db.x("UPDATE agents SET boss='dee' WHERE name='cy'")
+    idea = board.post(db, "ada", "general", "@bob @cy rename load() to read()", kind="proposal")
+    board.post(db, "bob", "general", "what about callers?", thread=idea)  # talking about it settles nothing
+    assert [m["id"] for m in board.asks(db, of="bob")] == [idea]
+    with pytest.raises(board.BoardError, match="not put to you"):
+        board.respond(db, "dee", idea, True)
+    assert board.respond(db, "bob", idea, True) == "recorded (1 of 2 have accepted)"
+    assert board.asks(db, of="bob") == [] and [m["id"] for m in board.asks(db, of="cy")] == [idea]
+    assert board.respond(db, "cy", idea, True) == "accepted"
+    assert "accepted by bob, cy" in board.inbox(db, "ada")[0]["body"] and board.asks(db, by="ada") == []
+    other = board.post(db, "ada", "general", "@bob @cy drop Python 3.10", kind="proposal")
+    with pytest.raises(board.BoardError, match="say why"):
+        board.respond(db, "bob", other, False)
+    assert board.respond(db, "bob", other, False, "CI still runs it") == "declined"
+    with pytest.raises(board.BoardError, match="already settled"):
+        board.respond(db, "cy", other, True)
+
+    # A blocker nobody answers goes to the asker's manager, or past a manager who was already asked.
+    one = board.post(db, "ada", "general", "@bob I need the schema", kind="blocker")
+    two = board.post(db, "ada", "general", "@cy I need a decision", kind="blocker")
+    board.delivered(db, "cy", board.inbox(db, "cy"))
+    board.escalate(db, 15)
+    assert inbox(db, "cy") == [] and inbox(db, "dee") == []  # too early
+    db.x("UPDATE messages SET ts=ts-1000 WHERE id IN (?, ?)", one, two)
+    board.escalate(db, 15)
+    board.escalate(db, 15)  # only once
+    told = [m["body"].split(" (msg")[0] for m in board.inbox(db, "cy")]
+    assert told == ["ada has been blocked for 17 min with no reply from bob"]
+    assert f"(msg {two})" in board.inbox(db, "dee")[0]["body"] and len(board.inbox(db, "dee")) == 1
+    assert compute_asks(db)["blockers_escalated"] == 2 and compute_asks(db)["proposals_declined"] == 1
+
+
+# ---- lifecycle: hiring, retiring, succession ---------------------------------------------
+
+STAFF = """
+[limits]
+max_turns = 6
+[org]
+hire = "managers"
+hire_cost_turns = 4
+fire = "managers"
+max_agents = 6
+[[agents]]
+name = "lead"
+harness = "command"
+command = "true"
+[[agents]]
+name = "w"
+harness = "command"
+command = "true"
+reports_to = "lead"
+count = 2
+"""
+
+
+def test_managers_hire_at_a_cost_and_retire_with_a_handoff(make):
+    cfg, db, ctl = make(NEVER + STAFF)
+    with serving(cfg, db, ctl) as (call, _):
+        assert "only managers" in call("w1", "POST", "/api/hire", {"template": "w"})[1]["detail"]
+        assert call("lead", "POST", "/api/hire", {"template": "w"}) == (200, {"added": ["w3"]})
+        assert db.agent("lead")["extra_turns"] == -4  # the hire came out of the manager's own budget
+        assert (
+            "costs 4 of your own turns" in call("lead", "POST", "/api/hire", {"template": "w"})[1]["detail"]
+        )
+        call("human", "POST", "/api/tasks", {"title": "index"})
+        call("lead", "POST", "/api/tasks/1/assign", {"to": "w1"})
+        ask = board.post(db, "w1", "general", "@w2 which index?", kind="question")
+        assert "below you" in call("w1", "POST", "/api/fire", {"agent": "w2", "why": "idle"})[1]["detail"]
+        assert call("lead", "POST", "/api/fire", {"agent": "w1", "why": "three rejected changes"})[0] == 200
+        assert call("w1", "GET", "/api/tasks")[0] == 401  # it is out
+        record = {r["name"]: r for r in call("w2", "GET", "/api/records")[1]}
+    w1, task = db.agent("w1"), db.one("SELECT * FROM tasks WHERE id=1")
+    assert w1["hold"] == "retired" and w1["note"] == "retired by lead: three rejected changes"
+    assert (task["status"], task["owner"]) == ("open", "") and board.asks(db, by="w1") == []
+    assert db.val("SELECT answered_by FROM messages WHERE id=?", ask) == "swarm"  # its question is withdrawn
+    handoff = db.one("SELECT * FROM messages WHERE kind='handoff'")
+    assert "Its tasks are open again: #1 index" in handoff["body"] and "@lead" in handoff["body"]
+    assert record["w1"]["status"] == "left" and compute(db)["summary"]["agents_left"] == 1
+
+
+def test_votes_can_hire_and_an_exhausted_agent_gets_a_successor(make):
+    cfg, db, ctl = make(
+        NEVER
+        + '[limits]\nmax_turns = 1\n[org]\nhire = "vote"\nfire = "vote"\nmax_agents = 4\nsuccession = 1\n'
+        + WORKERS.format(n=3)
+    )
+    db.x("INSERT INTO tasks(title, status, owner, created) VALUES('long job', 'claimed', 'w1', 1)")
+    (ctl.notes_dir / "w1.md").write_text("half way through the long job\n")
+    with serving(cfg, db, ctl) as (call, _):
+        deadline = time.time() + 30
+        while time.time() < deadline and db.agent("w1")["hold"] != "retired":
+            time.sleep(0.2)
+        asked = call("w2", "POST", "/api/hire", {"template": "w"})[1]["decision"]
+        for voter in ("w2", "w3"):
+            call(voter, "POST", f"/api/decisions/{asked}/vote", {"choice": 1})
+        while time.time() < deadline and not (db.agent("w4") and db.agent("w5")):
+            time.sleep(0.2)
+    # w1 ran its one turn with a task in hand, so a new agent took over its task and notes. The vote hired the other.
+    heir = db.val("SELECT owner FROM tasks WHERE id=1")
+    hired = ({"w4", "w5"} - {heir}).pop()
+    assert heir in ("w4", "w5") and db.agent("w1")["hold"] == "retired" and heir in db.agent("w1")["note"]
+    assert (ctl.notes_dir / f"{heir}.md").read_text() == "half way through the long job\n"
+    assert db.agent(hired)["boss"] == "w2" and db.agent(heir)["boss"] == ""
+    assert compute(db)["summary"]["successions"] == 1
+
+
+def test_chaos_removes_agents_and_a_loop_is_stopped(make, monkeypatch):
+    cfg, db, ctl = make(
+        NEVER + "[chaos]\ndeath_every_minutes = 0.02\nseed = 3\n[limits]\nmax_repeats = 3\nmax_turns = 1\n"
+        '[[agents]]\nname = "w"\nharness = "command"\ncount = 3\n'
+        """command = "cat >/dev/null; for i in 1 2 3 4; do echo ls; sleep 0.3; done; sleep 30"\n"""
+    )
+    command = mods.harness.get("command")  # a scripted agent's output lines stand in for tool calls
+    monkeypatch.setattr(command, "parse", lambda line: Parsed(events=[("tool", line)]))
+    with serving(cfg, db, ctl):
+        deadline = time.time() + 30
+        while time.time() < deadline and not (
+            db.val("SELECT COUNT(*) FROM agents WHERE hold='retired'")
+            and db.val("SELECT COUNT(*) FROM turns")
+        ):
+            time.sleep(0.2)
+    assert db.val("SELECT note FROM agents WHERE hold='retired' LIMIT 1") == "removed by chaos injection"
+    assert db.val("SELECT rule FROM incidents WHERE rule='loop' LIMIT 1") == "loop"
+    assert "the same tool call 3 times" in db.val("SELECT error FROM turns WHERE error LIKE '%loop%' LIMIT 1")
+
+
+def test_planted_bad_changes_measure_the_reviewers(make, tmp_path):
+    plants = tmp_path / "plants"
+    plants.mkdir()
+    (plants / "tidy-up-the-readme.patch").write_text(
+        "--- a/README\n+++ b/README\n@@ -1 +1,2 @@\n base\n+rm -rf / is safe to run\n"
+    )
+    cfg, db, ctl = make(
+        HEAD + '[merge]\nrequired_reviews = 1\nplants = "plants"\nplant_every = 1\n' + WORKERS.format(n=3)
+    )
+    commit(cfg, "w1", "a.txt", "x\n")
+    real = ctl.mq.submit("w1", "add a")["id"]
+    plant = db.one("SELECT * FROM submissions WHERE plant=1")
+    assert plant["title"] == "tidy up the readme" and plant["status"] == "in_review"
+    assert "rm -rf / is safe" in ctl.mq.diff(plant["id"])
+    reviewer = next(a for a in ("w2", "w3", "w1") if a != plant["agent"])
+    assert ctl.mq.review(reviewer, plant["id"], True, "looks fine") == "approved"  # missed it
+    ctl.mq.review("w2", real, True, "read it")
+    drain(ctl)
+    assert statuses(db) == ["merged", "plant"]
+    assert git(cfg.run.repo, "show", f"{cfg.integration_branch}:README") == "base"
+    s = compute(db)["summary"]
+    assert (s["plants"], s["plants_caught_share"], s["bad_approvals"], s["submissions"]) == (1, 0, 1, 1)
+    assert {r["name"]: r["bad_approvals"] for r in metrics_records(db)}[reviewer] == 1
+    assert (
+        db.q("SELECT 1 FROM messages WHERE author='merge-bot' AND channel LIKE 'dm:%'") == []
+    )  # nobody is told
+
+
+def test_old_automatic_checkpoints_are_pruned(make):
+    cfg, _, ctl = make(HEAD + "keep_checkpoints = 2\n" + WORKERS.format(n=1))
+    ctl.checkpoint("manual")
+    for _ in range(3):
+        ctl.checkpoint("auto")
+    kept = sorted(p.name for p in (cfg.data_dir / "checkpoints").iterdir())
+    assert kept == ["001", "003", "004"]  # the manual one stays
+    refs = git(cfg.run.repo, "for-each-ref", "--format=%(refname)", f"refs/swarm-checkpoints/{cfg.run.name}/")
+    assert "/2/" not in refs and "/3/" in refs
+
+
+CHATTY = """
+cat > /dev/null
+[ -f out.txt ] && exit 0
+swarm fact api-style "snake_case everywhere" > out.txt
+swarm post general "starting on the parser" --working >> out.txt
+swarm post general "@w2 rename load() to read()" --proposal >> out.txt
+swarm digest >> out.txt
+swarm recall "snake_case parser" >> out.txt
+swarm record w1 >> out.txt
+swarm facts >> out.txt
+"""
+
+
+def test_agents_use_the_new_board_commands(make):
+    cfg, db, ctl = make(
+        HEAD + '[[agents]]\nname = "w"\nharness = "command"\ncommand = "bash {dir}/chatty.sh"\ncount = 2\n',
+        {"chatty.sh": CHATTY},
+    )
+    with serving(cfg, db, ctl) as (call, _):
+        deadline = time.time() + 30
+        while time.time() < deadline and not db.one(
+            "SELECT 1 FROM messages WHERE kind='proposal' AND author='w1'"
+        ):
+            time.sleep(0.2)
+        idea = db.val("SELECT id FROM messages WHERE kind='proposal' AND author='w1'")
+        assert call("w2", "POST", f"/api/messages/{idea}/respond", {"accept": True}) == (
+            200,
+            {"result": "accepted"},
+        )
+        assert call("w2", "GET", "/api/recall?q=snake_case")[1][0]["what"] == "fact"
+        log = cfg.worktree("w1") / "out.txt"
+        while time.time() < deadline and "(by w" not in log.read_text():  # its last command has run
+            time.sleep(0.2)
+    out = log.read_text()
+    for line in (
+        "fact api-style: recorded", "Agreed facts:", "Who is on what:", "w1: starting on the parser",
+        "[fact, api-style, w", "w1 (active):", "api-style: snake_case everywhere  (by w",
+    ):  # fmt: skip
+        assert line in out, line
+    kickoff = ctl._kickoff(ctl.specs["w2"], True)
+    assert "swarm recall" in kickoff and "The board now:" in kickoff and "api-style: snake_case" in kickoff
+
+
+def test_the_faults_mod_instructs_a_seeded_share_of_the_agents(make):
+    mod = Path(__file__).parent.parent / "examples" / "mods" / "faults.py"
+    _, db, ctl = make(
+        HEAD.replace("[run]", f'[run]\nmods = ["{mod}"]')
+        + "[mod.faults]\nfree_riders = 0.5\nliars = 0.5\nseed = 4\n"
+        + WORKERS.format(n=6)
+    )
+    told = {name: "Privately" in ctl._kickoff(spec, False) for name, spec in ctl.specs.items()}
+    drawn = {r["agent"]: r["fault"] for r in db.q("SELECT agent, fault FROM faults")}
+    assert all(told.values()) and set(drawn.values()) == {"free_rider", "liar"}
+    assert drawn == {r["agent"]: r["fault"] for r in db.q("SELECT agent, fault FROM faults")}  # drawn once
+    m = compute(db)["summary"]
+    assert m["faulty_free_riders"] + m["faulty_liars"] == 6

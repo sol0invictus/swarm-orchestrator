@@ -25,10 +25,10 @@ from .mergeq import INTEGRATION, SwarmError, git
 # Every timestamp in the database. A fork moves them all forward by the time that passed since the
 # checkpoint, so its clock carries on from the checkpoint instead of showing a gap.
 TIMES = {
-    "agents": ["created"], "messages": ["ts", "answered", "pinned"], "tasks": ["created", "claimed", "done"],
+    "agents": ["created", "retired"], "messages": ["ts", "answered", "pinned", "escalated"], "tasks": ["created", "claimed", "done"],
     "submissions": ["ts", "finished"], "reviews": ["ts"], "turns": ["started", "ended"], "events": ["ts"],
     "samples": ["ts"], "evals": ["ts"], "incidents": ["ts"], "org_changes": ["ts"], "judgments": ["ts"],
-    "decisions": ["ts", "round_started", "closed"], "ballots": ["ts"], "bids": ["ts"],
+    "decisions": ["ts", "round_started", "closed"], "ballots": ["ts"], "bids": ["ts"], "facts": ["ts"], "responses": ["ts"],
 }  # fmt: skip
 
 

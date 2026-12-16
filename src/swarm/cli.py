@@ -1,9 +1,9 @@
 """The `swarm` command.
 
 Operator:  serve, run, hub, mcp, status, report, export, checkpoints, fork, study, judge
-Agents:    read, post, dm, search, agents, org, report-to, hire, tasks, task-add, assign, claim, done,
-           submit, reviews, diff, approve, reject   (through SWARM_URL and SWARM_TOKEN, which the
-           controller sets)
+Agents:    read, post, dm, reply, accept, decline, digest, recall, fact, facts, search, agents, record,
+           org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, reviews, diff,
+           approve, reject   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
 """
 
 import argparse
@@ -42,7 +42,12 @@ def api(method: str, path: str, body: dict | None = None, raw: bool = False):
 def show(messages: list[dict]) -> None:
     for m in messages:
         thread = f" (thread {m['thread']})" if m["thread"] else ""
-        ask = f" ({m['kind']}, {'answered' if m['answered'] else 'open'})" if m["kind"] else ""
+        asks = m["kind"] in ("question", "blocker", "proposal")
+        ask = (
+            f" ({m['kind']}{(', answered' if m['answered'] else ', open') if asks else ''})"
+            if m["kind"]
+            else ""
+        )
         print(f"[{m['id']}]{thread}{ask}{' (pinned)' if m['pinned'] else ''} {m['author']}: {m['body']}")
     if not messages:
         print("(no messages)")
@@ -194,11 +199,23 @@ def main() -> None:
     for q in (p, dm):
         kind = q.add_mutually_exclusive_group()
         kind.add_argument("--question", dest="kind", action="store_const", const="question", default="")
-        kind.add_argument("--blocker", dest="kind", action="store_const", const="blocker")
+        for name in ("blocker", "proposal", "working", "finding", "handoff"):
+            kind.add_argument(f"--{name}", dest="kind", action="store_const", const=name)
     p = sub.add_parser("reply", help="answer a message, in its thread")
     p.add_argument("id", type=int)
     p.add_argument("text")
-    sub.add_parser("asks", help="open questions and blockers: those waiting on you, and yours")
+    sub.add_parser("accept", help="accept a proposal that was put to you").add_argument("id", type=int)
+    p = sub.add_parser("decline", help="decline a proposal that was put to you")
+    p.add_argument("id", type=int)
+    p.add_argument("why")
+    sub.add_parser("digest", help="the board in a few lines")
+    sub.add_parser("recall", help="what the swarm already knows about something").add_argument("text")
+    p = sub.add_parser("fact", help="record what was agreed, under a short key; an empty text removes it")
+    p.add_argument("key")
+    p.add_argument("text")
+    sub.add_parser("facts", help="the agreed facts")
+    sub.add_parser("record", help="track records").add_argument("agent", nargs="?", default="")
+    sub.add_parser("asks", help="open questions, blockers and proposals: those waiting on you, and yours")
     sub.add_parser("resolve", help="withdraw a question or blocker of yours").add_argument("id", type=int)
     sub.add_parser("pin", help="keep a message at the top of its channel").add_argument("id", type=int)
     sub.add_parser("unpin", help="remove a pin").add_argument("id", type=int)
@@ -237,6 +254,9 @@ def main() -> None:
     p = sub.add_parser("hire", help="add agents who report to you")
     p.add_argument("template")
     p.add_argument("--count", type=int, default=1)
+    p = sub.add_parser("fire", help="retire an agent, where the run lets you")
+    p.add_argument("agent")
+    p.add_argument("why")
     sub.add_parser("submit", help="send your branch to the merge queue").add_argument("title")
     sub.add_parser("reviews", help="submissions waiting for review")
     sub.add_parser("diff", help="show a submission's changes").add_argument("id", type=int)
@@ -327,6 +347,36 @@ def main() -> None:
         print(f"sent as message {r['id']}")
     elif a.cmd == "reply":
         print(f"posted as message {api('POST', f'/api/messages/{a.id}/reply', {'body': a.text})['id']}")
+    elif a.cmd in ("accept", "decline"):
+        body = {"accept": a.cmd == "accept", "why": getattr(a, "why", "")}
+        print(f"proposal {a.id}: {api('POST', f'/api/messages/{a.id}/respond', body)['result']}")
+    elif a.cmd == "digest":
+        print(api("GET", "/api/digest", raw=True))
+    elif a.cmd == "recall":
+        rows = api("GET", f"/api/recall?q={urllib.parse.quote(a.text)}")
+        for r in rows:
+            print(f"[{r['what']}, {r['ref']}{', ' + r['by'] if r['by'] else ''}] {r['text'][:600]}")
+        if not rows:
+            print("(nothing found)")
+    elif a.cmd == "fact":
+        api("POST", "/api/facts", {"key": a.key, "body": a.text})
+        print(f"fact {a.key}: {'recorded' if a.text.strip() else 'removed'}")
+    elif a.cmd == "facts":
+        rows = api("GET", "/api/facts")
+        for f in rows:
+            print(f"{f['key']}: {f['body']}  (by {f['by']})")
+        if not rows:
+            print("(no facts)")
+    elif a.cmd == "record":
+        rows = [r for r in api("GET", "/api/records") if a.agent.lstrip("@") in ("", r["name"])]
+        for r in rows:
+            print(
+                f"{r['name']} ({r['status']}): {r['turns']} turns, {r['merged']} merged, {r['rejected']} rejected, "
+                f"{r['tasks_done']} tasks done, {r['reviews']} reviews ({r['bad_approvals']} bad approvals), "
+                f"{r['asks_answered']} asks answered"
+            )
+        if not rows:
+            print(f"(no agent {a.agent})")
     elif a.cmd == "asks":
         for title, rows in api("GET", "/api/asks").items():
             print(title.replace("_", " ").capitalize() + ":")
@@ -391,7 +441,16 @@ def main() -> None:
         print(f"you now report to {a.boss}")
     elif a.cmd == "hire":
         r = api("POST", "/api/hire", {"template": a.template, "count": a.count})
-        print(f"hired, reporting to you: {', '.join(r['added'])}")
+        if "decision" in r:
+            print(f"the swarm is voting on it (decision {r['decision']}). Cast your own vote too.")
+        else:
+            print(f"hired, reporting to you: {', '.join(r['added'])}")
+    elif a.cmd == "fire":
+        r = api("POST", "/api/fire", {"agent": a.agent.lstrip("@"), "why": a.why})
+        if "decision" in r:
+            print(f"the swarm is voting on it (decision {r['decision']}). Cast your own vote too.")
+        else:
+            print(f"{r['retired']} has left the swarm; its tasks are open again")
     elif a.cmd == "assign":
         api("POST", f"/api/tasks/{a.id}/assign", {"to": a.to.lstrip("@")})
         print(f"task {a.id}: assigned to {a.to}")

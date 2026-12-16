@@ -101,10 +101,11 @@ def links(db: DB) -> list[dict]:
     names = {r["name"] for r in db.q("SELECT name FROM agents")}
     out = []
     for p in db.q(
-        "SELECT m.ts, m.author, m.channel, m.body, r.author AS root FROM messages m "
+        "SELECT m.ts, m.author, m.channel, m.body, m.sent_to, r.author AS root FROM messages m "
         "LEFT JOIN messages r ON r.id=m.thread WHERE m.author NOT IN ('human', 'merge-bot', 'swarm')"
     ):
-        to = set(board.MENTION.findall(p["body"])) | {p["root"]}
+        # sent_to adds whoever was addressed by role: @manager, @owner:<path> and the like
+        to = set(board.MENTION.findall(p["body"])) | {p["root"]} | set(p["sent_to"].split(","))
         if p["channel"].startswith("dm:"):
             to |= set(p["channel"].split(":")[1:])
         out += [

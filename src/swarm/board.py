@@ -7,9 +7,15 @@ from . import mods
 from .db import DB
 
 MENTION = re.compile(r"@([a-z][a-z0-9-]*)")
+ROLE = re.compile(r"@(owner|task):#?([\w./-]*\w)")  # @owner:<path> and @task:<id> name whoever holds them
+TASK = re.compile(r"(?<![\w&#])#(\d+)\b")
+PATH = re.compile(r"[\w./-]*\w")
 CHANNEL = re.compile(r"^[a-z][a-z0-9-]*$")
 SYSTEM = {"human", "merge-bot", "swarm"}
-KINDS = {"question", "blocker"}  # messages that expect a reply
+ASKS = {"question", "blocker", "proposal"}  # messages that stay open until they are answered
+NOTES = {"finding", "working", "handoff"}  # messages that say what kind of news they carry
+IS_ASK = "kind IN ('question', 'blocker', 'proposal')"
+FYI = 3  # the inbox rank of a post that is only related to an agent's work: it never wakes the agent
 
 
 class BoardError(ValueError):
@@ -47,42 +53,76 @@ def _none(agent: dict, author: str, channel: str, direct: bool) -> bool:
     return direct and author in SYSTEM
 
 
-def recipients(db: DB, author: str, channel: str, body: str, thread: int | None) -> set[str]:
-    """Agents who get this message pushed into their next prompt.
+def owner(db: DB, role: str, ref: str) -> str:
+    """Who holds a task, or who last had a change to a file merged; '' if nobody."""
+    if role == "task":
+        return db.val("SELECT owner FROM tasks WHERE id=?", int(ref)) or "" if ref.isdigit() else ""
+    rows = db.q("SELECT agent, files FROM submissions WHERE status='merged' ORDER BY id DESC")
+    return next((r["agent"] for r in rows if ref in r["files"].split()), "")
+
+
+def related(db: DB, body: str) -> set[str]:
+    """Agents whose work a post is about: it names a task they hold (#12), or a file that a
+    submission of theirs changed."""
+    out = {owner(db, "task", t) for t in TASK.findall(body)}
+    words = {w for w in PATH.findall(body) if "/" in w or "." in w}
+    if words:
+        rows = db.q("SELECT DISTINCT agent, files FROM submissions WHERE status!='rejected' AND plant=0")
+        out |= {r["agent"] for r in rows if words & set(r["files"].split())}
+    return out - {""}
+
+
+def recipients(db: DB, author: str, channel: str, body: str, thread: int | None) -> tuple[set[str], set[str]]:
+    """(agents who get this message pushed into their next prompt, agents it is only related to).
 
     A message addresses the other party of a DM, the agents it @mentions and everyone who wrote in
-    its thread. Each agent's notify policy then decides: `mentions` tells it what addresses it,
-    `lane` also every post in its lane's channel, and `none` only what the operator and the merge
-    queue address to it. Only those two may use @all, so one agent cannot wake the whole swarm.
+    its thread. An agent can also be addressed by what it is to the author (@manager, @reports, and
+    @team under a manager) or by what it holds (@owner:<path>, @task:<id>). Each agent's notify
+    policy then decides: `mentions` tells it what addresses it, `lane` also every post in its lane's
+    channel, and `none` only what the operator and the merge queue address to it. Only those two may
+    use @all, so one agent cannot wake the whole swarm. A public post that names a task or a file is
+    also shown to whoever works on it, the next time they run.
     """
-    agents = {r["name"]: r for r in db.q("SELECT name, lane, notify FROM agents WHERE hold!='retired'")}
+    agents = {r["name"]: r for r in db.q("SELECT name, lane, notify, boss FROM agents WHERE hold!='retired'")}
     dm = members(channel)
     if dm is not None:
         direct = set(dm)
     else:
-        names = set(MENTION.findall(body))
+        names, me = set(MENTION.findall(body)), agents.get(author, {})
         direct = names & agents.keys()
         if "all" in names and author in SYSTEM:
             direct |= agents.keys()
+        if "manager" in names:
+            direct.add(me.get("boss", ""))
+        if "reports" in names:
+            direct |= {n for n, a in agents.items() if a["boss"] == author}
+        if "team" in names and me.get("boss"):
+            direct |= {n for n, a in agents.items() if a["boss"] == me["boss"]}
+        direct |= {owner(db, role, ref) for role, ref in ROLE.findall(body)}
         if thread:
             direct |= {
                 r["author"]
                 for r in db.q("SELECT DISTINCT author FROM messages WHERE id=? OR thread=?", thread, thread)
             }
-    return {
+
+    to = {
         n for n, a in agents.items()
         if n != author and mods.notify.get(a["notify"])(a, author, channel, n in direct)
     }  # fmt: skip
+    if dm is not None or author in SYSTEM:
+        return to, set()
+    about = {n for n in related(db, body) & agents.keys() if agents[n]["notify"] != "none"}
+    return to, about - to - {author}
 
 
 def post(
     db: DB, author: str, channel: str, body: str, thread: int | None = None, max_chars: int = 0,
     reach: set[str] | None = None, kind: str = "",
 ) -> int:  # fmt: skip
-    """`reach`, when given, is the set of agents the author is allowed to address. A `kind` marks a
-    message that expects a reply; it stays open until someone else replies in its thread."""
-    if kind and kind not in KINDS:
-        raise BoardError(f"a message is a {' or a '.join(sorted(KINDS))}, or has no kind")
+    """`reach`, when given, is the set of agents the author is allowed to address. A `kind` says what
+    the message is: one of ASKS stays open until it is answered, one of NOTES is a kind of news."""
+    if kind and kind not in ASKS | NOTES:
+        raise BoardError(f"a message is one of: {', '.join(sorted(ASKS | NOTES))}, or has no kind")
     body = body.strip()
     if not body:
         raise BoardError("empty message")
@@ -91,20 +131,20 @@ def post(
     m = members(channel)
     if m is None and not CHANNEL.match(channel):
         raise BoardError(f"bad channel name {channel!r}")
-    if m is not None and author not in m:
+    if m is not None and author not in m and author != "swarm":
         raise BoardError("you are not part of that DM")
     if thread is not None:
         root = db.one("SELECT id, thread, channel FROM messages WHERE id=?", thread)
         if not root or root["channel"] != channel:
             raise BoardError(f"message {thread} is not in {channel}")
         thread = root["thread"] or root["id"]  # replying to a reply joins its thread
-    to = recipients(db, author, channel, body, thread)
+    to, fyi = recipients(db, author, channel, body, thread)
     if reach is not None:
-        to &= reach
+        to, fyi = to & reach, fyi & reach
     asked = to | (
         {"human"} if author != "human" and "human" in [*(m or []), *MENTION.findall(body)] else set()
     )
-    if kind and not asked:
+    if kind in ASKS and not asked:
         raise BoardError(f"a {kind} needs someone to answer it: @mention them, or send it as a DM")
     now = time.time()
     msg = db.x(
@@ -114,11 +154,13 @@ def post(
     boss = {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents")} if to else {}
     db.many(
         "INSERT OR IGNORE INTO inbox(agent, msg, rank) VALUES(?,?,?)",
-        [(a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind else 2) for a in to],
+        [(a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind in ASKS else 2) for a in to]
+        + [(a, msg, FYI) for a in fyi],
     )
-    if thread:  # a reply from anyone but the asker answers it
+    if thread:  # a reply from anyone but the asker answers a question or a blocker
         db.x(
-            "UPDATE messages SET answered=?, answered_by=? WHERE id=? AND kind!='' AND answered IS NULL AND author!=?",
+            "UPDATE messages SET answered=?, answered_by=? WHERE id=? AND kind IN ('question', 'blocker') "
+            "AND answered IS NULL AND author!=?",
             now, author, thread, author,
         )  # fmt: skip
     db.emit("message", message=db.one("SELECT * FROM messages WHERE id=?", msg))
@@ -126,24 +168,80 @@ def post(
 
 
 def resolve(db: DB, who: str, msg: int) -> None:
-    """The asker, or the operator, withdraws a question or blocker that no longer needs a reply."""
+    """The asker, or the operator, withdraws a question, blocker or proposal that needs no reply now."""
     m = db.one("SELECT author, kind, answered FROM messages WHERE id=?", msg)
-    if not m or not m["kind"]:
-        raise BoardError(f"message {msg} is not a question or a blocker")
+    if not m or m["kind"] not in ASKS:
+        raise BoardError(f"message {msg} is not a question, a blocker or a proposal")
     if who not in (m["author"], "human"):
         raise BoardError("only whoever asked can withdraw it; to answer it use `swarm reply`")
     if m["answered"] is None:
         db.x("UPDATE messages SET answered=?, answered_by=? WHERE id=?", time.time(), who, msg)
 
 
+def respond(db: DB, who: str, msg: int, accept: bool, why: str = "") -> str:
+    """An answer to a proposal. It is settled when everyone it was put to has accepted, or as soon
+    as one of them declines; the proposer is told in its thread."""
+    m = db.one("SELECT * FROM messages WHERE id=?", msg)
+    if not m or m["kind"] != "proposal":
+        raise BoardError(f"message {msg} is not a proposal")
+    asked = [a for a in m["sent_to"].split(",") if a]
+    if who not in asked:
+        raise BoardError("that proposal was not put to you")
+    if m["answered"] is not None:
+        raise BoardError(f"proposal {msg} is already settled")
+    if not accept and not why.strip():
+        raise BoardError("say why you decline")
+    now = time.time()
+    db.x(
+        "INSERT OR REPLACE INTO responses(msg, agent, accept, why, ts) VALUES(?,?,?,?,?)",
+        msg, who, int(accept), why.strip()[:1000], now,
+    )  # fmt: skip
+    agreed = {r["agent"] for r in db.q("SELECT agent FROM responses WHERE msg=? AND accept=1", msg)}
+    if accept and agreed < set(asked):
+        return f"recorded ({len(agreed)} of {len(asked)} have accepted)"
+    db.x("UPDATE messages SET answered=?, answered_by=? WHERE id=?", now, who, msg)
+    outcome = f"accepted by {', '.join(asked)}" if accept else f"declined by {who}: {why.strip()}"
+    post(db, "swarm", m["channel"], f"Proposal {msg} was {outcome}.", thread=msg)
+    return "accepted" if accept else "declined"
+
+
 def asks(db: DB, of: str | None = None, by: str | None = None) -> list[dict]:
-    """Open questions and blockers, oldest first: those waiting on `of`, or those `by` asked."""
+    """Open questions, blockers and proposals, oldest first: those waiting on `of`, or those `by` asked."""
     where, args = "", []
     if of is not None:
-        where, args = " AND sent_to LIKE ?", [f"%,{of},%"]
+        where = (
+            " AND sent_to LIKE ? AND NOT EXISTS "
+            "(SELECT 1 FROM responses r WHERE r.msg=messages.id AND r.agent=?)"
+        )
+        args = [f"%,{of},%", of]
     if by is not None:
         where, args = where + " AND author=?", [*args, by]
-    return db.q(f"SELECT * FROM messages WHERE kind!='' AND answered IS NULL{where} ORDER BY id", *args)
+    return db.q(f"SELECT * FROM messages WHERE {IS_ASK} AND answered IS NULL{where} ORDER BY id", *args)
+
+
+def escalate(db: DB, minutes: float) -> None:
+    """A blocker with no reply after `minutes` goes to the nearest manager of the asker who has not
+    been asked yet. Once per blocker."""
+    if not minutes:
+        return
+    now = time.time()
+    for m in db.q(
+        "SELECT * FROM messages WHERE kind='blocker' AND answered IS NULL AND escalated IS NULL AND ts<?",
+        now - minutes * 60,
+    ):
+        db.x("UPDATE messages SET escalated=? WHERE id=?", now, m["id"])
+        boss = {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents WHERE hold!='retired'")}
+        seen, up = {m["author"]}, boss.get(m["author"], "")
+        while up and up not in seen and f",{up}," in m["sent_to"]:
+            seen.add(up)
+            up = boss.get(up, "")
+        if up and up not in seen:
+            tell(
+                db, up,
+                f"{m['author']} has been blocked for {(now - m['ts']) / 60:.0f} min with no reply from "
+                f"{', '.join(a for a in m['sent_to'].split(',') if a)} (msg {m['id']}): {m['body']}\n"
+                f"Unblock them: answer with `swarm reply {m['id']}` or by DM, or get them an answer.",
+            )  # fmt: skip
 
 
 def pin(db: DB, who: str, msg: int, cap: int) -> None:
@@ -175,6 +273,95 @@ def pins(db: DB, channels: list[str]) -> list[dict]:
     )
 
 
+def set_fact(db: DB, who: str, key: str, body: str, cap: int = 0, max_chars: int = 0) -> None:
+    """Record what the swarm has agreed and must not forget, under a short key. Setting a key again
+    replaces it, an empty body removes it, and every change is kept in #facts."""
+    body = body.strip()
+    if not CHANNEL.match(key):
+        raise BoardError(f"a fact's key looks like api-style, not {key!r}")
+    if max_chars and len(body) > max_chars:
+        raise BoardError(f"a fact is at most {max_chars} chars; this one is {len(body)}")
+    if not body:
+        if not db.x("DELETE FROM facts WHERE key=?", key)[1]:
+            raise BoardError(f"there is no fact {key}")
+    elif cap and not db.one("SELECT 1 FROM facts WHERE key=?", key) and len(facts(db)) >= cap:
+        raise BoardError(f"there are already {cap} facts. Replace or remove one: `swarm facts`")
+    else:
+        db.x("INSERT OR REPLACE INTO facts(key, body, by, ts) VALUES(?,?,?,?)", key, body, who, time.time())
+    post(db, who, "facts", f"{key}: {body or '(removed)'}", reach=set())
+
+
+def facts(db: DB) -> list[dict]:
+    return db.q("SELECT * FROM facts ORDER BY key")
+
+
+def digest(db: DB, channels: list[str] | None, working_minutes: float) -> str:
+    """The board in a few lines, for an agent that has not been following it: what is agreed, who is
+    on what, what is waiting for an answer, and what was found. `channels` limits it to those."""
+    now = time.time()
+    marks = ",".join("?" * len(channels or []))
+    where = f" AND channel IN ({marks})" if channels is not None else " AND channel NOT LIKE 'dm:%'"
+    args = channels or []
+
+    def ago(ts: float) -> str:
+        return f"{(now - ts) / 60:.0f} min ago"
+
+    def rows(sql: str, *more) -> list[dict]:
+        return db.q(f"SELECT * FROM messages WHERE {sql}{where} ORDER BY id DESC", *more, *args)
+
+    working: dict[str, dict] = {}
+    for m in rows("kind='working' AND ts>?", now - working_minutes * 60):
+        working.setdefault(m["author"], m)  # an agent's latest note replaces its earlier ones
+    parts = [
+        ("Agreed facts", [f"{f['key']}: {f['body']}" for f in facts(db)]),
+        ("Pinned", [render(m) for m in rows("pinned IS NOT NULL")[::-1]]),
+        ("Who is on what", [f"{m['author']}: {m['body']} ({ago(m['ts'])})" for m in working.values()]),
+        ("Waiting for an answer", [render(m) for m in rows(f"{IS_ASK} AND answered IS NULL")[:10][::-1]]),
+        ("Recent findings", [render(m) for m in rows("kind='finding'")[:8][::-1]]),
+        ("Recent handoffs", [render(m) for m in rows("kind='handoff'")[:3][::-1]]),
+        ("Channels", [
+            f"#{r['channel']}: {r['n']} messages, the last {ago(r['last'])}"
+            for r in db.q(
+                f"SELECT channel, COUNT(*) AS n, MAX(ts) AS last FROM messages WHERE 1{where} "
+                "GROUP BY channel ORDER BY last DESC LIMIT 12",
+                *args,
+            )
+        ]),
+    ]  # fmt: skip
+    return "\n".join(f"{title}:\n" + "\n".join(f"    {x}" for x in lines) for title, lines in parts if lines)
+
+
+def recall(db: DB, query: str, readable, limit: int = 12) -> list[dict]:
+    """What the swarm already knows about something: facts, task results, merged work and board
+    posts, ranked by how many of the query's words they contain, the newest first among equals."""
+    words = {w for w in re.findall(r"[\w./-]{3,}", query.lower())}
+    if not words:
+        raise BoardError("search for words of 3 or more letters")
+    found = [
+        {"what": "fact", "ref": f["key"], "by": f["by"], "ts": f["ts"], "text": f"{f['key']}: {f['body']}"}
+        for f in facts(db)
+    ]
+    found += [
+        {"what": "task", "ref": f"#{t['id']}", "by": t["owner"], "ts": t["done"] or t["created"],
+         "text": " | ".join(x for x in (t["title"], t["body"], t["result"]) if x)}
+        for t in db.q("SELECT * FROM tasks")
+    ]  # fmt: skip
+    found += [
+        {"what": "merged", "ref": f"submission {s['id']}", "by": s["agent"], "ts": s["finished"],
+         "text": f"{s['title']} ({' '.join(s['files'].split())})"}
+        for s in db.q("SELECT * FROM submissions WHERE status='merged'")
+    ]  # fmt: skip
+    found += [
+        {"what": f"#{m['channel']}", "ref": f"msg {m['id']}", "by": m["author"], "ts": m["ts"], "text": m["body"]}
+        for m in db.q("SELECT * FROM messages WHERE author NOT IN ('merge-bot', 'swarm') AND channel!='facts'")
+        if readable(m["channel"])
+    ]  # fmt: skip
+    for f in found:
+        f["hits"] = sum(1 for w in words if w in f["text"].lower())
+    found = [f for f in found if f["hits"]]
+    return sorted(found, key=lambda f: (-f["hits"], -(f["ts"] or 0)))[:limit]
+
+
 def tell(db: DB, agent: str, text: str) -> None:
     """A notice from the swarm itself to one agent: an assignment, a finished task, a new manager."""
     post(db, "swarm", dm_channel(agent, "swarm"), text)
@@ -182,12 +369,22 @@ def tell(db: DB, agent: str, text: str) -> None:
 
 def inbox(db: DB, agent: str, limit: int = 30) -> list[dict]:
     """Undelivered messages for this agent: the operator, the swarm and its manager first, then
-    questions and blockers, then the rest, oldest first within each."""
+    questions and blockers, then the rest, then posts that are only related to its work, oldest
+    first within each."""
     return db.q(
-        "SELECT m.* FROM inbox i JOIN messages m ON m.id=i.msg WHERE i.agent=? ORDER BY i.rank, m.id LIMIT ?",
+        "SELECT m.*, i.rank FROM inbox i JOIN messages m ON m.id=i.msg WHERE i.agent=? "
+        "ORDER BY i.rank, m.id LIMIT ?",
         agent,
         limit,
     )
+
+
+def wakes(notes: list[dict], batch_seconds: float) -> bool:
+    """Whether these undelivered messages are a reason to run a turn now. Anything from the operator,
+    the swarm or a manager, and any ask, is. Ordinary messages are once the oldest has waited
+    `batch_seconds`, so a burst of them costs one turn. Related posts never are."""
+    now = time.time()
+    return any(m["rank"] < 2 or (m["rank"] == 2 and now - m["ts"] >= batch_seconds) for m in notes)
 
 
 def delivered(db: DB, agent: str, messages: list[dict]) -> None:
@@ -197,5 +394,11 @@ def delivered(db: DB, agent: str, messages: list[dict]) -> None:
 def render(m: dict) -> str:
     where = "DM" if m["channel"].startswith("dm:") else f"#{m['channel']}"
     thread = f", thread {m['thread']}" if m["thread"] else ""
-    ask = f", {m['kind']}: answer with `swarm reply {m['id']}`" if m["kind"] and m["answered"] is None else ""
+    ask = ""
+    if m["kind"] == "proposal" and m["answered"] is None:
+        ask = f', proposal: `swarm accept {m["id"]}` or `swarm decline {m["id"]} "<why>"`'
+    elif m["kind"] in ASKS and m["answered"] is None:
+        ask = f", {m['kind']}: answer with `swarm reply {m['id']}`"
+    elif m["kind"]:
+        ask = f", {m['kind']}"
     return f"[{where} msg {m['id']}{thread}{ask}] {m['author']}: {m['body']}"

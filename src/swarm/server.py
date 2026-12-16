@@ -128,6 +128,11 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         board.resolve(db, me, message(msg, me)["id"])
         return {"ok": True}
 
+    @app.post("/api/messages/{msg}/respond")
+    def respond(msg: int, body: dict = Body(...), me: str = Depends(on_board)):
+        """Accept or decline a proposal."""
+        return {"result": board.respond(db, me, msg, bool(body.get("accept")), str(body.get("why") or ""))}
+
     @app.post("/api/messages/{msg}/pin")
     def pin(msg: int, body: dict = Body({}), me: str = Depends(on_board)):
         message(msg, me)
@@ -153,6 +158,32 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     def search(q: str, me: str = Depends(on_board)):
         rows = db.q("SELECT * FROM messages WHERE body LIKE ? ORDER BY id DESC LIMIT 200", f"%{q}%")
         return [m for m in rows if readable(me, m["channel"])][:20]
+
+    @app.get("/api/recall")
+    def recall(q: str, me: str = Depends(on_board)):
+        return board.recall(db, q, lambda channel: readable(me, channel))
+
+    @app.get("/api/digest", response_class=PlainTextResponse)
+    def digest(me: str = Depends(on_board)):
+        allowed = limits(me)[1]
+        channels = None if allowed is None else sorted(allowed | {"merges", "reviews"})
+        return board.digest(db, channels, cfg.notify.working_minutes) or "(nothing on the board yet)"
+
+    @app.get("/api/facts")
+    def facts(_: str = Depends(on_board)):
+        return board.facts(db)
+
+    @app.post("/api/facts")
+    def set_fact(body: dict = Body(...), me: str = Depends(on_board)):
+        cap = 0 if me == "human" else cfg.limits.max_post_chars
+        board.set_fact(db, me, body["key"], str(body.get("body") or ""), cfg.limits.max_facts, cap)
+        return {"ok": True}
+
+    @app.get("/api/records")
+    def records(_: str = Depends(who)):
+        """Every agent's track record, open to the agents: what a manager goes by when it hires,
+        retires or hands out work."""
+        return metrics.records(db)
 
     @app.get("/api/agents")
     def agents(_: str = Depends(who)):
@@ -308,13 +339,11 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     @app.post("/api/hire")
     async def hire(body: dict = Body(...), me: str = Depends(who)):
-        count = int(body.get("count", 1))
-        if me == "human" or not cfg.org.hire:
-            raise SwarmError("agents cannot hire in this run")
-        size = db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'")
-        if count < 1 or size + count > cfg.org.max_agents:
-            raise SwarmError(f"the swarm has {size} agents and is capped at {cfg.org.max_agents}")
-        return {"added": ctl.scale(body["template"], count, boss=me, by=me)}
+        return ctl.hire(me, body["template"], int(body.get("count", 1)))
+
+    @app.post("/api/fire")
+    def fire(body: dict = Body(...), me: str = Depends(who)):
+        return ctl.fire(me, body["agent"], str(body.get("why") or ""))
 
     @app.get("/api/org")
     def organisation(_: str = Depends(operator)):

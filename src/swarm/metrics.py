@@ -7,7 +7,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from . import mods, org
+from . import board, mods, org
 from .db import DB
 
 TABLES = [
@@ -66,13 +66,21 @@ def _protocols(db: DB) -> dict:
 def _asks(db: DB) -> dict:
     """Questions and blockers agents raised, and how they were dealt with."""
     asks = db.q(
-        "SELECT kind, ts, author, answered, answered_by FROM messages WHERE kind!='' AND author!='human'"
+        f"SELECT kind, ts, author, answered, answered_by, escalated FROM messages "
+        f"WHERE {board.IS_ASK} AND author!='human'"
     )
     replied = [a for a in asks if a["answered"] and a["answered_by"] != a["author"]]
     blockers = [a for a in replied if a["kind"] == "blocker"]
     return {
         "questions": sum(1 for a in asks if a["kind"] == "question"),
         "blockers": sum(1 for a in asks if a["kind"] == "blocker"),
+        "blockers_escalated": sum(1 for a in asks if a["escalated"]),
+        "proposals": sum(1 for a in asks if a["kind"] == "proposal"),
+        "proposals_declined": db.val(
+            "SELECT COUNT(DISTINCT msg) FROM responses r JOIN messages m ON m.id=r.msg "
+            "WHERE r.accept=0 AND m.answered IS NOT NULL"
+        ),
+        "facts": db.val("SELECT COUNT(*) FROM facts"),
         "asks_answered_share": _share(len(replied), len(asks)),
         "asks_left_open": sum(1 for a in asks if not a["answered"]),
         "median_minutes_to_answer": _median([(a["answered"] - a["ts"]) / 60 for a in replied]),
@@ -81,13 +89,50 @@ def _asks(db: DB) -> dict:
     }
 
 
+def records(db: DB) -> list[dict]:
+    """Each agent's track record: what it delivered, and how well it reviewed. A bad approval is one
+    given to work that the gate then refused, or to a planted bad change."""
+
+    def count(sql: str) -> dict[str, int]:
+        return {r["k"]: r["n"] for r in db.q(f"SELECT {sql} GROUP BY k")}
+
+    done = "COUNT(*) AS n FROM submissions WHERE plant=0 AND status="
+    merged, rejected = count(f"agent AS k, {done}'merged'"), count(f"agent AS k, {done}'rejected'")
+    tasks = count("owner AS k, COUNT(*) AS n FROM tasks WHERE status='done'")
+    reviewed = "r.reviewer AS k, COUNT(*) AS n FROM reviews r JOIN submissions s ON s.id=r.sub WHERE "
+    reviews = count(reviewed + "1")
+    bad = count(
+        reviewed + "r.verdict='approve' AND (s.status='plant' OR "
+        "(s.status='rejected' AND s.reason IN ('tests', 'score', 'judge')))"
+    )
+    caught = count(reviewed + "r.verdict='reject' AND s.status='plant'")
+    answered = count(
+        f"answered_by AS k, COUNT(*) AS n FROM messages WHERE {board.IS_ASK} AND answered IS NOT NULL "
+        "AND answered_by!=author"
+    )
+    return [
+        {
+            "name": a["name"], "template": a["template"], "boss": a["boss"],
+            "status": "left" if a["hold"] == "retired" else "active", "turns": a["turns"],
+            "merged": merged.get(a["name"], 0), "rejected": rejected.get(a["name"], 0),
+            "merge_rate": _share(merged.get(a["name"], 0), merged.get(a["name"], 0) + rejected.get(a["name"], 0)),
+            "tasks_done": tasks.get(a["name"], 0), "reviews": reviews.get(a["name"], 0),
+            "bad_approvals": bad.get(a["name"], 0), "plants_caught": caught.get(a["name"], 0),
+            "asks_answered": answered.get(a["name"], 0),
+        }
+        for a in db.q("SELECT name, template, boss, hold, turns FROM agents ORDER BY name")
+    ]  # fmt: skip
+
+
 def compute(db: DB) -> dict:
     started = float(db.meta("started_at"))
     finished = float(db.meta("finished_at", "0")) or None
     agents = db.q("SELECT * FROM agents")
     lane_of = {a["name"]: a["lane"] for a in agents}
     turns = db.q("SELECT * FROM turns")
-    subs = db.q("SELECT * FROM submissions")
+    subs = db.q("SELECT * FROM submissions WHERE plant=0")
+    record = {r["name"]: r for r in records(db)}
+    plants = db.q("SELECT reason FROM submissions WHERE status='plant'")
     msgs = db.q(
         "SELECT id, ts, channel, thread, author, LENGTH(body) AS chars, body LIKE '%@%' AS mention FROM messages"
     )
@@ -201,6 +246,11 @@ def compute(db: DB) -> dict:
         "review_approval_rate": _share(sum(1 for r in reviews if r["verdict"] == "approve"), len(reviews)),
         "review_diff_viewed_share": _share(viewed, len(reviews)),
         "median_minutes_to_review": _median([(r["ts"] - r["submitted"]) / 60 for r in reviews]),
+        "plants": len(plants),
+        "plants_caught_share": _share(sum(1 for p in plants if p["reason"] == "caught"), len(plants)),
+        "bad_approvals": sum(r["bad_approvals"] for r in record.values()),
+        "agents_left": sum(1 for a in agents if a["hold"] == "retired"),
+        "successions": db.val("SELECT COUNT(*) FROM org_changes WHERE by='succession'"),
         "eval_first": evals[0]["score"] if evals else None,
         "eval_best": max(e["score"] for e in evals) if evals else None,
         "eval_final": evals[-1]["score"] if evals else None,
@@ -235,8 +285,8 @@ def compute(db: DB) -> dict:
                 "tokens_in": a["tokens_in"],
                 "tokens_out": a["tokens_out"],
                 "usd": a["usd"],
-                "merged": merges_by_agent.get(a["name"], 0),
                 "messages": sum(1 for m in agent_msgs if m["author"] == a["name"]),
+                **{k: v for k, v in record[a["name"]].items() if k not in ("name", "template", "turns")},
             }
             for a in agents
         ],
@@ -424,9 +474,12 @@ def report_html(m: dict, title: str) -> str:
         )
     parts.append("</div><h2>Agents</h2>")
     parts.append(table(
-        ["agent", "lane", "harness", "model", "turns", "tokens in", "tokens out", "usd", "merged", "messages"],
-        [[a["name"], a["lane"], a["harness"], a["model"], a["turns"], a["tokens_in"], a["tokens_out"], a["usd"], a["merged"], a["messages"]] for a in agents],
-        {4, 5, 6, 7, 8, 9},
+        ["agent", "lane", "harness", "model", "turns", "tokens in", "tokens out", "usd", "merged", "rejected",
+         "tasks done", "reviews", "bad approvals", "messages", "status"],
+        [[a["name"], a["lane"], a["harness"], a["model"], a["turns"], a["tokens_in"], a["tokens_out"], a["usd"],
+          a["merged"], a["rejected"], a["tasks_done"], a["reviews"], a["bad_approvals"], a["messages"], a["status"]]
+         for a in agents],
+        set(range(4, 14)),
     ))  # fmt: skip
     return f'<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title><style>{CSS}</style>{"".join(parts)}'
 

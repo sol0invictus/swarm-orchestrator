@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS ballots(
 -- Task auctions: the turns an agent expects a task to take.
 CREATE TABLE IF NOT EXISTS bids(
   task INTEGER, agent TEXT, turns INTEGER, why TEXT, ts REAL, PRIMARY KEY(task, agent));
+-- Agreed, durable facts, one per key; setting a key again replaces it (see board.set_fact).
+CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, body TEXT, by TEXT, ts REAL);
+-- Answers to a proposal: each agent it was put to accepts or declines.
+CREATE TABLE IF NOT EXISTS responses(
+  msg INTEGER, agent TEXT, accept INTEGER, why TEXT, ts REAL, PRIMARY KEY(msg, agent));
 CREATE TABLE IF NOT EXISTS judgments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, judge TEXT, kind TEXT, target TEXT, label TEXT, detail TEXT);
 """
@@ -84,13 +89,17 @@ ADDED = [
     "agents ADD COLUMN boss TEXT DEFAULT ''",
     "tasks ADD COLUMN assigned_by TEXT DEFAULT ''",
     "tasks ADD COLUMN result TEXT DEFAULT ''",
-    "messages ADD COLUMN kind TEXT DEFAULT ''",  # '' | question | blocker: the last two expect a reply
+    "messages ADD COLUMN kind TEXT DEFAULT ''",  # see board.ASKS and board.NOTES
     "messages ADD COLUMN sent_to TEXT DEFAULT ''",  # who was told, as ',a,b,'
     "messages ADD COLUMN answered REAL",  # when a question or blocker got its reply, or was withdrawn
     "messages ADD COLUMN answered_by TEXT DEFAULT ''",
     "messages ADD COLUMN pinned REAL",  # when it was pinned to its channel
     "messages ADD COLUMN pinned_by TEXT DEFAULT ''",
-    "inbox ADD COLUMN rank INTEGER DEFAULT 2",  # delivery order: 0 operator, swarm and manager, 1 asks, 2 the rest
+    # delivery order: 0 operator, swarm and manager, 1 asks, 2 the rest, 3 related posts (these never wake an agent)
+    "inbox ADD COLUMN rank INTEGER DEFAULT 2",
+    "messages ADD COLUMN escalated REAL",  # when an unanswered blocker was taken to the asker's manager
+    "agents ADD COLUMN retired REAL",  # when it left the swarm; `note` says why
+    "submissions ADD COLUMN plant INTEGER DEFAULT 0",  # 1: a known-bad change planted to test the reviewers
 ]
 
 

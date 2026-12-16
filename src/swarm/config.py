@@ -12,7 +12,10 @@ from typing import Any
 from . import mods
 
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
-RESERVED = {"human", "merge-bot", "swarm", "all", "none"}
+RESERVED = {
+    "human", "merge-bot", "swarm", "all", "none", "manager", "team", "reports", "owner", "task",
+    "chaos", "succession", "auction", "config", "fork",
+}  # fmt: skip
 
 
 class ConfigError(ValueError):
@@ -32,6 +35,7 @@ class Run:
     stagger_seconds: float = 0  # delay between agent starts, so later agents see earlier posts
     sample_seconds: int = 10  # time-series sampling interval
     checkpoint_minutes: float = 5  # save a checkpoint this often, to fork the run from later; 0 = never
+    keep_checkpoints: int = 0  # keep only this many automatic checkpoints, the newest; 0 = all of them
     tasks_file: str = ""  # JSONL of {title, body, lane, deps}, loaded once
     default_tripwires: bool = True
     host: str = "127.0.0.1"
@@ -50,6 +54,10 @@ class Merge:
     judge_harness: str = "claude"  # claude | codex
     judge_model: str = ""
     checks: list[str] = field(default_factory=list)  # further gate checks, by name, that mods provide
+    # A folder of *.patch files, each a change that is known to be bad. One is sent to review as if
+    # an agent had submitted it, after every `plant_every` real submissions, to measure the reviewers.
+    plants: str = ""
+    plant_every: int = 5
 
 
 @dataclass
@@ -74,8 +82,16 @@ class Org:
     comms: str = "open"  # open | team (manager, reports, teammates) | chain (manager and reports only)
     review_by: str = "anyone"  # who reviews a submission: anyone | manager | team
     self_organize: bool = False  # agents may choose their own manager with `swarm report-to`
-    hire: bool = False  # agents may add agents under themselves with `swarm hire`
+    # Who may add agents under themselves with `swarm hire`: "" nobody | anyone | managers | vote
+    # (the hire happens if a group decision says yes). true and false mean anyone and nobody.
+    hire: str = ""
+    hire_cost_turns: int = 0  # turns each hire takes out of the hirer's own turn budget
     max_agents: int = 0  # the swarm's size cap when hiring is on
+    # Who may retire an agent with `swarm fire`: "" nobody | managers (anyone below them) | vote
+    fire: str = ""
+    # How many times in a run an agent that used up its budget with work in hand is replaced by a
+    # new agent of its template, which inherits its tasks, notes, reports and branch. 0 = never.
+    succession: int = 0
 
 
 @dataclass
@@ -107,6 +123,13 @@ class Decide:
 @dataclass
 class Notify:
     policy: str = "mentions"  # mentions | lane | none (only system messages)
+    batch_seconds: float = (
+        0  # ordinary messages wake an agent only after waiting this long, so a burst costs one turn
+    )
+    escalate_minutes: float = (
+        15  # a blocker with no reply for this long goes to the asker's manager; 0 = never
+    )
+    working_minutes: float = 60  # how long a `working` note counts as what its author is doing
 
 
 @dataclass
@@ -118,6 +141,7 @@ class Session:
 @dataclass
 class Chaos:
     kill_probability: float = 0.0  # chance that a turn is killed part-way, to study recovery
+    death_every_minutes: float = 0  # retire one agent picked at random this often, to study resilience
     seed: int = 0
 
 
@@ -139,6 +163,8 @@ class Limits:
     max_claimed_tasks: int = 0  # per agent, at one time; stops one agent from hoarding the task list
     max_post_chars: int = 1200
     max_pins: int = 8  # pinned messages per channel; 0 for no cap
+    max_facts: int = 40  # agreed facts on the board; 0 for no cap
+    max_repeats: int = 25  # a turn that makes the very same tool call this many times is stopped as a loop
     idle_nudges: int = 2  # "continue" prompts in a row with nothing new on the board
 
 
@@ -314,6 +340,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     unknown = set(raw) - set(SECTIONS) - LISTS - {"lanes", "mod"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {sorted(unknown)}")
+    if isinstance(raw.get("org", {}).get("hire"), bool):
+        raw["org"]["hire"] = "anyone" if raw["org"]["hire"] else ""
     built = {name: _build(cls, raw.get(name, {}), f"[{name}]") for name, cls in SECTIONS.items()}
     run: Run = built["run"]
     if not NAME.match(run.name):
@@ -335,8 +363,19 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
         choice(mods.stop_when, run.stop_when)
     for key in ("assign", "claim", "comms", "review_by"):
         choice(getattr(mods, key), getattr(built["org"], key))
+    if built["org"].hire not in ("", "anyone", "managers", "vote"):
+        raise ConfigError("[org] hire must be anyone, managers or vote, or empty for nobody")
+    if built["org"].fire not in ("", "managers", "vote"):
+        raise ConfigError("[org] fire must be managers or vote, or empty for nobody")
     if built["org"].hire and built["org"].max_agents <= 0:
         raise ConfigError("[org] hire needs max_agents, the cap on the swarm's size")
+    if built["merge"].plants:
+        built["merge"].plants = str((base / built["merge"].plants).resolve())
+        raw["merge"]["plants"] = built["merge"].plants  # the manifest records the resolved path
+        if not list(Path(built["merge"].plants).glob("*.patch")) or built["merge"].plant_every < 1:
+            raise ConfigError("[merge] plants must be a folder with *.patch files, and plant_every 1 or more")
+        if not built["merge"].required_reviews:
+            raise ConfigError("[merge] plants needs required_reviews: there is nobody to test")
     decide: Decide = built["decide"]
     choice(mods.decision_rule, decide.rule, "[decide] ")
     if decide.voters not in ("all", "team"):

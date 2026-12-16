@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
@@ -54,6 +54,7 @@ class Controller:
         self.finished = False
         self.quiet_since: float | None = None
         self.next_start = 0.0
+        self.loop: asyncio.AbstractEventLoop | None = None  # set by start()
         self.sem = asyncio.Semaphore(cfg.limits.max_parallel)
         self._tasks: tuple[dict, dict] = ({}, {})
         self._tasks_at = 0.0
@@ -204,6 +205,14 @@ class Controller:
             "agents": db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'"),
         }  # fmt: skip
         (out / "checkpoint.json").write_text(json.dumps(info))
+        keep = cfg.run.keep_checkpoints
+        files = sorted((cfg.data_dir / "checkpoints").glob("*/checkpoint.json"))
+        autos = [f for f in files if json.loads(f.read_text())["label"] == "auto"]
+        for old in autos[:-keep] if keep and label == "auto" else []:
+            pinned = f"refs/swarm-checkpoints/{cfg.run.name}/{int(old.parent.name)}/"
+            for ref in git(cfg.run.repo, "for-each-ref", "--format=%(refname)", pinned).splitlines():
+                git(cfg.run.repo, "update-ref", "-d", ref)
+            shutil.rmtree(old.parent)
         return info
 
     def _org_change(self, agent: str, boss: str, by: str) -> None:
@@ -228,6 +237,7 @@ class Controller:
             board.tell(self.db, boss, f"{agent} now reports to you.")
 
     async def start(self) -> None:
+        self.loop = asyncio.get_running_loop()
         self.db.set_meta("url", self.url)  # where this run is served, for `swarm mcp`
         for i, name in enumerate(self.specs):
             self._launch(name, i * self.cfg.run.stagger_seconds)
@@ -235,8 +245,18 @@ class Controller:
         self.emit("run_start")
 
     def _launch(self, name: str, delay: float) -> None:
+        """Start an agent's turn loop. Safe from a request thread too, where a vote may end in a hire."""
         self.waiting.add(name)
-        self.loops[name] = asyncio.create_task(self._agent_loop(self.specs[name], delay))
+
+        def go() -> None:
+            self.loops[name] = asyncio.create_task(self._agent_loop(self.specs[name], delay))
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            self.loop.call_soon_threadsafe(go)
+        else:
+            go()
 
     async def stop(self) -> None:
         jobs = [*self.loops.values(), *self.aux]
@@ -257,19 +277,132 @@ class Controller:
         elif action == "resume":
             self.failures[name] = self.nudges[name] = 0
             self.db.x("UPDATE agents SET hold='', note='' WHERE name=? AND hold!='retired'", name)
-        elif action in ("stop", "retire"):
-            self.db.x(
-                "UPDATE agents SET hold=? WHERE name=?", "stopped" if action == "stop" else "retired", name
-            )
-            if action == "retire":  # its reports move up to its own manager
-                for report in org.reports(org.tree(self.db), name):
-                    self.set_boss(report, self.db.agent(name)["boss"], "human")
+        elif action == "stop":
+            self.db.x("UPDATE agents SET hold='stopped' WHERE name=? AND hold!='retired'", name)
             if name in self.procs:
                 kill(self.procs[name])
+        elif action == "retire":
+            self.retire(name, "human", "retired by the operator")
         elif action == "reset":  # forget the harness session: the next turn starts from the kickoff prompt
             self.db.x("UPDATE agents SET session_id='', session_turns=0 WHERE name=?", name)
         else:
             raise SwarmError(f"unknown action {action}")
+
+    def retire(self, name: str, by: str, why: str, heir: str = "") -> None:
+        """Take an agent out of the swarm for good, without losing what it held. Its reports and
+        claimed tasks go to `heir`; with none, the reports move up to its own manager and the tasks
+        are open again. What it was asking is withdrawn, and a handoff says where its notes and
+        its unmerged work are."""
+        cfg, db, row = self.cfg, self.db, self.db.agent(name)
+        if not row or row["hold"] == "retired":
+            return
+        mine, now = org.reports(org.tree(db), name), time.time()
+        db.x("UPDATE agents SET hold='retired', retired=?, note=? WHERE name=?", now, why[:300], name)
+        for report in mine:
+            self.set_boss(report, heir or row["boss"], by)
+        held = db.q("SELECT id, title FROM tasks WHERE status='claimed' AND owner=?", name)
+        if heir:
+            db.x(
+                "UPDATE tasks SET owner=?, assigned_by='swarm' WHERE status='claimed' AND owner=?", heir, name
+            )
+        else:
+            db.x(
+                "UPDATE tasks SET status='open', owner='', assigned_by='' WHERE status='claimed' AND owner=?",
+                name,
+            )
+        db.x(
+            f"UPDATE messages SET answered=?, answered_by='swarm' WHERE author=? AND {board.IS_ASK} "
+            "AND answered IS NULL",
+            now, name,
+        )  # fmt: skip
+        db.x("DELETE FROM inbox WHERE agent=?", name)
+        db.x("DELETE FROM bids WHERE agent=? AND task IN (SELECT id FROM tasks WHERE status='open')", name)
+        if name in self.procs:
+            kill(self.procs[name])
+        tasks = "; ".join(f"#{t['id']} {t['title']}" for t in held) or "none"
+        text = (
+            f"{name} has left the swarm ({why}). "
+            + (f"Its tasks are now yours: {tasks}. " if heir else f"Its tasks are open again: {tasks}. ")
+            + f"Its notes are in {self.notes_dir / (name + '.md')} and its unmerged work is on branch "
+            f"{cfg.branch(name)}; `git merge {cfg.branch(name)}` brings that into your copy."
+        )
+        if heir:
+            board.tell(db, heir, text)
+        else:
+            board.post(
+                db, "swarm", "general", text + (f" @{row['boss']}" if row["boss"] else ""), kind="handoff"
+            )
+
+    def _put(self, me: str, question: str, action: dict) -> int:
+        """Put a hire or a retirement to a vote. `_act` carries it out if the answer is yes."""
+        decision = protocols.open_decision(self.db, self.cfg, me, question, ["yes", "no"])
+        self.db.set_meta(f"action:{decision}", json.dumps(action))
+        return decision
+
+    def is_manager(self, name: str) -> bool:
+        """Has reports, or is of a template that others report to."""
+        template = self.db.agent(name)["template"]
+        others = any(t.reports_to == template for t in self.cfg.templates.values())
+        return others or bool(org.reports(org.tree(self.db), name))
+
+    def hire(self, me: str, template: str, count: int, decided: bool = False) -> dict:
+        """An agent adds agents under itself, if `[org] hire` lets it: anyone, managers only, or
+        after a vote. Each hire takes `hire_cost_turns` out of the hirer's own turn budget."""
+        o, lim, row = self.cfg.org, self.cfg.limits, self.db.agent(me)
+        if not row or not o.hire:
+            raise SwarmError("agents cannot hire in this run")
+        if template not in self.cfg.templates:
+            raise SwarmError(f"no agent template {template!r}; there are: {', '.join(self.cfg.templates)}")
+        if o.hire == "managers" and not self.is_manager(me):
+            raise SwarmError("only managers hire in this run")
+        size = self.db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'")
+        if count < 1 or size + count > o.max_agents:
+            raise SwarmError(f"the swarm has {size} agents and is capped at {o.max_agents}")
+        cost = o.hire_cost_turns * count if lim.max_turns else 0
+        left = lim.max_turns + row["extra_turns"] - row["turns"]
+        if cost > left:
+            raise SwarmError(f"hiring {count} costs {cost} of your own turns, and you have {left} left")
+        if o.hire == "vote" and not decided:
+            question = f"Hire {count} more {template} agent(s), reporting to {me}?"
+            return {"decision": self._put(me, question, {"do": "hire", "template": template, "count": count})}
+        self.db.x("UPDATE agents SET extra_turns=extra_turns-? WHERE name=?", cost, me)
+        return {"added": self.scale(template, count, boss=me, by=me)}
+
+    def fire(self, me: str, name: str, why: str, decided: bool = False) -> dict:
+        """An agent retires another, if `[org] fire` lets it: a manager anyone below it, or anyone
+        after a vote."""
+        o, t, why = self.cfg.org, org.tree(self.db), why.strip()
+        if me not in t or not o.fire:
+            raise SwarmError("agents cannot retire other agents in this run")
+        if name not in t or name == me:
+            raise SwarmError(f"there is no other agent {name}")
+        if not why:
+            raise SwarmError("say why")
+        if o.fire == "vote" and not decided:
+            question = f"Retire {name} from the swarm? {me}'s reason: {why}"
+            return {"decision": self._put(me, question, {"do": "fire", "agent": name, "why": why})}
+        if o.fire == "managers" and name not in org.subtree(t, me):
+            raise SwarmError("you can only retire agents below you: `swarm org` shows them")
+        self.retire(name, me, f"{'voted out, proposed' if decided else 'retired'} by {me}: {why}")
+        return {"retired": name}
+
+    def _succeed(self, row: dict) -> bool:
+        """An agent whose own budget is used up while it still holds tasks or manages agents is
+        replaced by a new agent of its template that inherits them, up to `[org] succession` times."""
+        cfg, db, name = self.cfg, self.db, row["name"]
+        used = db.val("SELECT COUNT(*) FROM org_changes WHERE by='succession'")
+        busy = db.val("SELECT COUNT(*) FROM tasks WHERE status='claimed' AND owner=?", name)
+        if (
+            not self._spent(row) or self.finished or used >= cfg.org.succession
+            or row["template"] not in cfg.templates or not (busy or org.reports(org.tree(db), name))
+        ):  # fmt: skip
+            return False
+        heir = self.scale(row["template"], 1, boss=row["boss"], by="succession")[0]
+        notes = self.notes_dir / f"{name}.md"
+        if notes.exists():
+            shutil.copy(notes, self.notes_dir / f"{heir}.md")
+        self.retire(name, "succession", f"its budget was used up, and {heir} takes over", heir)
+        return True
 
     def reopen(self) -> None:
         """Let a finished run continue, for example after adding tasks or budget."""
@@ -291,7 +424,8 @@ class Controller:
 
     # ---- prompts -----------------------------------------------------------------------
 
-    def _exhausted(self, row: dict) -> str:
+    def _spent(self, row: dict) -> str:
+        """Which of its own budgets this agent has used up, or ''."""
         lim = self.cfg.limits
         if lim.max_turns and row["turns"] >= lim.max_turns + row["extra_turns"]:
             return f"turn budget used ({row['turns']})"
@@ -299,6 +433,12 @@ class Controller:
             return "token budget used"
         if lim.max_usd and row["usd"] >= lim.max_usd:
             return "cost budget used"
+        return ""
+
+    def _exhausted(self, row: dict) -> str:
+        lim = self.cfg.limits
+        if self._spent(row):
+            return self._spent(row)
         if (
             lim.max_run_minutes
             and time.time() - float(self.db.meta("started_at")) >= lim.max_run_minutes * 60
@@ -328,8 +468,11 @@ class Controller:
     swarm dm <agent> "<text>"       the operator is "human"
     swarm reply <msg id> "<text>"   answer any message, in its thread
     swarm pin <msg id>              keep a message at the top of its channel (`swarm pins` lists them)
-    swarm search "<text>"
+    swarm digest                    the board in a few lines: facts, who is on what, open asks, findings
+    swarm recall "<words>"          what the swarm already knows: facts, task results, merged work, posts
+    swarm fact <key> "<text>"       record what was agreed under a short key; `swarm facts` lists them
     swarm agents                    who is in the swarm, with lane and state
+    swarm record [<agent>]          each agent's track record: merges, rejections, tasks, reviews
 - Before starting something, read the board so you do not duplicate work, and post a short note on
   what you are doing. Mention others as @name. Posts are capped at {cfg.limits.max_post_chars} characters.
 - DMs, @mentions and replies in your threads are delivered to you at the start of each turn. Other
@@ -338,11 +481,20 @@ class Controller:
 - When you need an answer, add --question to `swarm post` or `swarm dm`; when you cannot go on
   without something, add --blocker. Both stay open, and whoever you asked keeps being reminded,
   until someone replies. `swarm asks` lists what is open; `swarm resolve <msg id>` withdraws yours.
-- Pin what everyone must keep in mind: an agreed convention, a decision, an interface. Agents
-  with a cleared memory read the pins first.""")
-            pinned = board.pins(self.db, open_to)
-            if pinned:
-                rules.append("- Pinned on the board:\n" + "\n".join("    " + board.render(m) for m in pinned))
+- To change something others depend on, an interface or a convention, add --proposal: everyone you
+  address answers with `swarm accept <msg id>` or `swarm decline <msg id> "<why>"`, and you are
+  told when all have accepted or one has declined.
+- Say what kind of news a post is: --working for what you are starting on (it shows as your current
+  work for {cfg.notify.working_minutes:g} min), --finding for something others should know, --handoff
+  when you pass work on.
+- Name what a post is about, a task as #<id> or a file by its path: whoever works on it is shown the
+  post. Address agents by what they are when you do not know who: @manager, @reports, @team,
+  @owner:<path> (whoever last changed that file), @task:<id> (whoever holds that task).
+- Pin what a channel must keep in mind. Record what the whole swarm agreed, a convention, an
+  interface, a decision, as a fact: facts are what agents with a cleared memory read first.""")
+            now = board.digest(self.db, None if allowed is None else open_to, cfg.notify.working_minutes)
+            if now:
+                rules.append("- The board now:\n" + "\n".join("    " + line for line in now.splitlines()))
             if allowed is not None:
                 rules.append(
                     f"- In this run you can only talk to {mods.comms.about(o.comms).get('who', 'some agents')}"
@@ -363,10 +515,21 @@ class Controller:
                 "- The organisation is yours to shape: `swarm report-to <agent>` makes that agent your "
                 "manager, `swarm report-to none` puts you at the top."
             )
-        if o.hire:
+        if o.hire == "anyone" or (o.hire and (o.hire == "vote" or self.is_manager(spec.name))):
+            cost = (
+                f" Each hire takes {o.hire_cost_turns} turns out of your own budget."
+                if o.hire_cost_turns and cfg.limits.max_turns else ""
+            )  # fmt: skip
+            vote = " The swarm votes on it first." if o.hire == "vote" else ""
             rules.append(
-                f"- You can add agents who report to you: `swarm hire <template> [--count <n>]`. "
-                f"Templates: {', '.join(cfg.templates)}. The swarm is capped at {o.max_agents} agents."
+                f"- You can add agents who report to you: `swarm hire <template> [--count <n>]`.{vote} "
+                f"Templates: {', '.join(cfg.templates)}. The swarm is capped at {o.max_agents} agents.{cost}"
+            )
+        if o.fire == "vote" or (o.fire and mine):
+            whom = "any agent, if the swarm votes for it" if o.fire == "vote" else "an agent below you"
+            rules.append(
+                f'- You can retire {whom}: `swarm fire <agent> "<why>"`. Its tasks are freed and its '
+                "notes and branch stay. `swarm record` shows what each agent has delivered."
             )
         can_add = spec.can_create_tasks or bool(mine)
         add = (
@@ -441,6 +604,7 @@ How the swarm works:
     def _next_prompt(self, spec: AgentSpec, row: dict) -> tuple[str, list[dict], str] | None:
         name, lim = spec.name, self.cfg.limits
         notes = board.inbox(self.db, name)
+        news = [m for m in notes if m["rank"] < board.FYI]
         got = {m["id"] for m in notes}
         owed = [m for m in board.asks(self.db, of=name) if m["id"] not in got]
         mine, free = self._task_view(name, spec.lane)
@@ -449,13 +613,15 @@ How the swarm works:
             free = []  # no task is offered until the swarm has settled its opening decisions
         claim = mods.claim.get(self.cfg.org.claim)
         free = claim.visible(row, free)
-        if claim.waits(row) and first and not notes and not mine:
+        if claim.waits(row) and first and not news and not mine:
             return None  # an agent that is given its work has nothing to start on until then
         # After its first turn an agent runs again only for news, for unfinished tasks it claimed
         # (a few times in a row), or for tasks that became claimable since its last turn.
         # Anything else would burn turns.
         new = {t["id"] for t in free} - self.offered.get(name, set())
-        if notes or first or name in self.retry:  # a failed turn is always tried again
+        if (
+            board.wakes(notes, self.cfg.notify.batch_seconds) or first or name in self.retry
+        ):  # a failed turn is always retried
             self.nudges[name] = 0
         elif new or ((mine or owed) and self.nudges[name] < lim.idle_nudges):
             self.nudges[name] += 1
@@ -463,12 +629,17 @@ How the swarm works:
             return None
         self.offered[name] = {t["id"] for t in free}
         parts = []
-        if notes:
+        if news:
             how = (
                 " (answer with `swarm reply <msg id>`, not in your turn text)"
                 if self.cfg.run.board else ""
             )  # fmt: skip
-            parts.append(f"[swarm] New for you{how}:\n" + "\n".join(board.render(m) for m in notes))
+            parts.append(f"[swarm] New for you{how}:\n" + "\n".join(board.render(m) for m in news))
+        if len(news) < len(notes):
+            parts.append(
+                "[swarm] Also posted, about your tasks or files:\n"
+                + "\n".join(board.render(m) for m in notes if m["rank"] == board.FYI)
+            )
         if owed:
             parts.append(
                 "[swarm] Still waiting for your reply:\n" + "\n".join(board.render(m) for m in owed[:10])
@@ -491,7 +662,7 @@ How the swarm works:
             f"[swarm] Turn {row['turns'] + 1}{budget}. Continue your work, "
             "or reply in one line if there is nothing left for you to do."
         )
-        return "\n\n".join(parts), notes, "inbox" if notes else "nudge"
+        return "\n\n".join(parts), notes, "inbox" if news else "nudge"
 
     def _task_view(self, agent: str, lane: str) -> tuple[list[dict], list[dict]]:
         """(tasks this agent has claimed, open tasks it could claim). One scan of the task table
@@ -523,6 +694,8 @@ How the swarm works:
                     return
                 halted = self.finished or bool(row["hold"]) or time.time() < self.not_before.get(name, 0)
                 why = "" if halted else self._exhausted(row)
+                if why and self.cfg.org.succession and self._succeed(row):
+                    return
                 nxt = None if halted or why else self._next_prompt(spec, row)
                 if nxt is None:
                     state = "exhausted" if why else "idle"
@@ -600,7 +773,8 @@ How the swarm works:
         started = time.time()
         events: list[tuple] = [(started, name, turn, "prompt", prompt)]
         total = Parsed()
-        timed_out = chaos = False
+        timed_out = chaos = looped = False
+        repeats: Counter = Counter()
         tools, tool_seconds, tool_started = 0, 0.0, None
         scripted = adapter.prompt_on_stdin
         self.emit("turn_start", agent=name, turn=turn, prompt=prompt)
@@ -620,7 +794,7 @@ How the swarm works:
             events.clear()
 
         async def pump() -> None:
-            nonlocal tools, tool_seconds, tool_started
+            nonlocal tools, tool_seconds, tool_started, looped
             with open(self.cfg.data_dir / "logs" / f"{name}.jsonl", "ab") as raw:  # noqa: ASYNC230 - small local appends
                 while True:
                     try:
@@ -639,6 +813,14 @@ How the swarm works:
                         if kind == "tool":
                             tools += 1
                             tool_started = tool_started or now
+                            repeats[text] += 1
+                            if repeats[text] == lim.max_repeats:  # the agent is going round in circles
+                                looped = True
+                                self.db.x(
+                                    "INSERT INTO incidents(ts, agent, turn, rule, excerpt) VALUES(?,?,?,?,?)",
+                                    now, name, turn, "loop", text[:400],
+                                )  # fmt: skip
+                                kill(proc)
                         elif kind == "tool_result" and tool_started:
                             tool_seconds += now - tool_started
                             tool_started = None
@@ -679,20 +861,24 @@ How the swarm works:
         ok = proc.returncode == 0 and not timed_out and (total.done or not adapter.reports_done)
         now_row = self.db.agent(name)
         hold = now_row["hold"]
-        note = now_row["note"] if hold == "paused" else ""  # keep a tripwire's reason for pausing
+        # Keep a tripwire's reason for pausing, and the reason an agent left.
+        note = now_row["note"] if hold in ("paused", "retired") else ""
         self.retry.discard(name) if ok else self.retry.add(name)
         if ok:
             self.failures[name] = 0
             board.delivered(self.db, name, notes)
-        elif hold in ("stopped", "retired"):
-            note = f"{hold} by the operator"
+        elif hold == "retired":
+            pass
+        elif hold == "stopped":
+            note = "stopped by the operator"
         elif chaos:
             note = "turn killed by chaos injection"
         else:
             self.failures[name] += 1
             self.not_before[name] = time.time() + 20 * 3 ** (self.failures[name] - 1)  # 20 s, then 60 s
             note = (
-                f"turn timed out after {lim.turn_timeout_minutes:g} min" if timed_out
+                f"turn stopped as a loop: the same tool call {lim.max_repeats} times" if looped
+                else f"turn timed out after {lim.turn_timeout_minutes:g} min" if timed_out
                 else total.error or f"harness exited with code {proc.returncode}"
             )  # fmt: skip
             if self.failures[name] >= MAX_FAILURES:
@@ -758,7 +944,8 @@ How the swarm works:
         if self.retry & able:  # a failed turn is waiting out its back-off
             return False
         return not db.val(
-            "SELECT COUNT(*) FROM inbox i JOIN agents a ON a.name=i.agent WHERE a.hold='' AND a.state!='exhausted'"
+            "SELECT COUNT(*) FROM inbox i JOIN agents a ON a.name=i.agent "
+            "WHERE i.rank<3 AND a.hold='' AND a.state!='exhausted'"
         )
 
     def idle_seconds(self) -> float | None:
@@ -773,7 +960,7 @@ How the swarm works:
 
     async def _watch(self) -> None:
         cfg, db = self.cfg, self.db
-        last_sample, last_saved = 0.0, time.time()
+        last_sample, last_saved, last_death = 0.0, time.time(), time.time()
         while True:
             try:
                 now = time.time()
@@ -787,6 +974,17 @@ How the swarm works:
                     self.sample()
                 if not self.finished:
                     protocols.tick(db, cfg)
+                    board.escalate(db, cfg.notify.escalate_minutes)
+                    if (
+                        cfg.chaos.death_every_minutes
+                        and now - last_death >= cfg.chaos.death_every_minutes * 60
+                    ):
+                        last_death = now
+                        alive = [
+                            r["name"] for r in db.q("SELECT name FROM agents WHERE hold='' ORDER BY name")
+                        ]
+                        if len(alive) > 1:
+                            self.retire(self.rng.choice(alive), "chaos", "removed by chaos injection")
                     self.emit("tick")
                     if cfg.run.checkpoint_minutes and now - last_saved >= cfg.run.checkpoint_minutes * 60:
                         last_saved = now
@@ -832,3 +1030,19 @@ def _tasks_done(ctl: Controller) -> str:
         ctl.db.val("SELECT COUNT(*) FROM tasks WHERE status!='done'"),
     )
     return "tasks_done" if total and not left else "quiescent" if idle >= ctl.cfg.run.quiet_seconds else ""
+
+
+@mods.on("decided")
+def _act(ctl: Controller, decision: dict) -> None:
+    """Carry out a hire or a retirement that was put to a vote, if the swarm said yes."""
+    todo = json.loads(ctl.db.meta(f"action:{decision['id']}", "null"))
+    if not todo or decision["outcome"] != 1:
+        return
+    me = decision["opened_by"]
+    try:
+        if todo["do"] == "hire":
+            ctl.hire(me, todo["template"], todo["count"], decided=True)
+        else:
+            ctl.fire(me, todo["agent"], todo["why"], decided=True)
+    except SwarmError as e:
+        board.tell(ctl.db, me, f"Decision #{decision['id']} said yes, but it could not be done: {e}")

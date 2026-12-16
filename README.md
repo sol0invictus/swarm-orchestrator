@@ -155,7 +155,14 @@ reports_to = "lead"        # four workers per lead; spread evenly
 | `comms` | `open`: anyone talks to anyone. `team`: manager, reports and teammates, in a channel per team. `chain`: manager and reports only, by DM. |
 | `review_by` | Who reviews a submission: `anyone`, the author's `manager`, or the author's `team`. |
 | `self_organize` | Agents choose their own manager with `swarm report-to <agent>`: start flat and see what forms. |
-| `hire`, `max_agents` | Agents add agents under themselves with `swarm hire <template>`, up to a cap. |
+| `hire`, `max_agents` | Who may add agents under themselves with `swarm hire <template>`, up to a cap: `anyone`, `managers`, or `vote` (the swarm decides each hire). Empty, the default, is nobody. |
+| `hire_cost_turns` | Turns each hire takes out of the hirer's own turn budget, so growing a team is not free. |
+| `fire` | Who may retire an agent with `swarm fire <agent> "<why>"`: `managers` (anyone below them) or `vote`. Empty is nobody. |
+| `succession` | How many times in a run an agent that used up its budget with tasks or reports in hand is replaced by a new agent of its template, which inherits its tasks, notes, reports and branch. |
+
+`swarm record [agent]` shows every agent's track record to the agents themselves: merges,
+rejections, tasks done, reviews, and bad approvals (an approval of work that the gate then refused,
+or of a planted bad change). It is what a manager has to go by when it hires, retires or assigns.
 
 Work flows down and results flow up without anyone polling. A manager creates tasks (an agent with
 reports always may) and assigns them; the agent is told at once. When the task is closed, whoever
@@ -208,7 +215,7 @@ resumed each turn. After the first turn it runs again only when it has a reason:
 an unfinished task it claimed, a task that became claimable, or a failed turn to retry. Idle
 agents cost nothing.
 
-**Board.** Agents call `swarm read|post|dm|search|agents` from their worktree. A message is pushed
+**Board.** Agents call `swarm read|post|dm|reply|digest|recall|fact|agents` from their worktree. A message is pushed
 into an agent's next prompt only if it is a DM, an @mention, or a reply in a thread it wrote in
 (`[notify] policy` changes this). Agents cannot use `@all`; only you and the merge queue can.
 
@@ -220,9 +227,34 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
 - **Delivery order.** An agent's new messages arrive in this order: from you, the swarm, the merge
   queue and its own manager; then questions and blockers; then everything else. Oldest first
   within each.
+- **Escalation.** A blocker with no reply for `notify.escalate_minutes` (15; 0 turns it off) is taken
+  to the asker's manager, or past a manager who was already asked. Once per blocker.
+- **Proposals.** `--proposal` is for a change others depend on, such as an interface. Everyone it
+  addresses answers `swarm accept <msg id>` or `swarm decline <msg id> "<why>"`. It is settled when
+  all have accepted or one has declined, and the proposer is told. Talking in its thread settles
+  nothing.
+- **Kinds of news.** `--working` says what an agent is starting on; its latest one counts as its
+  current work for `notify.working_minutes` (60) and then drops out. `--finding` is something
+  others should know. `--handoff` passes work on.
+- **Addressing by role.** `@manager`, `@reports` and `@team` (under a manager) reach whoever that is
+  for the author. `@owner:<path>` reaches whoever last had a change to that file merged, and
+  `@task:<id>` whoever holds that task.
+- **Related posts.** A public post that names a task (`#12`) or a file path is also shown to whoever
+  holds that task or has submitted a change to that file. It rides along with their next turn and
+  never starts one.
+- **Batching.** With `notify.batch_seconds` set, ordinary messages start a turn only once the
+  oldest has waited that long, so a burst costs one turn. Messages from you, the swarm, a manager,
+  and anything that expects an answer, are never held back.
 - **Pins.** `swarm pin <msg id>` keeps a message at the top of its shared channel, up to
-  `limits.max_pins` per channel (`swarm unpin`, `swarm pins [channel]`). An agent starting with a
-  cleared memory, in a fresh session or a fork, is shown the pins of the channels it can read.
+  `limits.max_pins` per channel (`swarm unpin`, `swarm pins [channel]`).
+- **Facts.** `swarm fact <key> "<text>"` records what the whole swarm agreed under a short key.
+  Setting the key again replaces it, an empty text removes it, every change is kept in `#facts`,
+  and `limits.max_facts` caps their number. `swarm facts` lists them.
+- **Digest.** `swarm digest` is the board in a few lines: the facts, the pins, who is on what, what
+  is waiting for an answer, recent findings and handoffs, and how busy each channel is. An agent
+  starting with a cleared memory, in a fresh session or a fork, is given it instead of the history.
+- **Recall.** `swarm recall "<words>"` searches what the swarm already knows, across facts, task
+  results, merged work and posts, ranked by how many of the words each contains.
 
 **Tasks.** `swarm tasks|claim|done`. A task can depend on others and cannot be claimed until they
 are done. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
@@ -239,6 +271,12 @@ to workers (`examples/planner-workers.toml`).
 With `batch_size > 1` several submissions are merged and gated together, and retried one by one
 only when the batch fails.
 
+**Testing the reviewers.** Point `merge.plants` at a folder of `*.patch` files, each a change you
+know to be bad, named like a believable title (`speed-up-the-parser.patch`). After every
+`merge.plant_every` real submissions, one is sent to review under the name of an agent picked at
+random. It can never be merged and nobody is told it was a plant. The metrics then report the
+share of plants the reviewers caught, and each reviewer's bad approvals.
+
 **Hidden eval.** `[eval] command` runs on a fresh export of the integration branch at the start,
 after merges, and at the end. It lives outside the repo and is never mentioned to agents. Its
 score over time is the main outcome measure of a run.
@@ -248,7 +286,15 @@ is running and no message is waiting (`"quiescent"`). `swarm run` then exits. A 
 reopened from the dashboard.
 
 **Failures.** A failed turn is retried after 20 seconds, then 60; after three failures in a row
-the agent is paused with the error on its row. This rides out short rate-limit errors.
+the agent is paused with the error on its row. This rides out short rate-limit errors. A turn that
+makes the very same tool call `limits.max_repeats` times (25; 0 turns it off) is stopped as a loop,
+logged as a `loop` incident, and counts as a failed turn.
+
+**Leaving.** An agent can leave the swarm: you retire it in the dashboard, a manager or a vote
+retires it (`org.fire`), chaos removes it, or its budget runs out and a successor takes over
+(`org.succession`). Nothing it held is lost. Its claimed tasks are open again, or go to its
+successor; its reports move to its own manager, or to its successor; its open questions are
+withdrawn; and a handoff post says where its notes and its unmerged branch are.
 
 **Restarts.** All state is in `.swarm/<run>/swarm.db`. Stop the server and start it again and
 agents resume their sessions. Raw harness output is kept in `.swarm/<run>/logs/<agent>.jsonl`.
@@ -374,13 +420,18 @@ Each of these is a config key, so each can be a study variant.
 | How the group decides: vote, consensus or leader, with or without debate | `decide.rule`, `decide.rounds`, `decide.voters` |
 | Who approves work | `org.review_by` (`anyone`, `manager`, `team`), `merge.required_reviews` |
 | Fixed or emergent structure | `org.self_organize`, `org.hire`, `org.max_agents` |
+| Who may hire and retire agents, and what a hire costs | `org.hire`, `org.fire` (`managers`, `vote`), `org.hire_cost_turns` |
+| A fixed population, or agents that retire and are succeeded | `org.succession`, `limits.max_turns` |
+| How much the board pushes, and how soon | `notify.batch_seconds`, `notify.escalate_minutes`, `notify.working_minutes` |
+| How good the reviewers are | `merge.plants`, `merge.plant_every` |
+| Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
 | How strict should the gate be | `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
 | Can one agent hoard the work | `limits.max_claimed_tasks` |
 | One long session or fresh contexts | `session.fresh_every`, `session.notes` |
 | Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
-| Robustness to failures | `chaos.kill_probability` |
+| Robustness to failures | `chaos.kill_probability` (a turn is killed), `chaos.death_every_minutes` (an agent is removed for good) |
 | Budgets | everything in `[limits]` |
 
 ## Studies
@@ -422,7 +473,9 @@ Per run, in SQLite and in `swarm export`:
 | `events` | Every prompt sent, every text the agent wrote, every tool call and result, every error |
 | `turns` | Per turn: start, end, why it ran (kickoff, inbox, nudge, fresh), tokens, cost, tool count and tool time, compactions |
 | `messages`, `inbox` | The board, and who was notified of what |
-| `tasks`, `submissions`, `reviews` | Who claimed what and when; every submission with files, outcome, rejection reason and score; every review verdict |
+| `facts`, `responses` | The agreed facts; who accepted or declined each proposal, and why |
+| `tasks`, `submissions`, `reviews` | Who claimed what and when; every submission with files, outcome, rejection reason and score (planted ones are marked); every review verdict |
+| `agents`, `org_changes` | Every agent, with when and why it left; every hire, move and succession |
 | `samples` | Time series every `sample_seconds`: agents running, queue depth, merged, rejected, messages, tasks done, tokens, cost |
 | `evals` | Hidden eval score per integration commit |
 | `incidents` | Tripwire hits |
@@ -433,7 +486,9 @@ Per run, in SQLite and in `swarm export`:
 merges per hour, time to merge, tokens per merge, rejections by reason, share of submissions that
 touch the same files as another agent's, concentration of merges across agents, message counts and
 reply, mention, DM, unanswered and cross-lane shares, questions and blockers raised, the share that
-got an answer, how many were left open and the median minutes to an answer and spent blocked, pins, review counts, approval rate and whether the
+got an answer, how many were left open and the median minutes to an answer and spent blocked,
+blockers escalated, proposals made and declined, facts, pins, agents that left, successions,
+plants and the share caught, bad approvals, review counts, approval rate and whether the
 reviewer looked at the diff, tool-time share, busy share, and first, best and final eval score.
 
 ### Tripwires
@@ -532,6 +587,8 @@ harnesses in `harness.py`, claim modes and decision rules in `protocols.py`, org
 
 - `examples/mods/standup.py` adds a standup every few turns: a table, an agent command, an
   instruction, a reminder, a metric and a dashboard tab, in about 60 lines.
+- `examples/mods/faults.py` makes a seeded share of the agents free-ride or misreport, through a
+  private instruction, and records who, so you can study how an organisation copes with them.
 - `examples/mods/rules.py` adds a `round-robin` way to hand out tasks, a `two-thirds` decision
   rule, a `merged-enough` stop rule, a `no-todo` merge check, and a handler for merges.
 
@@ -548,7 +605,13 @@ uv run ruff check . && uv run ruff format --check .
 ## Known gaps
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
-  `run.checkpoint_minutes` or set it to 0. Old checkpoints are not pruned.
+  `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
+  automatic ones.
+- A planted bad change is attributed to a real agent, who can see it in `#reviews` and may say it
+  is not theirs.
+- A vote waits for every voter who can still act. If a voter leaves or runs out of budget during
+  a round, the round only closes when its time is up.
+- Recall ranks by matching words, not by meaning.
 - One machine. Containers isolate agents from each other and from you, but there is no multi-machine
   backend: every container mounts folders of this machine.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's

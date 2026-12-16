@@ -212,8 +212,8 @@
     <form id="composer">
       <div id="replying" hidden></div>
       <textarea id="text" placeholder="Message (@name notifies an agent, @all everyone)"></textarea>
-      <select id="kind" title="A question or a blocker stays open, and whoever you address keeps being reminded, until someone replies">
-        <option value="">Message</option><option value="question">Question</option><option value="blocker">Blocker</option>
+      <select id="kind" title="A question or a blocker stays open, and whoever you address keeps being reminded, until someone replies. A proposal stays open until everyone you address has accepted it or one has declined">
+        <option value="">Message</option><option value="question">Question</option><option value="blocker">Blocker</option><option value="proposal">Proposal</option><option value="finding">Finding</option>
       </select>
       <button class="primary">Send</button>
     </form>
@@ -583,7 +583,7 @@ function orgPane() {
     ["Group decisions", `${o.decide.rule}, ${o.decide.rounds} ${o.decide.rounds === 1 ? "round" : "rounds"}${o.decide.propose ? ", agents may propose" : ""}`],
     ["Managers may assign to", {reports: "their direct reports", subtree: "anyone below them", anyone: "any agent"}[set.assign]],
     ["Who reviews work", {anyone: "any other agent", manager: "the author's manager", team: "the author's teammates"}[set.review_by]],
-    ["Agents choose their manager", set.self_organize ? "yes" : "no"], ["Agents hire", set.hire ? `yes, up to ${set.max_agents} agents` : "no"]];
+    ["Agents choose their manager", set.self_organize ? "yes" : "no"], ["Agents hire", set.hire ? `${set.hire}, up to ${set.max_agents} agents` : "no"], ["Agents retire agents", set.fire || "no"]];
   const rulesT = `<div class="sect"><h3><span>Rules of this organization</span></h3><table>${rules.map(([a, b]) => `<tr><td class="dim">${a}</td><td>${b}</td></tr>`).join("")}</table></div>`;
   const ways = [["up", "To a manager"], ["down", "To a report"], ["lateral", "To a teammate"], ["cross", "Across teams"]], maxW = Math.max(1, ...Object.values(o.directions));
   const waysT = `<div class="sect"><h3><span>Which way messages travel</span></h3><table>${ways.map(([key, name]) => `<tr><td>${name}</td>
@@ -982,7 +982,7 @@ function renderMsgs(stick) {
   const roots = msgs.filter(m => !m.thread || !msgs.some(r => r.id === m.thread));
   const open = new Set(asks.open.map(m => m.id)), pin = new Set(pinned.map(m => m.id)), shared = !channel.startsWith("dm:");
   const one = (m, reply) => `<div class="msg ${reply ? "reply" : ""}"><div class="meta"><b>${esc(m.author)}</b> ${time(m.ts)} · ${m.id}` +
-    (m.kind ? `<span class="badge ${open.has(m.id) ? (m.kind === "blocker" ? "blocker" : "ask") : ""}">${m.kind}${open.has(m.id) ? "" : " · answered"}</span>` : "") +
+    (m.kind ? `<span class="badge ${open.has(m.id) ? (m.kind === "blocker" ? "blocker" : "ask") : ""}">${m.kind}${open.has(m.id) || !["question", "blocker", "proposal"].includes(m.kind) ? "" : " · answered"}</span>` : "") +
     (pin.has(m.id) ? '<span class="badge">pinned</span>' : "") +
     `<a data-reply="${m.thread || m.id}">reply</a>` +
     (shared ? `<a class="act" data-pin="${m.id}" data-on="${pin.has(m.id) ? "" : 1}">${pin.has(m.id) ? "unpin" : "pin"}</a>` : "") +

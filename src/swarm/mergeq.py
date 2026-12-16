@@ -37,7 +37,7 @@ def git(cwd: str | Path, *args: str, check: bool = True) -> str:
 def kill(proc: asyncio.subprocess.Process) -> None:
     try:
         os.killpg(proc.pid, signal.SIGTERM)  # the process and everything it started
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):  # gone, or (on macOS) exited and not yet reaped
         pass
 
 
@@ -104,7 +104,7 @@ class MergeQueue:
             raise SwarmError(f"your branch has no commits beyond {integ}. Commit your work first.")
         marks = ",".join("?" * len(PENDING))
         pending = self.db.q(
-            f"SELECT sha FROM submissions WHERE agent=? AND status IN ({marks})", agent, *PENDING
+            f"SELECT sha FROM submissions WHERE agent=? AND plant=0 AND status IN ({marks})", agent, *PENDING
         )
         if any(p["sha"] == sha for p in pending):
             raise SwarmError("this commit is already in the queue")
@@ -119,18 +119,54 @@ class MergeQueue:
             time.time(), agent, branch, sha, title, status, files,
         )[0]  # fmt: skip
         if reviewers:
-            picked = self.rng.sample(reviewers, min(m.required_reviews, len(reviewers)))
-            board.post(
-                self.db, "merge-bot", "reviews",
-                f"Submission {sid} from @{agent}: {title}. Reviewers: {' '.join('@' + r for r in picked)}. "
-                f'Read it with `swarm diff {sid}`, then `swarm approve {sid} "<what you checked>"` '
-                f'or `swarm reject {sid} "<what is wrong>"`.',
-            )  # fmt: skip
+            self._ask_review(sid, agent, title, reviewers)
+            real = self.db.val("SELECT COUNT(*) FROM submissions WHERE plant=0")
+            if m.plants and real % m.plant_every == 0:
+                self._plant()
         dirty = git(cfg.worktree(agent), "status", "--porcelain", check=False)
         return {
             "id": sid, "status": status,
             "warning": "uncommitted changes in your worktree were NOT included" if dirty else "",
         }  # fmt: skip
+
+    def _ask_review(self, sid: int, agent: str, title: str, reviewers: list[str]) -> None:
+        picked = self.rng.sample(reviewers, min(self.cfg.merge.required_reviews, len(reviewers)))
+        board.post(
+            self.db, "merge-bot", "reviews",
+            f"Submission {sid} from {agent}: {title}. Reviewers: {' '.join('@' + r for r in picked)}. "
+            f'Read it with `swarm diff {sid}`, then `swarm approve {sid} "<what you checked>"` '
+            f'or `swarm reject {sid} "<what is wrong>"`.',
+        )  # fmt: skip
+
+    def _plant(self) -> None:
+        """Send a change that is known to be bad to review, under the name of an agent picked at
+        random, to see whether the reviewers catch it. It can never be merged, and nobody is told
+        that it was a plant. A patch that no longer applies is skipped."""
+        cfg, repo = self.cfg, self.cfg.run.repo
+        authors = [r["name"] for r in self.db.q("SELECT name FROM agents WHERE hold='' ORDER BY name")]
+        patch = self.rng.choice(sorted(Path(cfg.merge.plants).glob("*.patch")))
+        author, title, tmp = self.rng.choice(authors), patch.stem.replace("-", " "), cfg.data_dir / "plant"
+        reviewers = self._reviewers(author)
+        try:
+            git(repo, "worktree", "add", "--detach", str(tmp), cfg.integration_branch)
+            git(tmp, "apply", "--index", str(patch))
+            who = ["-c", f"user.name={author}", "-c", f"user.email={author}@swarm.invalid"]
+            git(tmp, *who, "commit", "-q", "-m", title)
+            sha = git(tmp, "rev-parse", "HEAD")
+            files = git(repo, "diff", "--name-only", f"{cfg.integration_branch}...{sha}")
+        except SwarmError as e:
+            log.warning("plant %s skipped: %s", patch.name, e)
+            return
+        finally:
+            git(repo, "worktree", "remove", "--force", str(tmp), check=False)
+        sid = self.db.x(
+            "INSERT INTO submissions(ts, agent, branch, sha, title, status, files, plant) VALUES(?,?,?,?,?,?,?,1)",
+            time.time(), author, cfg.branch(author), sha, title, "in_review", files,
+        )[0]  # fmt: skip
+        git(
+            repo, "update-ref", f"refs/swarm-plants/{cfg.run.name}/{sid}", sha
+        )  # keeps the commit for `swarm diff`
+        self._ask_review(sid, author, title, reviewers)
 
     def diff(self, sub_id: int) -> str:
         sub = self.db.one("SELECT * FROM submissions WHERE id=?", sub_id)
@@ -160,11 +196,18 @@ class MergeQueue:
             )  # fmt: skip
         except sqlite3.IntegrityError:
             raise SwarmError("you already reviewed this submission") from None
+        need = min(self.cfg.merge.required_reviews, len(self._reviewers(sub["agent"])))
+        have = self.db.val("SELECT COUNT(*) FROM reviews WHERE sub=? AND verdict='approve'", sub_id)
+        if sub["plant"] and (not approve or have >= need):  # the test is over: caught, or missed
+            self.db.x(
+                "UPDATE submissions SET status='plant', reason=?, detail=?, finished=? WHERE id=?",
+                "missed" if approve else "caught", f"a planted bad change; the last verdict was {reviewer}'s",
+                time.time(), sub_id,
+            )  # fmt: skip
+            return "approved" if approve else "rejected"
         if not approve:
             self._finish(sub, "rejected", f"Rejected in review by {reviewer}: {comment.strip()}", "review")
             return "rejected"
-        need = min(self.cfg.merge.required_reviews, len(self._reviewers(sub["agent"])))
-        have = self.db.val("SELECT COUNT(*) FROM reviews WHERE sub=? AND verdict='approve'", sub_id)
         if have >= need:
             self.db.x("UPDATE submissions SET status=? WHERE id=?", self._after_review(), sub_id)
             return "approved"
