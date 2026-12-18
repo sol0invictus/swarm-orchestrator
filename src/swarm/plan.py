@@ -1,0 +1,87 @@
+"""`swarm plan "<goal>"`: ask a model for a team and a task list, and write them as a config to
+read, change and then start. Nothing runs until you start it."""
+
+import json
+import tomllib
+from pathlib import Path
+
+from . import judge
+from .config import ConfigError, build
+
+ASK = """You are setting up a team of AI agents that will work on one goal in a shared workspace. Each
+agent is a headless coding agent with its own copy of the workspace. They coordinate on a message board
+and a shared task list, and their work is merged through a queue. The work can be anything whose result
+is files: code, documents, data, research.
+
+The goal:
+{goal}
+
+Propose the smallest team that does this well, and the tasks to start from. Rules:
+- 2 to {agents} agents in total. Use one template with a count for agents that do the same kind of work.
+- Names are lowercase letters, digits and dashes. Every prompt is one or two sentences on that
+  agent's part of the work.
+- Add a manager only if the work needs one; a template reports to it with "reports_to".
+- Exactly one template is the verifier ("can_verify": true): it checks the finished whole against the
+  goal by running it, and the run is finished only when it has passed.
+- 3 to 12 tasks, each small enough for one agent, with "deps" listing the 1-based positions of the
+  tasks that must be done first.
+- "test_command" is a shell command that must pass on every merge, or "" if there is no sensible one yet.
+
+Answer with JSON only:
+{{"name": "<short run name>", "test_command": "",
+  "agents": [{{"name": "", "count": 1, "prompt": "", "reports_to": "", "can_create_tasks": false, "can_verify": false}}],
+  "tasks": [{{"title": "", "body": "", "deps": []}}]}}"""
+
+
+def _toml(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(v) for v in value) + "]"
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _table(header: str, row: dict) -> str:
+    return "\n".join(
+        [header, *(f"{k} = {_toml(v)}" for k, v in row.items() if v not in ("", [], None, False))]
+    )
+
+
+def render(goal: str, plan: dict, repo: str, harness: str, model: str, max_turns: int) -> str:
+    """The plan as a swarm.toml."""
+    run = {"name": plan.get("name") or "swarm", "repo": repo, "goal": goal, "stop_when": "verified"}
+    parts = [
+        "# Proposed by `swarm plan`. Read it, change what you like, then start it with: swarm serve <this file>",
+        _table("[run]", run),
+        _table("[merge]", {"test_command": plan.get("test_command") or ""}),
+        _table("[limits]", {"max_turns": max_turns, "max_run_minutes": 120, "warn_minutes": 10}),
+    ]
+    for a in plan.get("agents", []):
+        keep = ("name", "count", "prompt", "reports_to", "can_create_tasks", "can_verify")
+        agent = {"name": a.get("name"), "harness": harness, "model": model, **{k: a.get(k) for k in keep[1:]}}
+        parts.append(_table("[[agents]]", agent))
+    parts += [
+        _table("[[tasks]]", {k: t.get(k) for k in ("title", "body", "deps")}) for t in plan.get("tasks", [])
+    ]
+    return "\n\n".join(p for p in parts if "\n" in p or p.startswith("#")) + "\n"
+
+
+def propose(goal: str, out: Path, repo: str, harness: str, model: str, agents: int, max_turns: int) -> str:
+    """Write the proposed config to `out` and return a few lines on what it would start."""
+    if out.exists():
+        raise ValueError(f"{out} already exists; pass --out for another file")
+    plan = judge.ask(harness, model, ASK.format(goal=goal.strip(), agents=agents))
+    text = render(goal.strip(), plan, repo, harness, model, max_turns)
+    try:
+        cfg = build(tomllib.loads(text), out.resolve().parent)
+    except (ConfigError, tomllib.TOMLDecodeError) as e:
+        raise ValueError(f"the proposed plan is not a valid config ({e}). Run it again.") from None
+    out.write_text(text)
+    team = ", ".join(f"{t.count} x {name}" for name, t in cfg.templates.items())
+    n = sum(t.count for t in cfg.templates.values())
+    return (
+        f"proposed: {team}; {len(cfg.tasks)} tasks; at most {n * max_turns} turns in all\n"
+        f"written to {out}. Nothing has started. Read it, then: swarm serve {out}"
+    )

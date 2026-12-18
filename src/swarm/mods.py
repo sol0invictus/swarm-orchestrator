@@ -17,12 +17,27 @@ Named choices, picked in the config by name:
     @mods.notify("digest")            fn(agent, author, channel, direct) -> bool   notify.policy
     @mods.sandbox("bwrap")            fn like sandbox.docker                  sandbox.kind
     @mods.gate("lint")                async fn(mq, start, subs) -> why or ""  merge.checks
+    @mods.hire("seniors", vote=False) fn(ctl, me) -> why me may not hire, or ""   org.hire
+    @mods.fire("peers", whom="...")   fn(ctl, me) -> the agents me may retire     org.fire
+                                      (vote=True puts a hire or a retirement to the swarm first)
+    @mods.voters("managers")          fn(tree, opener) -> who votes           decide.voters
+    @mods.action("retire")            fn(ctl, agent, rule, text)              tripwires: action
+    mods.kind("risk")(None)           a kind of board note, `swarm post --kind risk`
 
 Parts that are on in every run that names the mod:
 
     @mods.on("turn_end")              fn(ctl, **what happened); see EVENTS
+    @mods.rule("post")                fn(ctl, me, **the action) -> why the agent may not, or ""; see ACTIONS
     @mods.kickoff                     fn(ctl, spec) -> text added to an agent's instructions
     @mods.each_turn                   fn(ctl, spec, row) -> text added to every turn's prompt
+    @mods.prompt                      fn(ctl, spec, prompt, cause) -> the prompt to send instead
+    @mods.wake                        fn(ctl, spec, row) -> true to give an idle agent a turn now
+    @mods.budget                      fn(ctl, row) -> why this agent may run no more turns, or ""
+    @mods.busy                        fn(ctl) -> true while the mod has work going, so the run is not quiet
+    @mods.env                         fn(ctl, spec) -> variables added to the agent's environment
+    @mods.check                       fn(cfg) -> what is wrong with the config, or ""
+    mods.section("standup", "text with {{placeholders}}")   an instruction of the mod's own, which
+                                      `[run] prompts` can replace; `ctl.text("standup", ...)` fills it in
     @mods.metrics                     fn(db) -> numbers added to the run's metrics
     @mods.api                         fn(app, ctx) adds HTTP routes; ctx has cfg, db, ctl, who, operator
     @mods.command("standup", usage="standup <text>", help="...")   fn(ctl, me, args) -> text
@@ -30,7 +45,9 @@ Parts that are on in every run that names the mod:
     @mods.panel("standups", title="Standups")   fn(ctl) -> HTML for a dashboard tab
     mods.table("CREATE TABLE IF NOT EXISTS ...", name="standups", times=["ts"])
 
-A mod reads its own settings from `cfg.mod.get("<its name>", {})`, the `[mod.<name>]` table."""
+A mod reads its own settings from `cfg.mod.get("<its name>", {})`, the `[mod.<name>]` table. What it
+must remember while a run is live goes in `ctl.state`, a dict of the run's own, not in a global:
+one process can hold several runs. `swarm mods [files]` lists every part and who provides it."""
 
 import importlib
 import importlib.util
@@ -41,7 +58,15 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 CORE = "swarm"  # the owner of everything that ships
-BUILT_IN = ("harness", "board", "org", "protocols", "sandbox", "controller")  # modules that register parts
+BUILT_IN = (
+    "harness",
+    "board",
+    "org",
+    "protocols",
+    "sandbox",
+    "controller",
+    "upkeep",
+)  # modules that register parts
 EVENTS = {
     "run_start": "ctl",
     "run_end": "ctl, reason",
@@ -49,10 +74,36 @@ EVENTS = {
     "turn_start": "ctl, agent, turn, prompt",
     "turn_end": "ctl, agent, turn, ok",
     "message": "ctl, message; every post and DM, system messages included",
+    "task_added": "ctl, task",
+    "task_claimed": "ctl, task; taken, assigned or won",
     "task_done": "ctl, task",
+    "submitted": "ctl, submission",
+    "reviewed": "ctl, submission, reviewer, approve",
     "merged": "ctl, submission",
     "rejected": "ctl, submission",
+    "verified": "ctl, agent, ok, sha",
     "decided": "ctl, decision",
+    "agent_joined": "ctl, agent, by",
+    "agent_left": "ctl, agent, by, why",
+    "incident": "ctl, agent, rule, excerpt; a tripwire, a loop, a stall, a refused tool call",
+}
+# What an agent can do that a rule may refuse, with what the rule is told about it. Rules are not
+# asked about the operator.
+ACTIONS = {
+    "post": "channel, body, kind, thread; DMs and replies too",
+    "task_add": "title, body, lane",
+    "claim": "task",
+    "assign": "task, to",
+    "done": "task, result",
+    "bid": "task, turns",
+    "propose": "question, options",
+    "vote": "decision, choice",
+    "report_to": "boss",
+    "hire": "template, count",
+    "fire": "agent, why",
+    "submit": "title",
+    "review": "submission, approve, comment",
+    "verify": "ok, text",
 }
 
 _loading = CORE  # the mod whose import is running
@@ -125,11 +176,18 @@ review_by = Registry("[org] review_by")
 notify = Registry("notify policy")
 sandbox = Registry("[sandbox] kind")
 gate = Registry("[merge] checks")
+hire = Registry("[org] hire")
+fire = Registry("[org] fire")
+voters = Registry("[decide] voters")
+action = Registry("action")
+kind = Registry("kind of note")
 command = Registry("command")
 panel = Registry("panel")
 kickoff, each_turn, metrics, api = Hook(), Hook(), Hook(), Hook()
+prompt, wake, budget, busy, env, check = Hook(), Hook(), Hook(), Hook(), Hook(), Hook()
 _events = {event: Hook() for event in EVENTS}
-_tables = Hook()
+_rules = {act: Hook() for act in ACTIONS}
+_tables, _sections = Hook(), Hook()
 
 
 def on(event: str) -> Hook:
@@ -140,6 +198,48 @@ def on(event: str) -> Hook:
 
 def handlers(event: str, active: tuple[str, ...]) -> list:
     return _events[event].each(active)
+
+
+def rule(act: str) -> Hook:
+    if act not in _rules:
+        raise ModError(f"no action {act!r}; the actions are: {', '.join(ACTIONS)}")
+    return _rules[act]
+
+
+def rules(act: str, active: tuple[str, ...]) -> list:
+    return _rules[act].each(active)
+
+
+def section(name: str, text: str) -> None:
+    """An instruction of the mod's own (see prompts.py), which a run's `[run] prompts` can replace."""
+    _sections((name, text.strip("\n")))
+
+
+def sections(active: tuple[str, ...]) -> dict[str, str]:
+    return dict(_sections.each(active))
+
+
+def describe(active: tuple[str, ...]) -> str:
+    """Every extension point with what is registered on it, and by whom when it is a mod."""
+
+    def name(owner: str, what: str) -> str:
+        return what if owner == CORE else f"{what} ({owner})"
+
+    def fns(hook: Hook) -> str:
+        used = [(o, fn) for o, fn in hook.fns if o in (CORE, *active)]
+        return ", ".join(name(o, getattr(fn, "__name__", "") or str(fn)) for o, fn in used)
+
+    parts = {k: v for k, v in globals().items() if isinstance(v, (Registry, Hook)) and not k.startswith("_")}
+    lines = [
+        f"{key}: " + ", ".join(name(part.items[n][0], n) for n in part.names(active))
+        for key, part in parts.items() if isinstance(part, Registry)
+    ]  # fmt: skip
+    lines += [f"{key}: {fns(part)}" for key, part in parts.items() if isinstance(part, Hook) and fns(part)]
+    lines += [f"on {event}: {fns(hook)}" for event, hook in _events.items() if fns(hook)]
+    lines += [f"rule {act}: {fns(hook)}" for act, hook in _rules.items() if fns(hook)]
+    lines += [f"table: {name(o, t['name'])}" for o, t in _tables.fns if o in active]
+    lines += [f"section: {name(o, s[0])}" for o, s in _sections.fns if o in active]
+    return "\n".join(lines)
 
 
 def table(sql: str, name: str, times: list[str] | None = None) -> None:

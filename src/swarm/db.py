@@ -81,6 +81,9 @@ CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, body TEXT, by TEXT, ts RE
 -- Answers to a proposal: each agent it was put to accepts or declines.
 CREATE TABLE IF NOT EXISTS responses(
   msg INTEGER, agent TEXT, accept INTEGER, why TEXT, ts REAL, PRIMARY KEY(msg, agent));
+-- A verifier's verdict on the merged work as it stood at one commit of the integration branch.
+CREATE TABLE IF NOT EXISTS verifications(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, agent TEXT, sha TEXT, ok INTEGER, text TEXT);
 CREATE TABLE IF NOT EXISTS judgments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, judge TEXT, kind TEXT, target TEXT, label TEXT, detail TEXT);
 """

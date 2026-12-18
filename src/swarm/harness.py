@@ -12,13 +12,14 @@ with `@mods.harness("<name>")` that has:
     prompt_on_stdin                      true if the prompt is piped in, not passed in argv
     reports_done                         true if `parse` says when a turn ended well; else exit code 0 is enough
     check(spec) -> str                   optional: what is wrong with an agent's settings, or ""
+    guards                               optional: true if `argv` runs the guard when ctx.guard is set
 """
 
 import json
 import uuid
 from dataclasses import dataclass, field
 
-from . import mods
+from . import guard, mods
 from .config import AgentSpec, Limits
 
 
@@ -27,6 +28,7 @@ class TurnContext:
     git_dir: str  # the repo's .git directory; worktree commits are written there
     extra_dirs: list[str]  # other directories the agent may write (its notes directory)
     limits: Limits
+    guard: bool = False  # refuse commands and writes that leave the worktree (guard.py)
 
 
 @dataclass
@@ -49,7 +51,7 @@ def _clip(value, n: int = 1500) -> str:
 
 @mods.harness("claude")
 class Claude:
-    binary, prompt_on_stdin, reports_done = "claude", False, True
+    binary, prompt_on_stdin, reports_done, guards = "claude", False, True, True
     running_totals = frozenset(
         {"usd"}
     )  # total_cost_usd covers the whole resumed session; tokens are per call
@@ -69,6 +71,8 @@ class Claude:
             a += ["--max-budget-usd", str(ctx.limits.max_usd_per_turn)]
         for d in ctx.extra_dirs:
             a += ["--add-dir", d]
+        if ctx.guard:
+            a += ["--settings", guard.settings()]
         return a + spec.extra_args
 
     def parse(self, line: str) -> Parsed:

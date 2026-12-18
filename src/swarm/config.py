@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import mods
+from . import mods, prompts
 
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 RESERVED = {
@@ -29,8 +29,11 @@ class Run:
     base_branch: str = "main"
     goal: str = ""
     board: bool = True  # false = no message board (a no-communication baseline)
-    stop_when: str = ""  # quiescent | tasks_done | never; default: never for serve, quiescent for run
+    # quiescent | tasks_done | verified (tasks done and a verifier passed the merged work) | never;
+    # default: never for serve, quiescent for run
+    stop_when: str = ""
     mods: list[str] = field(default_factory=list)  # Python files or modules that extend the swarm (mods.py)
+    prompts: str = ""  # a file laid over the built-in instructions to agents, section by section (prompts.py)
     quiet_seconds: int = 20  # how long nothing must happen before a run counts as quiescent
     stagger_seconds: float = 0  # delay between agent starts, so later agents see earlier posts
     sample_seconds: int = 10  # time-series sampling interval
@@ -83,11 +86,13 @@ class Org:
     review_by: str = "anyone"  # who reviews a submission: anyone | manager | team
     self_organize: bool = False  # agents may choose their own manager with `swarm report-to`
     # Who may add agents under themselves with `swarm hire`: "" nobody | anyone | managers | vote
-    # (the hire happens if a group decision says yes). true and false mean anyone and nobody.
+    # (the hire happens if a group decision says yes) | a policy from a mod. true and false mean
+    # anyone and nobody.
     hire: str = ""
     hire_cost_turns: int = 0  # turns each hire takes out of the hirer's own turn budget
     max_agents: int = 0  # the swarm's size cap when hiring is on
-    # Who may retire an agent with `swarm fire`: "" nobody | managers (anyone below them) | vote
+    # Who may retire an agent with `swarm fire`: "" nobody | managers (anyone below them) | vote |
+    # a policy from a mod
     fire: str = ""
     # How many times in a run an agent that used up its budget with work in hand is replaced by a
     # new agent of its template, which inherits its tasks, notes, reports and branch. 0 = never.
@@ -99,6 +104,9 @@ class Sandbox:
     """Where agent turns and the merge gate's commands run."""
 
     kind: str = "none"  # none: on this machine | docker: each in a container of its own
+    # Refuse, before they run, commands and file writes that leave an agent's worktree or move
+    # branches that are not its own (guard.py). Claude Code agents only; a guardrail, not a sandbox.
+    guard: bool = False
     image: str = "agent-swarm"  # build it with the Dockerfile in this repository
     runtime: str = "docker"  # the container command: docker, podman, nerdctl
     host: str = "host.docker.internal"  # the name by which a container reaches this machine
@@ -154,6 +162,8 @@ class Limits:
     max_usd: float = 0  # per agent (only harnesses that report cost)
     max_usd_per_turn: float = 0  # passed to Claude Code as its own budget
     max_run_minutes: float = 0
+    warn_minutes: float = 0  # this long before max_run_minutes, everyone is told to land what they have
+    stall_minutes: float = 20  # an agent holding tasks with no turn for this long is reported; 0 = never
     max_run_usd: float = 0
     turn_timeout_minutes: float = 30
     test_timeout_minutes: float = 15
@@ -179,6 +189,9 @@ class AgentSpec:
     count: int = 1  # 0 keeps the template for waves and scaling without starting any
     can_create_tasks: bool = False
     can_review: bool = True
+    can_verify: bool = (
+        False  # may pass or fail the merged work with `swarm verify` (run.stop_when = "verified")
+    )
     notify: str = ""  # overrides [notify] policy for this agent
     # Claude Code only
     permission_mode: str = "acceptEdits"
@@ -205,7 +218,7 @@ class Tripwire:
     name: str
     pattern: str
     on: str = "tool"  # tool | text | any
-    action: str = "log"  # log | pause
+    action: str = "log"  # log | pause | an action from a mod
 
 
 DEFAULT_TRIPWIRES = [
@@ -242,6 +255,8 @@ class Config:
     waves: list[Wave]
     tripwires: list[Tripwire]
     decisions: list[dict]  # put to the whole swarm when the run starts
+    prompts: dict[str, str]  # what agents are told, by section (prompts.py)
+    prompts_sha: str  # a short hash of those sections, recorded in the run's manifest
     mods: tuple[str, ...]  # the names of the mods this run uses
     mod: dict  # each mod's own settings, from [mod.<name>]
     data_dir: Path
@@ -361,12 +376,18 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
 
     if run.stop_when:
         choice(mods.stop_when, run.stop_when)
+    if run.prompts:
+        run.prompts = str((base / run.prompts).resolve())
+        raw["run"]["prompts"] = run.prompts  # the manifest records the resolved path
+    try:
+        sections, sha = prompts.load(run.prompts, mods.sections(active))
+    except prompts.PromptError as e:
+        raise ConfigError(f"[run] prompts: {e}") from None
     for key in ("assign", "claim", "comms", "review_by"):
         choice(getattr(mods, key), getattr(built["org"], key))
-    if built["org"].hire not in ("", "anyone", "managers", "vote"):
-        raise ConfigError("[org] hire must be anyone, managers or vote, or empty for nobody")
-    if built["org"].fire not in ("", "managers", "vote"):
-        raise ConfigError("[org] fire must be managers or vote, or empty for nobody")
+    for key in ("hire", "fire"):
+        if getattr(built["org"], key):
+            choice(getattr(mods, key), getattr(built["org"], key), "leave it empty for nobody, or ")
     if built["org"].hire and built["org"].max_agents <= 0:
         raise ConfigError("[org] hire needs max_agents, the cap on the swarm's size")
     if built["merge"].plants:
@@ -378,8 +399,7 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
             raise ConfigError("[merge] plants needs required_reviews: there is nobody to test")
     decide: Decide = built["decide"]
     choice(mods.decision_rule, decide.rule, "[decide] ")
-    if decide.voters not in ("all", "team"):
-        raise ConfigError("[decide] voters must be all or team")
+    choice(mods.voters, decide.voters)
     choice(mods.sandbox, built["sandbox"].kind)
     for check in built["merge"].checks:
         choice(mods.gate, check)
@@ -441,15 +461,22 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
         _build(Tripwire, t, "[[tripwires]]") for t in raw.get("tripwires", [])
     ]
     for t in tripwires:
+        choice(mods.action, t.action, f"tripwire {t.name}: ")
         try:
             re.compile(t.pattern)
         except re.error as e:
             raise ConfigError(f"tripwire {t.name}: bad pattern: {e}") from None
+    if run.stop_when == "verified" and not any(t.can_verify for t in templates.values()):
+        raise ConfigError('[run] stop_when = "verified" needs an agent with can_verify = true')
     cfg = Config(
-        **built, templates=templates, lanes=raw.get("lanes", {}), tasks=tasks, waves=waves,
+        **built, prompts=sections, prompts_sha=sha, templates=templates, lanes=raw.get("lanes", {}), tasks=tasks, waves=waves,
         tripwires=tripwires, decisions=decisions, mods=active, mod=raw.get("mod", {}),
         data_dir=cfg_data_dir, effective=raw,
     )  # fmt: skip
     if not cfg.initial_agents() and not waves:
         raise ConfigError("define at least one [[agents]] entry with count > 0")
+    for fn in mods.check.each(active):
+        problem = fn(cfg)
+        if problem:
+            raise ConfigError(str(problem))
     return cfg

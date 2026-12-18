@@ -88,6 +88,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     def say(me: str, channel: str, text: str, thread: int | None = None, kind: str = "") -> dict:
         cap = 0 if me == "human" else cfg.limits.max_post_chars
+        ctl.may("post", me, channel=channel, body=text, kind=kind, thread=thread)
         if board.members(channel) is not None:
             return {"id": board.post(db, me, channel, text, thread, cap, kind=kind)}
         reach, allowed = limits(me)
@@ -201,6 +202,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     def add_task(body: dict = Body(...), me: str = Depends(who)):
         if me != "human" and not (ctl.specs[me].can_create_tasks or org.reports(org.tree(db), me)):
             raise SwarmError("you are not allowed to create tasks")
+        ctl.may("task_add", me, title=body["title"], body=body.get("body", ""), lane=body.get("lane", ""))
         deps = [int(d) for d in body.get("deps", [])]
         known = {r["id"] for r in db.q("SELECT id FROM tasks")}
         if set(deps) - known or (body.get("parent") and body["parent"] not in known):
@@ -210,6 +212,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             body["title"], body.get("body", ""), body.get("lane", ""), body.get("parent"),
             ",".join(map(str, deps)), me, time.time(),
         )[0]  # fmt: skip
+        db.emit("task_added", task=db.one("SELECT * FROM tasks WHERE id=?", tid))
         return {"id": tid}
 
     def unblocked(t: dict) -> None:
@@ -233,6 +236,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         why = mods.claim.get(cfg.org.claim).refuse(cfg, db, me, t) if me != "human" else ""
         if why:
             raise SwarmError(why)
+        ctl.may("claim", me, task=t)
         held = db.val("SELECT COUNT(*) FROM tasks WHERE status='claimed' AND owner=?", me)
         if cfg.limits.max_claimed_tasks and me != "human" and held >= cfg.limits.max_claimed_tasks:
             raise SwarmError(f"you already hold {held} claimed task(s); finish one before claiming another")
@@ -242,6 +246,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             time.time(),
             task_id,
         )[1]:
+            db.emit("task_claimed", task=db.one("SELECT * FROM tasks WHERE id=?", task_id))
             return {"ok": True}
         raise SwarmError(f"task {task_id} is {t['status']} (owner: {t['owner'] or 'none'})")
 
@@ -262,10 +267,12 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         ):
             raise SwarmError(f"task {task_id} is {t['status']} (owner: {t['owner'] or 'none'})")
         unblocked(t)
+        ctl.may("assign", me, task=t, to=to)
         db.x(
             "UPDATE tasks SET status='claimed', owner=?, assigned_by=?, claimed=? WHERE id=?",
             to, me, time.time(), task_id,
         )  # fmt: skip
+        db.emit("task_claimed", task=db.one("SELECT * FROM tasks WHERE id=?", task_id))
         board.tell(
             db,
             to,
@@ -278,6 +285,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         """Close a task, with a result. Whoever assigned or created it is told, and so is the owner
         of its parent task once every subtask is done: that is how work reports up a hierarchy."""
         result = str(body.get("result") or "").strip()[:4000]
+        ctl.may("done", me, task=db.one("SELECT * FROM tasks WHERE id=?", task_id), result=result)
         sql = (
             "UPDATE tasks SET status='done', done=?, result=? WHERE id=? AND status!='done' "
             "AND (owner=? OR assigned_by=? OR ?='human')"
@@ -303,6 +311,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     @app.post("/api/tasks/{task_id}/bid")
     def bid(task_id: int, body: dict = Body(...), me: str = Depends(who)):
+        ctl.may("bid", me, task=db.one("SELECT * FROM tasks WHERE id=?", task_id), turns=int(body["turns"]))
         protocols.bid(db, cfg, me, task_id, int(body["turns"]), str(body.get("why") or ""))
         return {"ok": True}
 
@@ -314,6 +323,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     def propose(body: dict = Body(...), me: str = Depends(who)):
         if me != "human" and not cfg.decide.propose:
             raise SwarmError("agents cannot open decisions in this run")
+        ctl.may("propose", me, question=body["question"], options=body["options"])
         new = protocols.open_decision(
             db, cfg, me, body["question"], body["options"],
             body.get("rule", ""), int(body.get("rounds") or 0), bool(body.get("gate")) and me == "human",
@@ -322,6 +332,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     @app.post("/api/decisions/{decision}/vote")
     def cast(decision: int, body: dict = Body(...), me: str = Depends(who)):
+        ctl.may("vote", me, decision=decision, choice=int(body["choice"]))
         return {
             "status": protocols.vote(db, cfg, me, decision, int(body["choice"]), str(body.get("why") or ""))
         }
@@ -334,15 +345,18 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if me != "human" and not cfg.org.self_organize:
             raise SwarmError("the organisation is fixed in this run")
         boss = body.get("boss") or ""
+        ctl.may("report_to", me, boss="" if boss == "none" else boss)
         ctl.set_boss(body["agent"] if me == "human" else me, "" if boss == "none" else boss, me)
         return {"ok": True}
 
     @app.post("/api/hire")
     async def hire(body: dict = Body(...), me: str = Depends(who)):
+        ctl.may("hire", me, template=body["template"], count=int(body.get("count", 1)))
         return ctl.hire(me, body["template"], int(body.get("count", 1)))
 
     @app.post("/api/fire")
     def fire(body: dict = Body(...), me: str = Depends(who)):
+        ctl.may("fire", me, agent=body["agent"], why=str(body.get("why") or ""))
         return ctl.fire(me, body["agent"], str(body.get("why") or ""))
 
     @app.get("/api/org")
@@ -389,6 +403,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     def submit(body: dict = Body(...), me: str = Depends(who)):
         if me == "human":
             raise SwarmError("only agents submit branches")
+        ctl.may("submit", me, title=body.get("title", ""))
         return mq.submit(me, body.get("title", ""))
 
     @app.get("/api/submissions")
@@ -409,7 +424,22 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if me == "human":
             mq.operator_review(sub_id, action == "approve", body.get("reason", ""))
             return {"result": action}
+        sub = db.one("SELECT * FROM submissions WHERE id=?", sub_id)
+        ctl.may("review", me, submission=sub, approve=action == "approve", comment=body.get("reason", ""))
         return {"result": mq.review(me, sub_id, action == "approve", body.get("reason", ""))}
+
+    @app.post("/api/verify")
+    def verify(body: dict = Body(...), me: str = Depends(who)):
+        ctl.may("verify", me, ok=bool(body.get("ok")), text=str(body.get("text") or ""))
+        ctl.verify(me, bool(body.get("ok")), str(body.get("text") or ""))
+        return {"sha": mq.head[:10]}
+
+    @app.post("/api/guard")
+    def guarded(body: dict = Body(...), me: str = Depends(who)):
+        """An agent's guard refused one of its tool calls: keep it with the run's incidents."""
+        what = f"{str(body.get('why'))[:150]}: {str(body.get('call'))[:240]}"
+        ctl.incident(me, db.agent(me)["turns"] + 1 if me != "human" else 0, "guard", what)
+        return {"ok": True}
 
     # ---- operator ----------------------------------------------------------------------
 

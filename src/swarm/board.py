@@ -13,13 +13,17 @@ PATH = re.compile(r"[\w./-]*\w")
 CHANNEL = re.compile(r"^[a-z][a-z0-9-]*$")
 SYSTEM = {"human", "merge-bot", "swarm"}
 ASKS = {"question", "blocker", "proposal"}  # messages that stay open until they are answered
-NOTES = {"finding", "working", "handoff"}  # messages that say what kind of news they carry
 IS_ASK = "kind IN ('question', 'blocker', 'proposal')"
 FYI = 3  # the inbox rank of a post that is only related to an agent's work: it never wakes the agent
 
 
 class BoardError(ValueError):
     pass
+
+
+# Kinds of message that say what news they carry. A mod adds its own with mods.kind("<name>")(None).
+for _note in ("finding", "working", "handoff"):
+    mods.kind(_note)(None)
 
 
 def dm_channel(a: str, b: str) -> str:
@@ -120,9 +124,10 @@ def post(
     reach: set[str] | None = None, kind: str = "",
 ) -> int:  # fmt: skip
     """`reach`, when given, is the set of agents the author is allowed to address. A `kind` says what
-    the message is: one of ASKS stays open until it is answered, one of NOTES is a kind of news."""
-    if kind and kind not in ASKS | NOTES:
-        raise BoardError(f"a message is one of: {', '.join(sorted(ASKS | NOTES))}, or has no kind")
+    the message is: one of ASKS stays open until it is answered, the others are kinds of news."""
+    kinds = ASKS | set(mods.kind.names(db.mods or ()))
+    if kind and kind not in kinds:
+        raise BoardError(f"a message is one of: {', '.join(sorted(kinds))}, or has no kind")
     body = body.strip()
     if not body:
         raise BoardError("empty message")

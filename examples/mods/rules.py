@@ -52,6 +52,7 @@ class RoundRobin(Claim):
                 "UPDATE tasks SET status='claimed', owner=?, claimed=?, assigned_by='round-robin' WHERE id=?",
                 to, time.time(), task["id"],
             )  # fmt: skip
+            db.emit("task_claimed", task={**task, "status": "claimed", "owner": to})
             board.tell(db, to, f"Task #{task['id']} is yours: {task['title']}\n{task['body']}".strip())
 
 

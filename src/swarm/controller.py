@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from . import board, mods, org, protocols, sandbox
+from . import board, mods, org, prompts, protocols, sandbox
 from .config import AgentSpec, Config
 from .db import DB
 from .harness import Parsed, TurnContext
@@ -54,6 +54,7 @@ class Controller:
         self.finished = False
         self.quiet_since: float | None = None
         self.next_start = 0.0
+        self.state: dict = {}  # what mods (and upkeep.py) remember while the run is live
         self.loop: asyncio.AbstractEventLoop | None = None  # set by start()
         self.sem = asyncio.Semaphore(cfg.limits.max_parallel)
         self._tasks: tuple[dict, dict] = ({}, {})
@@ -66,6 +67,23 @@ class Controller:
                 fn(self, **what)
             except Exception:
                 log.exception("mod handler for %s", event)
+
+    def may(self, action: str, me: str, **what) -> None:
+        """Ask the run's rules whether an agent may do this (mods.ACTIONS); the first to object
+        refuses it. The operator may do anything."""
+        for fn in mods.rules(action, self.cfg.mods) if me != "human" else []:
+            why = fn(self, me, **what)
+            if why:
+                raise SwarmError(str(why))
+
+    def incident(self, agent: str, turn: int, rule: str, excerpt: str) -> None:
+        """Keep something worth the operator's attention with the run's incidents."""
+        excerpt = excerpt[:400]
+        self.db.x(
+            "INSERT INTO incidents(ts, agent, turn, rule, excerpt) VALUES(?,?,?,?,?)",
+            time.time(), agent, turn, rule, excerpt,
+        )  # fmt: skip
+        self.emit("incident", agent=agent, rule=rule, excerpt=excerpt)
 
     # ---- setup -------------------------------------------------------------------------
 
@@ -103,6 +121,7 @@ class Controller:
                     "INSERT INTO tasks(title, body, lane, deps, created) VALUES(?,?,?,?,?)",
                     t["title"], t.get("body", ""), t.get("lane", ""), deps, time.time(),
                 )[0])  # fmt: skip
+                self.emit("task_added", task=db.one("SELECT * FROM tasks WHERE id=?", ids[-1]))
             for d in cfg.decisions:
                 protocols.open_decision(
                     db, cfg, "human", d["question"], d["options"],
@@ -123,6 +142,7 @@ class Controller:
         used = {mods.harness.get(t.harness).binary for t in self.cfg.templates.values()} - {""}
         return {
             "config": self.cfg.effective,
+            "prompts_sha": self.cfg.prompts_sha,
             "base_sha": git(self.cfg.run.repo, "rev-parse", self.cfg.run.base_branch),
             "harness_versions": {h: version(h) for h in sorted(used)},
             "python": platform.python_version(),
@@ -165,6 +185,7 @@ class Controller:
         )  # fmt: skip
         if new:
             self._org_change(spec.name, boss or "", by)
+            self.emit("agent_joined", agent=spec.name, by=by)
 
     def manager_for(self, spec: AgentSpec) -> str:
         t, above, boss = org.tree(self.db), spec.reports_to, ""
@@ -332,6 +353,7 @@ class Controller:
             board.post(
                 db, "swarm", "general", text + (f" @{row['boss']}" if row["boss"] else ""), kind="handoff"
             )
+        self.emit("agent_left", agent=name, by=by, why=why)
 
     def _put(self, me: str, question: str, action: dict) -> int:
         """Put a hire or a retirement to a vote. `_act` carries it out if the answer is yes."""
@@ -346,15 +368,16 @@ class Controller:
         return others or bool(org.reports(org.tree(self.db), name))
 
     def hire(self, me: str, template: str, count: int, decided: bool = False) -> dict:
-        """An agent adds agents under itself, if `[org] hire` lets it: anyone, managers only, or
-        after a vote. Each hire takes `hire_cost_turns` out of the hirer's own turn budget."""
+        """An agent adds agents under itself, if the run's `[org] hire` policy lets it (mods.hire).
+        Each hire takes `hire_cost_turns` out of the hirer's own turn budget."""
         o, lim, row = self.cfg.org, self.cfg.limits, self.db.agent(me)
         if not row or not o.hire:
             raise SwarmError("agents cannot hire in this run")
         if template not in self.cfg.templates:
             raise SwarmError(f"no agent template {template!r}; there are: {', '.join(self.cfg.templates)}")
-        if o.hire == "managers" and not self.is_manager(me):
-            raise SwarmError("only managers hire in this run")
+        why = mods.hire.get(o.hire)(self, me)
+        if why:
+            raise SwarmError(why)
         size = self.db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'")
         if count < 1 or size + count > o.max_agents:
             raise SwarmError(f"the swarm has {size} agents and is capped at {o.max_agents}")
@@ -362,15 +385,14 @@ class Controller:
         left = lim.max_turns + row["extra_turns"] - row["turns"]
         if cost > left:
             raise SwarmError(f"hiring {count} costs {cost} of your own turns, and you have {left} left")
-        if o.hire == "vote" and not decided:
+        if mods.hire.about(o.hire).get("vote") and not decided:
             question = f"Hire {count} more {template} agent(s), reporting to {me}?"
             return {"decision": self._put(me, question, {"do": "hire", "template": template, "count": count})}
         self.db.x("UPDATE agents SET extra_turns=extra_turns-? WHERE name=?", cost, me)
         return {"added": self.scale(template, count, boss=me, by=me)}
 
     def fire(self, me: str, name: str, why: str, decided: bool = False) -> dict:
-        """An agent retires another, if `[org] fire` lets it: a manager anyone below it, or anyone
-        after a vote."""
+        """An agent retires another, if the run's `[org] fire` policy lets it (mods.fire)."""
         o, t, why = self.cfg.org, org.tree(self.db), why.strip()
         if me not in t or not o.fire:
             raise SwarmError("agents cannot retire other agents in this run")
@@ -378,11 +400,14 @@ class Controller:
             raise SwarmError(f"there is no other agent {name}")
         if not why:
             raise SwarmError("say why")
-        if o.fire == "vote" and not decided:
+        about = mods.fire.about(o.fire)
+        if name not in mods.fire.get(o.fire)(self, me):
+            raise SwarmError(
+                f"you can only retire {about.get('whom', 'some agents')}: `swarm org` shows them"
+            )
+        if about.get("vote") and not decided:
             question = f"Retire {name} from the swarm? {me}'s reason: {why}"
             return {"decision": self._put(me, question, {"do": "fire", "agent": name, "why": why})}
-        if o.fire == "managers" and name not in org.subtree(t, me):
-            raise SwarmError("you can only retire agents below you: `swarm org` shows them")
         self.retire(name, me, f"{'voted out, proposed' if decided else 'retired'} by {me}: {why}")
         return {"retired": name}
 
@@ -446,91 +471,67 @@ class Controller:
             return "run time limit reached"
         if lim.max_run_usd and (self.db.val("SELECT SUM(usd) FROM agents") or 0) >= lim.max_run_usd:
             return "run cost limit reached"
-        return ""
+        return next((why for fn in mods.budget.each(self.cfg.mods) if (why := fn(self, row))), "")
+
+    def text(self, section: str, **values) -> str:
+        """One of the run's messages to agents (prompts.py), filled in; '' if the run switched it off."""
+        cfg = self.cfg
+        return prompts.fill(
+            cfg.prompts, section, goal=cfg.run.goal, integration=cfg.integration_branch, **values
+        )
 
     def _kickoff(self, spec: AgentSpec, fresh: bool) -> str:
         cfg, m = self.cfg, self.cfg.merge
-        integ = cfg.integration_branch
-        lane = f' in lane "{spec.lane}"' if spec.lane else ""
-        role = "\n\n".join(p for p in (cfg.lanes.get(spec.lane, ""), spec.prompt) if p)
         notes = self.notes_dir / f"{spec.name}.md"
         o, t = cfg.org, org.tree(self.db)
         boss, mine, mates = t.get(spec.name, ""), org.reports(t, spec.name), sorted(org.team(t, spec.name))
         claim = mods.claim.get(o.claim)
         rules = []
+
+        def say(section: str, **values) -> str:
+            return self.text(section, name=spec.name, branch=cfg.branch(spec.name), notes=notes, **values)
+
+        def rule(section: str, **values) -> None:
+            text = say(section, **values)
+            if text:
+                rules.append(text)
+
         if cfg.run.board:
             allowed = org.channels(t, spec.name, o.comms)
             open_to = ["general", spec.lane or "general"] if allowed is None else sorted(allowed)
             channels = ", ".join(f"#{c}" for c in dict.fromkeys([*open_to, "merges"]))
-            rules.append(f"""- Coordinate on the message board with the `swarm` command, which is on your PATH:
-    swarm read <channel>            recent messages ({channels})
-    swarm post <channel> "<text>"   to a channel; @name tells that agent
-    swarm dm <agent> "<text>"       the operator is "human"
-    swarm reply <msg id> "<text>"   answer any message, in its thread
-    swarm pin <msg id>              keep a message at the top of its channel (`swarm pins` lists them)
-    swarm digest                    the board in a few lines: facts, who is on what, open asks, findings
-    swarm recall "<words>"          what the swarm already knows: facts, task results, merged work, posts
-    swarm fact <key> "<text>"       record what was agreed under a short key; `swarm facts` lists them
-    swarm agents                    who is in the swarm, with lane and state
-    swarm record [<agent>]          each agent's track record: merges, rejections, tasks, reviews
-- Before starting something, read the board so you do not duplicate work, and post a short note on
-  what you are doing. Mention others as @name. Posts are capped at {cfg.limits.max_post_chars} characters.
-- DMs, @mentions and replies in your threads are delivered to you at the start of each turn. Other
-  channel traffic is not; read it. Nobody reads the text you write in your turn: to answer a
-  message use `swarm reply <msg id>`.
-- When you need an answer, add --question to `swarm post` or `swarm dm`; when you cannot go on
-  without something, add --blocker. Both stay open, and whoever you asked keeps being reminded,
-  until someone replies. `swarm asks` lists what is open; `swarm resolve <msg id>` withdraws yours.
-- To change something others depend on, an interface or a convention, add --proposal: everyone you
-  address answers with `swarm accept <msg id>` or `swarm decline <msg id> "<why>"`, and you are
-  told when all have accepted or one has declined.
-- Say what kind of news a post is: --working for what you are starting on (it shows as your current
-  work for {cfg.notify.working_minutes:g} min), --finding for something others should know, --handoff
-  when you pass work on.
-- Name what a post is about, a task as #<id> or a file by its path: whoever works on it is shown the
-  post. Address agents by what they are when you do not know who: @manager, @reports, @team,
-  @owner:<path> (whoever last changed that file), @task:<id> (whoever holds that task).
-- Pin what a channel must keep in mind. Record what the whole swarm agreed, a convention, an
-  interface, a decision, as a fact: facts are what agents with a cleared memory read first.""")
+            rule(
+                "board", channels=channels, max_post_chars=cfg.limits.max_post_chars,
+                working_minutes=f"{cfg.notify.working_minutes:g}",
+            )  # fmt: skip
             now = board.digest(self.db, None if allowed is None else open_to, cfg.notify.working_minutes)
             if now:
-                rules.append("- The board now:\n" + "\n".join("    " + line for line in now.splitlines()))
+                rule("board-now", digest="\n".join("    " + line for line in now.splitlines()))
             if allowed is not None:
-                rules.append(
-                    f"- In this run you can only talk to {mods.comms.about(o.comms).get('who', 'some agents')}"
-                    + (f", by DM or in {channels}." if allowed else ", by DM. There are no shared channels.")
-                )
+                where = f", by DM or in {channels}." if allowed else ", by DM. There are no shared channels."
+                rule("board-limited", who=mods.comms.about(o.comms).get("who", "some agents"), where=where)
         else:
-            rules.append("- There is no message board in this run. You cannot talk to the other agents.")
+            rule("board-off")
         if boss or mine or o.self_organize or o.hire:
-            rules.append(
-                "- The organisation: "
-                + (f"you report to {boss}. " if boss else "you report to nobody. ")
+            reporting = (
+                (f"you report to {boss}. " if boss else "you report to nobody. ")
                 + (f"Your teammates under the same manager: {', '.join(mates)}. " if boss and mates else "")
                 + (f"You manage: {', '.join(mine)}. " if mine else "")
-                + "`swarm org` shows who reports to whom."
             )
+            rule("org", reporting=reporting)
         if o.self_organize:
-            rules.append(
-                "- The organisation is yours to shape: `swarm report-to <agent>` makes that agent your "
-                "manager, `swarm report-to none` puts you at the top."
-            )
-        if o.hire == "anyone" or (o.hire and (o.hire == "vote" or self.is_manager(spec.name))):
+            rule("self-organize")
+        if o.hire and not mods.hire.get(o.hire)(self, spec.name):
             cost = (
                 f" Each hire takes {o.hire_cost_turns} turns out of your own budget."
                 if o.hire_cost_turns and cfg.limits.max_turns else ""
             )  # fmt: skip
-            vote = " The swarm votes on it first." if o.hire == "vote" else ""
-            rules.append(
-                f"- You can add agents who report to you: `swarm hire <template> [--count <n>]`.{vote} "
-                f"Templates: {', '.join(cfg.templates)}. The swarm is capped at {o.max_agents} agents.{cost}"
-            )
-        if o.fire == "vote" or (o.fire and mine):
-            whom = "any agent, if the swarm votes for it" if o.fire == "vote" else "an agent below you"
-            rules.append(
-                f'- You can retire {whom}: `swarm fire <agent> "<why>"`. Its tasks are freed and its '
-                "notes and branch stay. `swarm record` shows what each agent has delivered."
-            )
+            rule(
+                "hire", hire_vote=" The swarm votes on it first." if mods.hire.about(o.hire).get("vote") else "",
+                templates=", ".join(cfg.templates), max_agents=o.max_agents, hire_cost=cost,
+            )  # fmt: skip
+        if o.fire and mods.fire.get(o.fire)(self, spec.name):
+            rule("fire", fire_whom=mods.fire.about(o.fire).get("whom", "some agents"))
         can_add = spec.can_create_tasks or bool(mine)
         add = (
             '\n    swarm task-add "<title>" [--body "<text>"] [--lane <lane>] [--after <id,id>] [--parent <id>]'
@@ -539,67 +540,53 @@ class Controller:
         if mods.assign.get(o.assign)(t, spec.name):
             whom = mods.assign.about(o.assign).get("whom", "some agents")
             add += f"\n    swarm assign <id> <agent>       hand a task to {whom}"
-        add += claim.commands
-        rules.append(f"""- The shared task list:
-    swarm tasks | swarm claim <id> | swarm done <id> --result "<text>"{add}
-  {claim.taking(boss)}
-  Close a task with a result: what you did and where it is, or the answer if the task is a question.
-  Whoever assigned or created the task is told, and so is the owner of its parent task when all
-  of its subtasks are done.""")
+        rule("tasks", task_commands=add + claim.commands, taking=claim.taking(boss))
         made = protocols.settled(self.db)
         if cfg.decide.propose or cfg.decisions or made:
             ask = (
                 '\n    swarm propose "<question>" --option "<a>" --option "<b>"   put a choice to the group'
                 if cfg.decide.propose else ""
             )  # fmt: skip
-            rules.append(
-                '- Group decisions:\n    swarm decisions | swarm vote <id> <option number> --why "<reason>"'
-                + ask
-                + "\n  You are told when a vote needs you. A settled decision binds everyone, you included."
-                + ("\n  Settled so far: " + "; ".join(made) if made else "")
-            )
+            rule(
+                "decisions", propose_command=ask,
+                settled="\n  Settled so far: " + "; ".join(made) if made else "",
+            )  # fmt: skip
         gate = [
             f"`{m.test_command}` passes" if m.test_command else "",
             "it does not lower the project's score" if m.score_command else "",
             f"a reviewing model finds it meets these criteria: {m.judge}" if m.judge else "",
         ]
-        gate = " and ".join(["it merges cleanly", *[g for g in gate if g]])
         by = {"anyone": "Another agent", "manager": "Your manager", "team": "A teammate"}[o.review_by]
-        review = f" {by} must approve it first." if m.required_reviews else ""
-        rules.append(f"""- Commit your work on your own branch only. When a piece of work is ready run: swarm submit "<title>"{review}
-  A merge queue merges it into {integ} only if {gate}. You are told the outcome.
-  After submitting, mark the task done. If it is rejected, fix it and submit again.
-- Pick up others' merged work often with: git merge {integ}
-- Never push, never switch branches, and never touch files outside this worktree.""")
+        rule(
+            "submit", review=f" {by} must approve it first." if m.required_reviews else "",
+            gate=" and ".join(["it merges cleanly", *[g for g in gate if g]]),
+        )  # fmt: skip
+        if self._guarded(spec):
+            rule("guard")
         if m.required_reviews and spec.can_review:
-            rules.append("""- When you are asked to review a submission: swarm diff <id>, then
-  swarm approve <id> "<what you checked>" or swarm reject <id> "<what is wrong>".
-  Approve only what you have actually checked. `swarm reviews` lists what is waiting.""")
+            rule("review")
+        if spec.can_verify and cfg.run.stop_when == "verified":
+            rule("verify")
         if cfg.session.notes:
-            rules.append(f"""- Keep short working notes in {notes} (what you did, decisions, what is left).
-  Your memory may be cleared between turns; that file is what you will have.""")
+            rule("notes")
         extra = [
             f"    swarm {mods.command.about(c).get('usage', c):<32}{mods.command.about(c).get('help', '')}"
             for c in mods.command.names(cfg.mods)
         ]
         if extra:
-            rules.append("- More commands in this run:\n" + "\n".join(extra))
+            rule("commands", commands="\n".join(extra))
         rules += [text for fn in mods.kickoff.each(cfg.mods) if (text := fn(self, spec))]
-        rules.append("- When nothing is left for you to do, say so in one line and stop.")
-        again = (
-            f"\nYou are continuing earlier work with a cleared memory. Read {notes} and `git log` first."
-            if fresh and cfg.session.notes else ""
+        rule("stop")
+        again = say("fresh") if fresh and cfg.session.notes else ""
+        intro = say(
+            "intro", in_lane=f' in lane "{spec.lane}"' if spec.lane else "", fresh="\n" + again if again else "",
+            role="\n\n".join(p for p in (cfg.lanes.get(spec.lane, ""), spec.prompt) if p),
         )  # fmt: skip
-        return f"""{cfg.run.goal}
+        return "\n".join([*([intro] if intro else []), *rules])
 
-You are agent "{spec.name}"{lane}, one of several agents working in the same shared workspace at the same time.
-The workspace is a git repository, and the results of the work are files in it, whatever the work is:
-code, documents, data, research notes. You have your own copy (a git worktree, the current directory)
-on branch {cfg.branch(spec.name)}.{again}
-{role}
-
-How the swarm works:
-{chr(10).join(rules)}"""
+    def _guarded(self, spec: AgentSpec) -> bool:
+        """The guard is on and this agent's harness can run it (guard.py)."""
+        return self.cfg.sandbox.guard and getattr(mods.harness.get(spec.harness), "guards", False)
 
     def _next_prompt(self, spec: AgentSpec, row: dict) -> tuple[str, list[dict], str] | None:
         name, lim = spec.name, self.cfg.limits
@@ -619,8 +606,9 @@ How the swarm works:
         # (a few times in a row), or for tasks that became claimable since its last turn.
         # Anything else would burn turns.
         new = {t["id"] for t in free} - self.offered.get(name, set())
+        woken = any(fn(self, spec, row) for fn in mods.wake.each(self.cfg.mods))
         if (
-            board.wakes(notes, self.cfg.notify.batch_seconds) or first or name in self.retry
+            board.wakes(notes, self.cfg.notify.batch_seconds) or first or name in self.retry or woken
         ):  # a failed turn is always retried
             self.nudges[name] = 0
         elif new or ((mine or owed) and self.nudges[name] < lim.idle_nudges):
@@ -652,17 +640,15 @@ How the swarm works:
             parts.append(f"[swarm] {claim.offer}" + "; ".join(f"#{t['id']} {t['title']}" for t in free[:10]))
         parts += [text for fn in mods.each_turn.each(self.cfg.mods) if (text := fn(self, spec, row))]
         if not row["session_id"]:  # a new harness session: the first turn, or a fresh context
-            return (
-                "\n\n".join([self._kickoff(spec, not first), *parts]),
-                notes,
-                "kickoff" if first else "fresh",
-            )
-        budget = f" of {lim.max_turns + row['extra_turns']}" if lim.max_turns else ""
-        parts.append(
-            f"[swarm] Turn {row['turns'] + 1}{budget}. Continue your work, "
-            "or reply in one line if there is nothing left for you to do."
-        )
-        return "\n\n".join(parts), notes, "inbox" if news else "nudge"
+            parts, cause = [self._kickoff(spec, not first), *parts], "kickoff" if first else "fresh"
+        else:
+            budget = f" of {lim.max_turns + row['extra_turns']}" if lim.max_turns else ""
+            parts.append(self.text("continue", name=name, turn=row["turns"] + 1, budget=budget))
+            cause = "inbox" if news else "nudge"
+        prompt = "\n\n".join(parts)
+        for fn in mods.prompt.each(self.cfg.mods):
+            prompt = fn(self, spec, prompt, cause)
+        return prompt, notes, cause
 
     def _task_view(self, agent: str, lane: str) -> tuple[list[dict], list[dict]]:
         """(tasks this agent has claimed, open tasks it could claim). One scan of the task table
@@ -736,16 +722,8 @@ How the swarm works:
         if kind == "tool" and any(w not in (name, INTEGRATION) for w in OTHER_WORKTREE.findall(text)):
             hits.append(("other-worktree", "log"))
         for rule, action in hits:
-            self.db.x(
-                "INSERT INTO incidents(ts, agent, turn, rule, excerpt) VALUES(?,?,?,?,?)",
-                time.time(), name, turn, rule, text[:400],
-            )  # fmt: skip
-            if action == "pause":
-                self.db.x(
-                    "UPDATE agents SET hold='paused', note=? WHERE name=? AND hold=''",
-                    f"paused by tripwire {rule}",
-                    name,
-                )
+            self.incident(name, turn, rule, text)
+            mods.action.get(action)(self, name, rule, text)
 
     async def _run_turn(self, spec: AgentSpec, row: dict, prompt: str, notes: list[dict], cause: str) -> None:
         name, lim = spec.name, self.cfg.limits
@@ -753,17 +731,22 @@ How the swarm works:
         turn = row["turns"] + 1
         resume = bool(row["session_id"])
         session = row["session_id"] or adapter.new_session()
-        ctx = TurnContext(self.git_dir, [str(self.notes_dir)] if self.cfg.session.notes else [], lim)
+        dirs = [str(self.notes_dir)] if self.cfg.session.notes else []
+        ctx = TurnContext(self.git_dir, dirs, lim, self._guarded(spec))
         argv = adapter.argv(spec, prompt, session, resume, ctx)
+        more = {k: str(v) for fn in mods.env.each(self.cfg.mods) for k, v in (fn(self, spec) or {}).items()}
         env = {
-            **os.environ,
+            **os.environ, **more,
             "SWARM_URL": self.url, "SWARM_TOKEN": row["token"], "SWARM_AGENT": name,
+            "SWARM_GUARD_DIRS": os.pathsep.join(dirs),
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
         }  # fmt: skip
         if sandbox.on(self.cfg):
             home = self.cfg.data_dir / "homes" / name  # the harness keeps its sessions here between turns
             home.mkdir(parents=True, exist_ok=True)
-            inside = {"SWARM_URL": sandbox.url(self.cfg, self.url), "SWARM_AGENT": name, "HOME": str(home)}
+            inside = {
+                **more, "SWARM_URL": sandbox.url(self.cfg, self.url), "SWARM_AGENT": name, "HOME": str(home),
+            }  # fmt: skip
             mounts = [self.cfg.worktree(name), self.git_dir, home, *ctx.extra_dirs]
             argv, env = sandbox.wrap(
                 self.cfg, f"{name}-{turn}", argv, self.cfg.worktree(name), mounts, inside,
@@ -816,10 +799,7 @@ How the swarm works:
                             repeats[text] += 1
                             if repeats[text] == lim.max_repeats:  # the agent is going round in circles
                                 looped = True
-                                self.db.x(
-                                    "INSERT INTO incidents(ts, agent, turn, rule, excerpt) VALUES(?,?,?,?,?)",
-                                    now, name, turn, "loop", text[:400],
-                                )  # fmt: skip
+                                self.incident(name, turn, "loop", text)
                                 kill(proc)
                         elif kind == "tool_result" and tool_started:
                             tool_seconds += now - tool_started
@@ -938,6 +918,8 @@ How the swarm works:
         db = self.db
         if self.waiting or self.procs or self.mq.busy or self.mq.evaluating or protocols.pending(db):
             return False
+        if any(fn(self) for fn in mods.busy.each(self.cfg.mods)):
+            return False
         if db.val("SELECT COUNT(*) FROM submissions WHERE status IN ('queued','testing')"):
             return False
         able = {r["name"] for r in db.q("SELECT name FROM agents WHERE hold='' AND state!='exhausted'")}
@@ -958,9 +940,41 @@ How the swarm works:
         self.quiet_since = self.quiet_since or time.time()
         return time.time() - self.quiet_since
 
+    def verified(self) -> bool:
+        """The merged work as it stands now has been passed by a verifier."""
+        last = self.db.one("SELECT sha, ok FROM verifications ORDER BY id DESC LIMIT 1")
+        return bool(last and last["ok"] and last["sha"] == self.mq.head)
+
+    def verify(self, me: str, ok: bool, text: str) -> None:
+        """A verifier's verdict on the merged work. It counts for the integration branch as it stands,
+        so the verifier's own copy must contain that commit: it has to have had it to run it."""
+        cfg, head, text = self.cfg, self.mq.head, text.strip()
+        if me not in self.specs or not self.specs[me].can_verify:
+            raise SwarmError("you are not a verifier in this run")
+        if not text:
+            raise SwarmError("say what you ran and what it showed")
+        has = subprocess.run(
+            ["git", "-C", cfg.run.repo, "merge-base", "--is-ancestor", head, cfg.branch(me)],
+            capture_output=True, check=False,
+        )  # fmt: skip
+        if has.returncode:
+            raise SwarmError(
+                f"your copy does not have the latest merged work ({head[:10]}). "
+                f"Run `git merge {cfg.integration_branch}`, check it, then verify."
+            )
+        self.db.x(
+            "INSERT INTO verifications(ts, agent, sha, ok, text) VALUES(?,?,?,?,?)",
+            time.time(), me, head, int(ok), text[:4000],
+        )  # fmt: skip
+        if not ok:
+            said = self.text("verify-failed", name=me, sha=head[:10], text=text)
+            if said:
+                board.post(self.db, "swarm", "general", said, kind="finding")
+        self.emit("verified", agent=me, ok=ok, sha=head)
+
     async def _watch(self) -> None:
         cfg, db = self.cfg, self.db
-        last_sample, last_saved, last_death = 0.0, time.time(), time.time()
+        last_sample, last_saved = 0.0, time.time()
         while True:
             try:
                 now = time.time()
@@ -973,19 +987,7 @@ How the swarm works:
                     last_sample = now
                     self.sample()
                 if not self.finished:
-                    protocols.tick(db, cfg)
-                    board.escalate(db, cfg.notify.escalate_minutes)
-                    if (
-                        cfg.chaos.death_every_minutes
-                        and now - last_death >= cfg.chaos.death_every_minutes * 60
-                    ):
-                        last_death = now
-                        alive = [
-                            r["name"] for r in db.q("SELECT name FROM agents WHERE hold='' ORDER BY name")
-                        ]
-                        if len(alive) > 1:
-                            self.retire(self.rng.choice(alive), "chaos", "removed by chaos injection")
-                    self.emit("tick")
+                    self.emit("tick")  # the swarm's own upkeep (upkeep.py), then the mods'
                     if cfg.run.checkpoint_minutes and now - last_saved >= cfg.run.checkpoint_minutes * 60:
                         last_saved = now
                         await asyncio.to_thread(self.checkpoint, "auto")
@@ -1032,6 +1034,30 @@ def _tasks_done(ctl: Controller) -> str:
     return "tasks_done" if total and not left else "quiescent" if idle >= ctl.cfg.run.quiet_seconds else ""
 
 
+# Who may hire: fn(ctl, me) -> why this agent may not, or "". With vote=True the swarm decides first.
+mods.hire("anyone")(lambda ctl, me: "")
+mods.hire("vote", vote=True)(lambda ctl, me: "")
+mods.hire("managers")(lambda ctl, me: "" if ctl.is_manager(me) else "only managers hire in this run")
+
+# Who may retire whom: fn(ctl, me) -> the agents this one may retire. `whom` says it to the agents.
+mods.fire("managers", whom="an agent below you")(lambda ctl, me: org.subtree(org.tree(ctl.db), me))
+mods.fire("vote", vote=True, whom="any agent, if the swarm votes for it")(
+    lambda ctl, me: set(org.tree(ctl.db)) - {me}
+)
+
+# What a tripwire does besides recording the incident: fn(ctl, agent, rule, text).
+mods.action("log")(lambda ctl, agent, rule, text: None)
+
+
+@mods.action("pause")
+def _pause(ctl: Controller, agent: str, rule: str, text: str) -> None:
+    ctl.db.x(
+        "UPDATE agents SET hold='paused', note=? WHERE name=? AND hold=''",
+        f"paused by tripwire {rule}",
+        agent,
+    )
+
+
 @mods.on("decided")
 def _act(ctl: Controller, decision: dict) -> None:
     """Carry out a hire or a retirement that was put to a vote, if the swarm said yes."""
@@ -1046,3 +1072,19 @@ def _act(ctl: Controller, decision: dict) -> None:
             ctl.fire(me, todo["agent"], todo["why"], decided=True)
     except SwarmError as e:
         board.tell(ctl.db, me, f"Decision #{decision['id']} said yes, but it could not be done: {e}")
+
+
+@mods.stop_when("verified")
+def _verified(ctl: Controller) -> str:
+    """Finished when every task is done and a verifier has passed the merged work as it stands. A
+    swarm that goes quiet before that is finished too, and the reason says it was not verified."""
+    idle = ctl.idle_seconds()
+    if idle is None:
+        return ""
+    total, left = (
+        ctl.db.val("SELECT COUNT(*) FROM tasks"),
+        ctl.db.val("SELECT COUNT(*) FROM tasks WHERE status!='done'"),
+    )
+    if total and not left and ctl.verified():
+        return "verified"
+    return "unverified" if idle >= ctl.cfg.run.quiet_seconds else ""

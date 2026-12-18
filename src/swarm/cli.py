@@ -1,9 +1,9 @@
 """The `swarm` command.
 
-Operator:  serve, run, hub, mcp, status, report, export, checkpoints, fork, study, judge
+Operator:  plan, serve, run, hub, mcp, mods, status, report, export, checkpoints, fork, study, judge
 Agents:    read, post, dm, reply, accept, decline, digest, recall, fact, facts, search, agents, record,
            org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, reviews, diff,
-           approve, reject   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
+           approve, reject, verify   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
 """
 
 import argparse
@@ -176,9 +176,21 @@ def main() -> None:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8700)
     sub.add_parser("mcp", help="the operator's controls as an MCP server, for Claude Code and Codex")
+    p = sub.add_parser("mods", help="every extension point and what provides it, with these mods loaded")
+    p.add_argument("files", nargs="*", help="mod files or modules, as in `[run] mods`")
     p = sub.add_parser("study", help="run or report a study (variants x repeats)")
     p.add_argument("action", choices=["run", "report"])
     p.add_argument("study")
+    p = sub.add_parser("plan", help="propose a team and tasks for a goal, as a config to read and then start")
+    p.add_argument("goal")
+    p.add_argument("--out", default="swarm.toml", help="where to write the config (default: swarm.toml)")
+    p.add_argument("--repo", default=".", help="the workspace, relative to the config (default: its folder)")
+    p.add_argument(
+        "--harness", default="claude", choices=["claude", "codex"], help="plans, and runs the agents"
+    )
+    p.add_argument("--model", default="")
+    p.add_argument("--agents", type=int, default=6, help="the most agents to propose")
+    p.add_argument("--max-turns", type=int, default=20, help="each agent's turn budget")
     p = sub.add_parser("judge", help="label a finished run's traces with an LLM judge")
     p.add_argument("target")
     p.add_argument("--rubric", default="mast", help="mast, approaches, or a path to a rubric TOML")
@@ -201,6 +213,7 @@ def main() -> None:
         kind.add_argument("--question", dest="kind", action="store_const", const="question", default="")
         for name in ("blocker", "proposal", "working", "finding", "handoff"):
             kind.add_argument(f"--{name}", dest="kind", action="store_const", const=name)
+        kind.add_argument("--kind", dest="kind", help="a kind of note that one of the run's mods adds")
     p = sub.add_parser("reply", help="answer a message, in its thread")
     p.add_argument("id", type=int)
     p.add_argument("text")
@@ -264,6 +277,12 @@ def main() -> None:
         p = sub.add_parser(name, help=f"{name} a submission you reviewed")
         p.add_argument("id", type=int)
         p.add_argument("comment")
+    p = sub.add_parser("verify", help="pass or fail the swarm's merged work, if you are a verifier")
+    verdict = p.add_mutually_exclusive_group(required=True)
+    verdict.add_argument("--pass", dest="ok", action="store_true")
+    verdict.add_argument("--fail", dest="ok", action="store_false")
+    p.add_argument("text", help="what you ran and what it showed, or what is wrong")
+    sub.add_parser("guard", help="(run by an agent's harness) refuse a tool call that leaves the worktree")
     name = sys.argv[1] if sys.argv[1:] else "-"
     if name not in sub.choices and not name.startswith("-") and "SWARM_URL" in os.environ:
         # Not a built-in command: one of the run's mods may provide it.
@@ -308,6 +327,14 @@ def main() -> None:
         from .mcp_server import server
 
         server().run()
+    elif a.cmd == "mods":
+        from . import mods
+
+        try:
+            print(mods.describe(mods.activate(a.files, Path.cwd())[0]))
+        except mods.ModError as e:
+            sys.exit(f"swarm: {e}")
+        print("\nHow to write each part: the top of src/swarm/mods.py")
     elif a.cmd == "status":
         status(a.target)
     elif a.cmd == "report":
@@ -328,6 +355,30 @@ def main() -> None:
             run_study(a.study) if a.action == "run" else print(report_study(a.study))
         except ValueError as e:
             sys.exit(f"swarm: {e}")
+    elif a.cmd == "plan":
+        from .plan import propose
+
+        try:
+            print(propose(a.goal, Path(a.out), a.repo, a.harness, a.model, a.agents, a.max_turns))
+        except (ValueError, OSError) as e:
+            sys.exit(f"swarm: {e}")
+    elif a.cmd == "verify":
+        r = api("POST", "/api/verify", {"ok": a.ok, "text": a.text})
+        print(f"merged work at {r['sha']}: {'passed' if a.ok else 'failed; the swarm has been told'}")
+    elif a.cmd == "guard":
+        from . import guard
+
+        try:
+            call = json.load(sys.stdin)
+        except ValueError:
+            return
+        extra = [d for d in os.environ.get("SWARM_GUARD_DIRS", "").split(os.pathsep) if d]
+        why = guard.verdict(call, Path.cwd(), extra)
+        if why:
+            if "SWARM_URL" in os.environ:
+                api("POST", "/api/guard", {"why": why, "call": call.get("tool_input")})
+            print(f"swarm guard: {why}", file=sys.stderr)
+            sys.exit(2)  # Claude Code refuses the call and shows the agent this reason
     elif a.cmd == "judge":
         from .judge import judge
 

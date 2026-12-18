@@ -43,6 +43,13 @@ def _leader(d: dict, cast: list[dict], tally: Counter) -> tuple[int, str]:
     return theirs, f"chosen by {d['leader']}; {tally[theirs]} of {len(cast)} voted for it"
 
 
+# Who votes on a decision: fn(tree, opener) -> the voters. The operator's decisions go to everyone.
+mods.voters("all")(lambda t, opener: t)
+mods.voters("team")(
+    lambda t, opener: {opener} | (org.reach(t, opener, "team") or set())
+)  # manager, reports, teammates
+
+
 # ---- decisions -------------------------------------------------------------------------
 
 
@@ -69,9 +76,7 @@ def open_decision(
     if not 1 <= rounds <= 6:
         raise SwarmError("a decision takes 1 to 6 rounds")
     t = org.tree(db)
-    voters = sorted(t)
-    if cfg.decide.voters == "team" and opener in t:  # the opener's manager, reports and teammates
-        voters = sorted({opener} | (org.reach(t, opener, "team") or set()))
+    voters = sorted(mods.voters.get(cfg.decide.voters)(t, opener) if opener in t else t)
     if len(voters) < 2:
         raise SwarmError("there is nobody to decide this with")
     leader = min(voters, key=lambda v: (len(org.chain(t, v)), v != opener, v))
@@ -297,6 +302,7 @@ def _award(db: DB, cfg: Config, winner) -> None:
             won["agent"], now, task,
         )[1]:  # fmt: skip
             load[won["agent"]] = load.get(won["agent"], 0) + won["turns"]
+            db.emit("task_claimed", task=db.one("SELECT * FROM tasks WHERE id=?", task))
             board.tell(
                 db, won["agent"],
                 f"You won task #{task} ({won['title']}) with your bid of {won['turns']} turn(s), "

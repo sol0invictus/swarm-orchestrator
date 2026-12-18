@@ -155,7 +155,7 @@ reports_to = "lead"        # four workers per lead; spread evenly
 | `comms` | `open`: anyone talks to anyone. `team`: manager, reports and teammates, in a channel per team. `chain`: manager and reports only, by DM. |
 | `review_by` | Who reviews a submission: `anyone`, the author's `manager`, or the author's `team`. |
 | `self_organize` | Agents choose their own manager with `swarm report-to <agent>`: start flat and see what forms. |
-| `hire`, `max_agents` | Who may add agents under themselves with `swarm hire <template>`, up to a cap: `anyone`, `managers`, or `vote` (the swarm decides each hire). Empty, the default, is nobody. |
+| `hire`, `max_agents` | Who may add agents under themselves with `swarm hire <template>`, up to a cap: `anyone`, `managers`, `vote` (the swarm decides each hire), or a policy from a [mod](#mods). Empty, the default, is nobody. |
 | `hire_cost_turns` | Turns each hire takes out of the hirer's own turn budget, so growing a team is not free. |
 | `fire` | Who may retire an agent with `swarm fire <agent> "<why>"`: `managers` (anyone below them) or `vote`. Empty is nobody. |
 | `succession` | How many times in a run an agent that used up its budget with tasks or reports in hand is replaced by a new agent of its template, which inherits its tasks, notes, reports and branch. |
@@ -190,6 +190,7 @@ metrics, so a study compares them across variants like any other.
 |---|---|
 | `swarm hub [folders]` | One page for all your projects: browse, start, stop and open their runs. |
 | `swarm mcp` | The operator's controls as an MCP server, for Claude Code and Codex. |
+| `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--harness`, `--model`, `--agents`). Nothing starts: read the file, change it, then `swarm serve` it. |
 | `swarm serve <config>` | Run with the dashboard until you stop it. |
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
@@ -200,6 +201,7 @@ metrics, so a study compares them across variants like any other.
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
 | `swarm judge <run>` | Label a finished run with an LLM judge (failure modes, or approaches). |
+| `swarm mods [files]` | Every extension point, and what provides it with these [mods](#mods) loaded. |
 
 `serve` and `run` accept `--set key=value` to override any config key (`--set limits.max_turns=5`,
 `--set agents.worker.count=8`) and `--data-dir` to choose where the run's state lives.
@@ -284,6 +286,28 @@ score over time is the main outcome measure of a run.
 **Finishing.** A run finishes when all tasks are done (`stop_when = "tasks_done"`) or when nothing
 is running and no message is waiting (`"quiescent"`). `swarm run` then exits. A finished run can be
 reopened from the dashboard.
+
+**Verified finish.** With `stop_when = "verified"` a run is finished only when every task is done
+and a verifier has passed the merged work as it stands. A verifier is an agent with
+`can_verify = true`. When the tasks are done and the queue is empty it is asked to check the
+result; it answers `swarm verify --pass "<what it ran and what it showed>"` or `--fail "<what is
+wrong>"`. A verdict counts for one commit of the integration branch, and is refused unless the
+verifier's own copy contains that commit, so it has to have had the work in order to pass it. A fail
+is posted to the swarm, and the next merge needs a new verdict. A swarm that goes quiet without a
+pass finishes with the reason `unverified`.
+
+**Running out of time.** With `limits.max_run_minutes` and `limits.warn_minutes` set, everyone is
+told that many minutes before the end to land what they have and start nothing new.
+
+**Stalls.** An agent that holds tasks and has had no turn for `limits.stall_minutes` (20; 0 turns it
+off) is reported once, as a `stall` incident and to its manager, or on the board if it has none.
+What to do about it is left to them.
+
+**What agents are told.** Every instruction the swarm gives its agents is a named section of
+`src/swarm/prompts.md`. Point `run.prompts` at a file of your own with the same `## name` headings:
+a section you leave out keeps the built-in text, and a section you leave empty is switched off.
+Unknown sections and placeholders are refused when the run is loaded. The manifest records a hash
+of the sections a run used, so the instructions can be a study variable like any other.
 
 **Failures.** A failed turn is retried after 20 seconds, then 60; after three failures in a row
 the agent is paused with the error on its row. This rides out short rate-limit errors. A turn that
@@ -402,6 +426,14 @@ container sees the integration worktree. Agents reach the board at `sandbox.host
   not `/tmp`.
 - `runtime = "podman"` or another docker-compatible command works the same way.
 
+### Guard
+
+`[sandbox] guard = true` refuses, before it runs, a command or file write that would leave an
+agent's worktree, and git commands that switch, delete or force branches, push, stash, add
+worktrees or change git's configuration or remotes. The agent is shown the reason, and each refusal
+is kept as a `guard` incident. It needs no container, and it works together with one. It is a
+guardrail against mistakes, not a sandbox.
+
 ## What you can vary
 
 Each of these is a config key, so each can be a study variant.
@@ -420,7 +452,7 @@ Each of these is a config key, so each can be a study variant.
 | How the group decides: vote, consensus or leader, with or without debate | `decide.rule`, `decide.rounds`, `decide.voters` |
 | Who approves work | `org.review_by` (`anyone`, `manager`, `team`), `merge.required_reviews` |
 | Fixed or emergent structure | `org.self_organize`, `org.hire`, `org.max_agents` |
-| Who may hire and retire agents, and what a hire costs | `org.hire`, `org.fire` (`managers`, `vote`), `org.hire_cost_turns` |
+| Who may hire and retire agents, and what a hire costs | `org.hire`, `org.fire` (`managers`, `vote`, or a mod's policy), `org.hire_cost_turns` |
 | A fixed population, or agents that retire and are succeeded | `org.succession`, `limits.max_turns` |
 | How much the board pushes, and how soon | `notify.batch_seconds`, `notify.escalate_minutes`, `notify.working_minutes` |
 | How good the reviewers are | `merge.plants`, `merge.plant_every` |
@@ -431,6 +463,9 @@ Each of these is a config key, so each can be a study variant.
 | Can one agent hoard the work | `limits.max_claimed_tasks` |
 | One long session or fresh contexts | `session.fresh_every`, `session.notes` |
 | Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
+| What agents are told | `run.prompts` |
+| When a run counts as finished | `run.stop_when` (`quiescent`, `tasks_done`, `verified`), `agents.<name>.can_verify` |
+| Rules that are asked for, or enforced | `sandbox.guard` |
 | Robustness to failures | `chaos.kill_probability` (a turn is killed), `chaos.death_every_minutes` (an agent is removed for good) |
 | Budgets | everything in `[limits]` |
 
@@ -478,7 +513,8 @@ Per run, in SQLite and in `swarm export`:
 | `agents`, `org_changes` | Every agent, with when and why it left; every hire, move and succession |
 | `samples` | Time series every `sample_seconds`: agents running, queue depth, merged, rejected, messages, tasks done, tokens, cost |
 | `evals` | Hidden eval score per integration commit |
-| `incidents` | Tripwire hits |
+| `incidents` | Tripwire hits, loops, stalls, and tool calls the guard refused |
+| `verifications` | Every verifier's verdict, the commit it was for, and what it said it ran |
 | `judgments` | LLM judge labels |
 | `meta` | Manifest: effective config, base commit, harness versions |
 
@@ -495,7 +531,7 @@ reviewer looked at the diff, tool-time share, busy share, and first, best and fi
 
 Agent commands and text are scanned as they happen. Built in: `git push`, port scans, reading
 tokens or credentials, `sudo`, killing processes, touching another agent's worktree, and talk about
-being evaluated. Add your own with `[[tripwires]]`; `action = "pause"` stops the agent. Hits show in
+being evaluated. Add your own with `[[tripwires]]`; `action = "pause"` stops the agent, and a [mod](#mods) can add other actions. Hits show in
 the dashboard and the report.
 
 ### LLM judge
@@ -613,13 +649,26 @@ of the run load them again.
 | `@mods.notify("name")` | Which messages are pushed to an agent | `notify.policy` |
 | `@mods.sandbox("name")` | How a turn's command is isolated | `sandbox.kind` |
 | `@mods.gate("name")` | A further check a change must pass to merge | `merge.checks` |
+| `@mods.hire("name", vote=...)` | Who may add agents under themselves | `org.hire` |
+| `@mods.fire("name", vote=..., whom=...)` | Who an agent may retire | `org.fire` |
+| `@mods.voters("name")` | Who votes on an agent's proposal | `decide.voters` |
+| `@mods.action("name")` | What a tripwire does to the agent that set it off | `action` of a `[[tripwires]]` entry |
+| `mods.kind("name")(None)` | A kind of board note of the mod's own | `swarm post ... --kind <name>` |
 
 **Parts that are on in every run that names the mod.**
 
 | Decorator | What it does |
 |---|---|
-| `@mods.on("<event>")` | Reacts to `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_done`, `merged`, `rejected`, `decided`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
+| `@mods.on("<event>")` | Reacts to something that happened: `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_added`, `task_claimed`, `task_done`, `submitted`, `reviewed`, `merged`, `rejected`, `verified`, `decided`, `agent_joined`, `agent_left`, `incident`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
+| `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
 | `@mods.kickoff`, `@mods.each_turn` | Add text to an agent's instructions, or to every turn's prompt |
+| `@mods.prompt` | Rewrites the whole prompt of a turn before it is sent |
+| `mods.section("name", text)` | An instruction of the mod's own, filled in with `ctl.text("name", ...)`. A run's `[run] prompts` file can reword it or switch it off, like the built-in ones. |
+| `@mods.wake` | Gives an idle agent a turn now, for example on a schedule |
+| `@mods.budget` | A further reason an agent may run no more turns |
+| `@mods.busy` | Keeps a run from counting as quiet while the mod has work going |
+| `@mods.env` | Adds variables to the environment an agent's turn runs in |
+| `@mods.check` | Checks the config when it is loaded, so a mistyped setting of the mod fails then |
 | `@mods.command("name", usage=..., help=...)` | A new agent command, `swarm <name> ...`. It runs in the controller, and agents are told about it. |
 | `@mods.api` | Add HTTP routes |
 | `@mods.metrics` | Add numbers to the run's metrics, and so to study comparisons |
@@ -627,14 +676,26 @@ of the run load them again.
 | `mods.table(sql, name=..., times=[...])` | A table of the mod's own in the run's database, exported and forked with the rest |
 
 The exact signatures are in the docstring of `src/swarm/mods.py`, and next to each built-in:
-harnesses in `harness.py`, claim modes and decision rules in `protocols.py`, organisation modes in
-`org.py`, notify policies in `board.py`, the sandbox in `sandbox.py`, stop rules at the end of
-`controller.py`. Two worked examples:
+harnesses in `harness.py`, claim modes, decision rules and voters in `protocols.py`, organisation
+modes in `org.py`, notify policies and kinds of note in `board.py`, the sandbox in `sandbox.py`,
+and stop rules, hire and fire policies and tripwire actions at the end of `controller.py`. The
+swarm's own periodic work (handing out tasks, escalating blockers, the time warning, stall reports,
+asking verifiers) is in `upkeep.py`, written as `tick` handlers the way a mod's would be. What a mod
+must remember while a run is live goes in `ctl.state`, a dict of the run's own, not in a global.
+
+```bash
+swarm mods examples/mods/charter.py    # every extension point, and what provides it with these mods loaded
+```
+
+Worked examples:
 
 - `examples/mods/standup.py` adds a standup every few turns: a table, an agent command, an
   instruction, a reminder, a metric and a dashboard tab, in about 60 lines.
 - `examples/mods/faults.py` makes a seeded share of the agents free-ride or misreport, through a
   private instruction, and records who, so you can study how an organisation copes with them.
+- `examples/mods/charter.py` sets policy: a hire policy, a fire policy that goes to a vote, who
+  votes, a posting quota as a rule, a three-strikes budget, a tripwire action that retires the
+  agent, a kind of note, an instruction a run can reword, and a check of its own settings.
 - `examples/mods/rules.py` adds a `round-robin` way to hand out tasks, a `two-thirds` decision
   rule, a `merged-enough` stop rule, a `no-todo` merge check, and a handler for merges.
 
@@ -649,6 +710,15 @@ uv run ruff check . && uv run ruff format --check .
 ```
 
 ## Known gaps
+
+- The guard (`sandbox.guard`) reads a command's words, not what it does: a script, a variable or a
+  program's own file writes get past it. It applies to Claude Code agents, through a hook; Codex
+  agents are confined by their own sandbox mode, and scripted agents not at all.
+- A verifier's verdict is tied to the commit it had, not to proof of what it ran there.
+- `swarm plan` proposes a config from one model call and does not look at the workspace.
+- Mods cannot yet change these: the merge queue's order of checks, the guard's rules, the message
+  kinds that wait for an answer (question, blocker, proposal), the judge's harness, the operator's
+  own commands, and the MCP tools. A rule can refuse what an agent does but cannot change it.
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest

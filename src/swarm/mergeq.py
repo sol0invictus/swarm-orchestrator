@@ -123,6 +123,7 @@ class MergeQueue:
             real = self.db.val("SELECT COUNT(*) FROM submissions WHERE plant=0")
             if m.plants and real % m.plant_every == 0:
                 self._plant()
+        self.db.emit("submitted", submission=self.db.one("SELECT * FROM submissions WHERE id=?", sid))
         dirty = git(cfg.worktree(agent), "status", "--porcelain", check=False)
         return {
             "id": sid, "status": status,
@@ -196,6 +197,7 @@ class MergeQueue:
             )  # fmt: skip
         except sqlite3.IntegrityError:
             raise SwarmError("you already reviewed this submission") from None
+        self.db.emit("reviewed", submission=sub, reviewer=reviewer, approve=approve)
         need = min(self.cfg.merge.required_reviews, len(self._reviewers(sub["agent"])))
         have = self.db.val("SELECT COUNT(*) FROM reviews WHERE sub=? AND verdict='approve'", sub_id)
         if sub["plant"] and (not approve or have >= need):  # the test is over: caught, or missed
