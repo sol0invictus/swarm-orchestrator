@@ -339,6 +339,13 @@ def create_hub(hub: Hub):
         await (hub.resume(key) if action == "resume" else hub.stop(key))
         return {"ok": True}
 
+    async def refuse(scope, receive, send, detail: str, status: int):
+        """Answer without passing the request on. Its body is read first: closing the connection
+        with a body unread resets it, and the client then fails reading the answer."""
+        while (await receive()).get("more_body"):
+            pass
+        return await JSONResponse({"detail": detail}, status_code=status)(scope, receive, send)
+
     async def dispatch(scope, receive, send):
         if scope["type"] != "http" or not scope["path"].startswith("/r/"):
             return await app(scope, receive, send)
@@ -346,12 +353,13 @@ def create_hub(hub: Hub):
         try:
             live = hub.live.get(key) or await asyncio.to_thread(hub.view, key)
         except (ValueError, OSError, sqlite3.Error) as e:
-            return await JSONResponse({"detail": str(e)}, status_code=400)(scope, receive, send)
+            return await refuse(scope, receive, send, str(e), 400)
         if not live:
-            return await JSONResponse({"detail": "no such run"}, status_code=404)(scope, receive, send)
+            return await refuse(scope, receive, send, "no such run", 404)
         if not live.active and scope["method"] not in ("GET", "HEAD"):
-            detail = "This run is open for viewing only: resume it to change it."
-            return await JSONResponse({"detail": detail}, status_code=409)(scope, receive, send)
+            return await refuse(
+                scope, receive, send, "This run is open for viewing only: resume it to change it.", 409
+            )
         # The hub's operator is the operator of every run it serves.
         mine, run = f"Bearer {hub.token}".encode(), f"Bearer {live.db.meta('operator_token')}".encode()
         headers = [(k, run if k == b"authorization" and v == mine else v) for k, v in scope["headers"]]

@@ -1454,12 +1454,15 @@ def test_votes_can_hire_and_an_exhausted_agent_gets_a_successor(make):
     db.x("INSERT INTO tasks(title, status, owner, created) VALUES('long job', 'claimed', 'w1', 1)")
     (ctl.notes_dir / "w1.md").write_text("half way through the long job\n")
     with serving(cfg, db, ctl) as (call, _):
-        deadline = time.time() + 30
-        while time.time() < deadline and db.agent("w1")["hold"] != "retired":
-            time.sleep(0.2)
+        deadline = time.time() + 60
+        while time.time() < deadline and not (
+            db.agent("w1")["hold"] == "retired" and db.val("SELECT owner FROM tasks WHERE id=1") != "w1"
+        ):
+            time.sleep(0.2)  # w1 is out of turns and retired, and a successor has its task
         asked = call("w2", "POST", "/api/hire", {"template": "w"})[1]["decision"]
         for voter in ("w2", "w3"):
             call(voter, "POST", f"/api/decisions/{asked}/vote", {"choice": 1})
+        deadline = time.time() + 60
         while time.time() < deadline and not (db.agent("w4") and db.agent("w5")):
             time.sleep(0.2)
     # w1 ran its one turn with a task in hand, so a new agent took over its task and notes. The vote hired the other.
