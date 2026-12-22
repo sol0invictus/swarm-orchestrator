@@ -10,6 +10,7 @@ base_branch = "main"          # never modified; accepted work lands on swarm/dem
 goal = "Improve this project. Keep changes small and tested."
 board = true                  # false = no message board (a no-communication baseline)
 stop_when = "tasks_done"      # quiescent | tasks_done | never (default: never for serve, quiescent for run)
+verify_evidence = true      # stop_when = "verified": a verifier pass needs a `swarm verify --run` that exited 0
 # mods = ["mods/standup.py"]   # Python files or modules that extend the swarm; see "Mods" in the README
 quiet_seconds = 20            # how long nothing may happen before the run counts as quiescent
 stagger_seconds = 20          # later agents start after earlier ones have posted

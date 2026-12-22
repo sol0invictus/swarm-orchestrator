@@ -292,7 +292,12 @@ and a verifier has passed the merged work as it stands. A verifier is an agent w
 `can_verify = true`. When the tasks are done and the queue is empty it is asked to check the
 result; it answers `swarm verify --pass "<what it ran and what it showed>"` or `--fail "<what is
 wrong>"`. A verdict counts for one commit of the integration branch, and is refused unless the
-verifier's own copy contains that commit, so it has to have had the work in order to pass it. A fail
+verifier's own copy contains that commit, so it has to have had the work in order to pass it.
+`swarm verify --run "<command>"` makes the orchestrator itself run the command on a fresh export of
+the integration commit (sandboxed as the merge gate is, with `limits.test_timeout_minutes`) and keep
+the command, exit code and output tail as evidence. With `run.verify_evidence` (default true) a pass is
+refused unless a run exited 0 on that commit. The evidence is in `swarm status`, the report, and
+`/api/metrics` (`verify_evidence`). The command can be anything that checks the work, such as `test -s report.md`. A fail
 is posted to the swarm, and the next merge needs a new verdict. A swarm that goes quiet without a
 pass finishes with the reason `unverified`.
 
@@ -459,6 +464,7 @@ Each of these is a config key, so each can be a study variant.
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
 | How strict should the gate be | `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
+| The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
 | Can one agent hoard the work | `limits.max_claimed_tasks` |
 | One long session or fresh contexts | `session.fresh_every`, `session.notes` |
@@ -648,7 +654,7 @@ of the run load them again.
 | `@mods.review_by("name")` | Who reviews a submission | `org.review_by` |
 | `@mods.notify("name")` | Which messages are pushed to an agent | `notify.policy` |
 | `@mods.sandbox("name")` | How a turn's command is isolated | `sandbox.kind` |
-| `@mods.gate("name")` | A further check a change must pass to merge | `merge.checks` |
+| `@mods.gate("name")` | A step of the merge gate. Built in: `tests`, `judge`, `score` | `merge.checks` (added after the tests), `merge.steps` (the whole order) |
 | `@mods.hire("name", vote=...)` | Who may add agents under themselves | `org.hire` |
 | `@mods.fire("name", vote=..., whom=...)` | Who an agent may retire | `org.fire` |
 | `@mods.voters("name")` | Who votes on an agent's proposal | `decide.voters` |
@@ -717,7 +723,7 @@ uv run ruff check . && uv run ruff format --check .
   agents are confined by their own sandbox mode, and scripted agents not at all.
 - A verifier's verdict is tied to the commit it had, not to proof of what it ran there.
 - `swarm plan` proposes a config from one model call and does not look at the workspace.
-- Mods cannot yet change these: the merge queue's order of checks, the guard's rules, the judge's harness, the operator's
+- Mods cannot yet change these: the guard's rules, the judge's harness, the operator's
   own commands, and the MCP tools. A rule can refuse what an agent does but cannot change it.
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise

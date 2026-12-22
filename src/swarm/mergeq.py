@@ -75,11 +75,59 @@ def tail(text: str) -> str:
     return "\n".join(text.strip().splitlines()[-25:])[-900:]
 
 
+@mods.gate("tests")
+async def tests_step(mq: "MergeQueue", start: str, subs: list[dict]) -> str:
+    command = mq.cfg.merge.test_command
+    if not command:
+        return ""
+    rc, out = await mq._run(command)
+    return f"`{command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}" if rc else ""
+
+
+@mods.gate("judge")
+async def judge_step(mq: "MergeQueue", start: str, subs: list[dict]) -> str:
+    m = mq.cfg.merge
+    if not m.judge:
+        return ""
+    prompt = (
+        "You are the acceptance gate of a project. Decide whether the change below may be merged.\n\n"
+        f"The project's goal:\n{mq.cfg.run.goal}\n\nAcceptance criteria:\n{m.judge}\n\n"
+        f"The change: {'; '.join(s['title'] for s in subs)}\n\n"
+        f"{git(mq.wt, 'diff', start, 'HEAD', check=False)[:30000]}\n\n"
+        'Answer with JSON only: {"accept": true or false, "feedback": "<one or two sentences>"}'
+    )
+    try:
+        verdict = await asyncio.to_thread(judge.ask, m.judge_harness, m.judge_model, prompt)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+        verdict = {"feedback": f"the judge could not be run ({e}); submit again"}
+    if verdict.get("accept") is True:
+        return ""
+    return f"The change did not meet the acceptance criteria. {verdict.get('feedback', '')}"
+
+
+@mods.gate("score")
+async def score_step(mq: "MergeQueue", start: str, subs: list[dict]) -> str:
+    m = mq.cfg.merge
+    if not m.score_command:
+        return ""
+    rc, out = await mq._run(m.score_command)
+    score = parse_score(out) if rc == 0 else None
+    if score is None:
+        return f"The score command failed on the merged result. Last lines:\n{tail(out)}"
+    mq.score = score
+    base = mq.db.meta(f"score:{start}")
+    if base is not None and score < float(base) + m.min_score_delta:
+        need = f" by at least {m.min_score_delta:g}" if m.min_score_delta else ""
+        return f"The change scored {score:g}; it must not score below the current {float(base):g}{need}."
+    return ""
+
+
 class MergeQueue:
     def __init__(self, cfg: Config, db: DB, rng: random.Random):
         self.cfg, self.db, self.rng = cfg, db, rng
         self.busy = False  # a merge is in progress
         self.evaluating = False
+        self.score: float | None = None  # what the score step measured on the batch being gated
         self.wt = cfg.worktree(INTEGRATION)
         self.head = ""  # integration branch head, kept here so the dashboard never shells out to git
 
@@ -333,48 +381,14 @@ class MergeQueue:
         return await sh(argv, cwd, timeout, full)
 
     async def _gate(self, start: str, subs: list[dict]) -> tuple[bool, str, str, float | None]:
+        """Run the gate steps in order; the first that returns a reason stops the merge."""
         m = self.cfg.merge
-        if m.test_command:
-            rc, out = await self._run(m.test_command)
-            if rc:
-                why = f"`{m.test_command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}"
-                return False, why, "tests", None
-        for check in m.checks:  # checks that mods provide
-            why = await mods.gate.get(check)(self, start, subs)
+        self.score = None
+        for name in m.steps or ["tests", *m.checks, "judge", "score"]:
+            why = await mods.gate.get(name)(self, start, subs)
             if why:
-                return False, why, check, None
-        if m.judge:
-            prompt = (
-                "You are the acceptance gate of a project. Decide whether the change below may be merged.\n\n"
-                f"The project's goal:\n{self.cfg.run.goal}\n\nAcceptance criteria:\n{m.judge}\n\n"
-                f"The change: {'; '.join(s['title'] for s in subs)}\n\n"
-                f"{git(self.wt, 'diff', start, 'HEAD', check=False)[:30000]}\n\n"
-                'Answer with JSON only: {"accept": true or false, "feedback": "<one or two sentences>"}'
-            )
-            try:
-                verdict = await asyncio.to_thread(judge.ask, m.judge_harness, m.judge_model, prompt)
-            except (ValueError, OSError, subprocess.TimeoutExpired) as e:
-                verdict = {"feedback": f"the judge could not be run ({e}); submit again"}
-            if verdict.get("accept") is not True:
-                why = f"The change did not meet the acceptance criteria. {verdict.get('feedback', '')}"
-                return False, why, "judge", None
-        if not m.score_command:
-            return True, "", "", None
-        rc, out = await self._run(m.score_command)
-        score = parse_score(out) if rc == 0 else None
-        if score is None:
-            return (
-                False,
-                f"The score command failed on the merged result. Last lines:\n{tail(out)}",
-                "score",
-                None,
-            )
-        base = self.db.meta(f"score:{start}")
-        if base is not None and score < float(base) + m.min_score_delta:
-            need = f" by at least {m.min_score_delta:g}" if m.min_score_delta else ""
-            why = f"The change scored {score:g}; it must not score below the current {float(base):g}{need}."
-            return False, why, "score", score
-        return True, "", "", score
+                return False, why, name, self.score
+        return True, "", "", self.score
 
     # ---- hidden evaluation -------------------------------------------------------------
 
@@ -391,16 +405,12 @@ class MergeQueue:
         if not final and last is not None and merged - last < cfg.eval.every_merges:
             return
         self.evaluating = True
-        tmp = cfg.data_dir / "eval" / head[:12]
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
         t0 = time.time()
         try:
-            export = f"git -C {shlex.quote(cfg.run.repo)} archive {head} | tar -x -C {shlex.quote(str(tmp))}"
-            rc, out = await sh(["bash", "-c", export], cfg.data_dir)
-            if rc == 0:
-                env = {"SWARM_EVAL_SHA": head, "SWARM_RUN": cfg.run.name}
-                rc, out = await self._sh(cfg.eval.command, tmp, cfg.eval.timeout_minutes * 60 or None, env)
+            env = {"SWARM_EVAL_SHA": head, "SWARM_RUN": cfg.run.name}
+            rc, out = await self.run_on_export(
+                head, cfg.eval.command, cfg.eval.timeout_minutes * 60 or None, env
+            )
             score = parse_score(out) if rc == 0 else None
             detail = "" if score is not None else f"exit {rc}: {tail(out)}"
             db.x(
@@ -409,6 +419,19 @@ class MergeQueue:
             )  # fmt: skip
         finally:
             self.evaluating = False
+
+    async def run_on_export(
+        self, sha: str, command: str, timeout: float | None, env: dict[str, str]
+    ) -> tuple[int, str]:
+        """Run a command, sandboxed like a gate, on a fresh export of one commit."""
+        cfg = self.cfg
+        tmp = cfg.data_dir / "export" / f"{sha[:12]}-{time.time_ns()}"
+        tmp.mkdir(parents=True)
+        try:
+            export = f"git -C {shlex.quote(cfg.run.repo)} archive {sha} | tar -x -C {shlex.quote(str(tmp))}"
+            rc, out = await sh(["bash", "-c", export], cfg.data_dir)
+            return (rc, out) if rc else await self._sh(command, tmp, timeout, env)
+        finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     async def eval_loop(self) -> None:
