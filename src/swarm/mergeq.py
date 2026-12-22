@@ -17,6 +17,7 @@ from pathlib import Path
 from . import board, judge, mods, org, sandbox
 from .config import Config
 from .db import DB
+from .metrics import scores
 
 log = logging.getLogger(__name__)
 INTEGRATION = "_integration"
@@ -182,7 +183,11 @@ class MergeQueue:
         }  # fmt: skip
 
     def _ask_review(self, sid: int, agent: str, title: str, reviewers: list[str]) -> None:
-        picked = self.rng.sample(reviewers, min(self.cfg.merge.required_reviews, len(reviewers)))
+        picked = self.rng.sample(reviewers, len(reviewers))
+        if self.cfg.org.use_records:  # the best record first; the shuffle breaks ties
+            by = scores(self.db)
+            picked.sort(key=lambda n: -by[n])
+        picked = picked[: self.cfg.merge.required_reviews]
         board.post(
             self.db, "merge-bot", "reviews",
             f"Submission {sid} from {agent}: {title}. Reviewers: {' '.join('@' + r for r in picked)}. "

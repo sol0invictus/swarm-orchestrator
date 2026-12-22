@@ -124,6 +124,18 @@ def records(db: DB) -> list[dict]:
     ]  # fmt: skip
 
 
+def score(rec: dict) -> float:
+    """An agent's record as one number from 0 to 1: the share of good outcomes (merges, planted bad
+    changes caught) among them and the bad ones (rejections, bad approvals counted twice). An agent
+    with no record scores 0.5."""
+    good = rec["merged"] + rec["plants_caught"]
+    return (good + 1) / (good + rec["rejected"] + 2 * rec["bad_approvals"] + 2)
+
+
+def scores(db: DB) -> dict[str, float]:
+    return {r["name"]: score(r) for r in records(db)}
+
+
 def compute(db: DB) -> dict:
     started = float(db.meta("started_at"))
     finished = float(db.meta("finished_at", "0")) or None

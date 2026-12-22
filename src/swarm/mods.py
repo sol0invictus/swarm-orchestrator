@@ -17,6 +17,7 @@ Named choices, picked in the config by name:
     @mods.notify("digest")            fn(agent, author, channel, direct) -> bool   notify.policy
     @mods.sandbox("bwrap")            fn like sandbox.docker                  sandbox.kind
     @mods.recall("embed", how="...")  fn(query, docs) -> the matching docs, best first   session.recall
+    @mods.guard("no-secrets")         fn(call, roots, cwd) -> why refused, or ""   sandbox.guard_rules
     @mods.gate("lint")                async fn(mq, start, subs) -> why or ""  merge.checks, merge.steps
     @mods.hire("seniors", vote=False) fn(ctl, me) -> why me may not hire, or ""   org.hire
     @mods.fire("peers", whom="...")   fn(ctl, me) -> the agents me may retire     org.fire
@@ -65,6 +66,7 @@ BUILT_IN = (
     "org",
     "protocols",
     "sandbox",
+    "guard",
     "controller",
     "upkeep",
     "memory",
@@ -179,6 +181,7 @@ assign = Registry("[org] assign")
 review_by = Registry("[org] review_by")
 notify = Registry("notify policy")
 sandbox = Registry("[sandbox] kind")
+guard = Registry("[sandbox] guard_rules")
 gate = Registry("[merge] steps")
 recall = Registry("[session] recall")
 hire = Registry("[org] hire")

@@ -87,6 +87,11 @@ class Org:
     claim: str = "open"
     auction_seconds: float = 120  # an auction closes this long after its first bid, or when all have bid
     comms: str = "open"  # open | team (manager, reports, teammates) | chain (manager and reports only)
+    # Let `swarm record` act (metrics.score, 0 to 1): auctions discount bids by it and break ties with it,
+    # reviewers with the best record are asked first, and the hire and fire policies "record" use it
+    use_records: bool = False
+    hire_score: float = 0.5  # hire = "record": the hirer's score must be at least this
+    fire_below: float = 0.35  # fire = "record": a manager may retire an agent below this score
     review_by: str = "anyone"  # who reviews a submission: anyone | manager | team | independent
     self_organize: bool = False  # agents may choose their own manager with `swarm report-to`
     # Who may add agents under themselves with `swarm hire`: "" nobody | anyone | managers | vote
@@ -110,7 +115,8 @@ class Sandbox:
     kind: str = "none"  # none: on this machine | docker: each in a container of its own
     # Refuse, before they run, commands and file writes that leave an agent's worktree or move
     # branches that are not its own (guard.py). Claude Code agents only; a guardrail, not a sandbox.
-    guard: bool = False
+    guard: bool = True
+    guard_rules: list[str] = field(default_factory=lambda: ["writes", "git"])  # by name; mods add more
     image: str = "agent-swarm"  # build it with the Dockerfile in this repository
     runtime: str = "docker"  # the container command: docker, podman, nerdctl
     host: str = "host.docker.internal"  # the name by which a container reaches this machine
@@ -414,6 +420,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.voters, decide.voters)
     choice(mods.sandbox, built["sandbox"].kind)
     choice(mods.recall, built["session"].recall, "[session] ")
+    for rule in built["sandbox"].guard_rules:
+        choice(mods.guard, rule)
     for check in built["merge"].checks:
         choice(mods.gate, check)
     for step in built["merge"].steps:

@@ -23,6 +23,7 @@ from .config import AgentSpec, Config
 from .db import DB
 from .harness import Failure, Parsed, TurnContext
 from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill
+from .metrics import scores
 
 log = logging.getLogger(__name__)
 MAX_FAILURES = 3
@@ -769,7 +770,8 @@ class Controller:
         env = {
             **os.environ, **more,
             "SWARM_URL": self.url, "SWARM_TOKEN": row["token"], "SWARM_AGENT": name,
-            "SWARM_GUARD_DIRS": os.pathsep.join(dirs),
+            "SWARM_GUARD_DIRS": os.pathsep.join(dirs), "SWARM_GUARD_RULES": ",".join(self.cfg.sandbox.guard_rules),
+            "SWARM_WORKTREE": str(self.cfg.worktree(name)),
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
         }  # fmt: skip
         if sandbox.on(self.cfg):
@@ -1106,8 +1108,23 @@ mods.hire("anyone")(lambda ctl, me: "")
 mods.hire("vote", vote=True)(lambda ctl, me: "")
 mods.hire("managers")(lambda ctl, me: "" if ctl.is_manager(me) else "only managers hire in this run")
 
+
+@mods.hire("record")
+def _hire_by_record(ctl: Controller, me: str) -> str:
+    need, mine = ctl.cfg.org.hire_score, scores(ctl.db)[me]
+    return "" if mine >= need else f"your record scores {mine:.2f}; hiring needs {need:.2f} (`swarm record`)"
+
+
 # Who may retire whom: fn(ctl, me) -> the agents this one may retire. `whom` says it to the agents.
 mods.fire("managers", whom="an agent below you")(lambda ctl, me: org.subtree(org.tree(ctl.db), me))
+
+
+@mods.fire("record", whom="an agent below you whose record is poor")
+def _fire_by_record(ctl: Controller, me: str) -> set[str]:
+    by = scores(ctl.db)
+    return {a for a in org.subtree(org.tree(ctl.db), me) if by[a] < ctl.cfg.org.fire_below}
+
+
 mods.fire("vote", vote=True, whom="any agent, if the swarm votes for it")(
     lambda ctl, me: set(org.tree(ctl.db)) - {me}
 )

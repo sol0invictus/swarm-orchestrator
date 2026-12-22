@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import mods
+
 PREFIXES = {"sudo", "command", "exec", "time", "nohup", "env", "nice", "then", "do", "else", "!", "{", "("}
 ENDS = {";", "&&", "||", "|", "&", ";;", "|&", ")", "}"}
 REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
@@ -22,12 +24,22 @@ GIT_NEVER = {"push", "switch", "worktree", "stash", "update-ref", "symbolic-ref"
 BRANCH_FLAGS = {"-d", "-D", "-f", "-m", "-M", "-c", "-C", "--delete", "--force", "--move", "--copy"}
 
 
+def scratch() -> list[str]:
+    """Folders that ordinary tool use writes to: the system temp dir and the caches of uv, pip and npm."""
+    home, env = Path.home(), os.environ
+    caches = [env.get(k) for k in ("UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache")]
+    return [
+        "/tmp", "/var/folders", tempfile.gettempdir(), *filter(None, caches),
+        *(str(home / d) for d in (".cache/uv", ".cache/pip", ".npm", "Library/Caches/uv", "Library/Caches/pip")),
+    ]  # fmt: skip
+
+
 def roots(cwd: Path, extra: list[str]) -> list[Path]:
     """Where an agent may write: its worktree, the folders it was given, and scratch space. A scratch
     folder that holds the worktree itself does not count, or it would open the other agents' copies."""
     here = Path(os.path.realpath(cwd))
-    scratch = [Path(os.path.realpath(p)) for p in ("/tmp", "/var/folders", tempfile.gettempdir())]
-    return [here, *(Path(os.path.realpath(p)) for p in extra), *(p for p in scratch if p not in here.parents)]
+    spare = [Path(os.path.realpath(p)) for p in scratch()]
+    return [here, *(Path(os.path.realpath(p)) for p in extra), *(p for p in spare if p not in here.parents)]
 
 
 def inside(path: str, here: Path, allowed: list[Path]) -> bool:
@@ -75,8 +87,10 @@ def _git(words: list[str], here: Path, allowed: list[Path]) -> str:
     return ""
 
 
-def check(command: str, cwd: Path, allowed: list[Path]) -> str:
-    """Why this shell command is refused, or '' if it may run."""
+def check(command: str, cwd: Path, allowed: list[Path], rule: str = "") -> str:
+    """Why this shell command is refused, or '' if it may run. `rule` limits it to the built-in rule
+    "writes" or "git"."""
+    want = rule in ("", "writes")
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
@@ -86,7 +100,7 @@ def check(command: str, cwd: Path, allowed: list[Path]) -> str:
     here, words, out = cwd, [], "that would write outside your worktree: work inside it"
     for i, token in enumerate([*tokens, ";"]):
         if token in REDIRECTS:
-            if i + 1 < len(tokens) and not inside(tokens[i + 1], here, allowed):
+            if want and i + 1 < len(tokens) and not inside(tokens[i + 1], here, allowed):
                 return out
         elif token not in ENDS:
             words.append(token)
@@ -96,34 +110,78 @@ def check(command: str, cwd: Path, allowed: list[Path]) -> str:
         name, args = (Path(words[0]).name, words[1:]) if words else ("", [])
         paths = [a for a in args if not a.startswith("-")]
         if name == "cd" and paths:
-            if not inside(paths[0], here, allowed):
+            if want and not inside(paths[0], here, allowed):
                 return "leaving your worktree is not allowed: work inside it"
             here = Path(os.path.realpath(here / os.path.expanduser(paths[0])))
         elif name == "git":
-            why = _git(words, here, allowed)
+            why = _git(words, here, allowed) if rule in ("", "git") else ""
             if why:
                 return why
         elif name in ("bash", "sh", "zsh") and "-c" in args and args.index("-c") + 1 < len(args):
-            why = check(args[args.index("-c") + 1], here, allowed)
+            why = check(args[args.index("-c") + 1], here, allowed, rule)
             if why:
                 return why
-        elif name in WRITERS and not all(
-            inside(p, here, allowed) for p in (paths[-1:] if name in LAST_ONLY else paths)
+        elif (
+            name in WRITERS
+            and want
+            and not all(inside(p, here, allowed) for p in (paths[-1:] if name in LAST_ONLY else paths))
         ):
             return out
         words = []
     return ""
 
 
-def verdict(call: dict, cwd: Path, extra: list[str]) -> str:
-    """Why a tool call is refused, or ''. `call` is what Claude Code hands a PreToolUse hook."""
-    allowed, args = roots(cwd, extra), call.get("tool_input") or {}
+def worktree(cwd: Path) -> Path:
+    """The worktree an agent in `cwd` belongs to. A harness keeps the directory an agent moved into
+    between commands, so the current directory is not the worktree once the agent has used `cd`."""
+    top = subprocess.run(
+        ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False
+    )
+    return Path(os.environ.get("SWARM_WORKTREE") or top.stdout.strip() or cwd)
+
+
+@mods.guard("writes")
+def writes(call: dict, allowed: list[Path], cwd: Path) -> str:
+    """Nothing is written outside the worktree and the folders the agent was given."""
+    args = call.get("tool_input") or {}
     if call.get("tool_name") == "Bash":
-        return check(str(args.get("command") or ""), cwd, allowed)
+        return check(str(args.get("command") or ""), cwd, allowed, "writes")
     path = args.get("file_path") or args.get("notebook_path")
-    if path and not inside(str(path), cwd, allowed):
-        return "that file is outside your worktree: work inside it"
+    return (
+        "that file is outside your worktree: work inside it"
+        if path and not inside(str(path), cwd, allowed)
+        else ""
+    )
+
+
+@mods.guard("git")
+def git(call: dict, allowed: list[Path], cwd: Path) -> str:
+    """Git stays on the agent's own branch and worktree."""
+    if call.get("tool_name") != "Bash":
+        return ""
+    return check(str((call.get("tool_input") or {}).get("command") or ""), cwd, allowed, "git")
+
+
+def apply(call: dict, allowed: list[Path], cwd: Path, rules: list[str]) -> str:
+    """Why the named rules refuse a tool call, or ''. A name this process does not know is skipped."""
+    for name in rules:
+        if name in mods.guard.items and (why := mods.guard.get(name)(call, allowed, cwd)):
+            return why
     return ""
+
+
+def unknown(rules: list[str]) -> list[str]:
+    """The rules a mod provides: only the controller, which has loaded the mod, can apply them."""
+    return [name for name in rules if name not in mods.guard.items]
+
+
+def verdict(
+    call: dict, cwd: Path, extra: list[str], root: Path | None = None, rules: list[str] | None = None
+) -> str:
+    """Why a tool call is refused, or ''. `call` is what Claude Code hands a PreToolUse hook; `cwd` is
+    where the command would run and `root` the agent's worktree (`cwd`, if not given). `rules` names the
+    guard rules to apply (all built-in ones if not given)."""
+    return apply(call, roots(root or cwd, extra), cwd, mods.guard.names(()) if rules is None else rules)
 
 
 def settings() -> str:
