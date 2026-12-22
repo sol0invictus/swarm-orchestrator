@@ -47,6 +47,7 @@ class Controller:
         self.failures: dict[str, int] = defaultdict(int)
         self.nudges: dict[str, int] = defaultdict(int)
         self.retry: set[str] = set()  # agents whose last turn failed
+        self.failure_paused: set[str] = set()  # agents held by a login expiry or three failed turns
         self.rate_hits = 0  # rate-limited turns in a row, across the swarm
         self.not_before: dict[str, float] = {}  # back-off after failed turns (rate limits, outages)
         self.offered: dict[str, set[int]] = {}  # open tasks each agent has already been shown
@@ -330,12 +331,13 @@ class Controller:
 
     def pause_run(self, name: str, turn: int, why: str) -> None:
         """The harness is not signed in: every further turn would fail, so hold every agent and tell the operator."""
+        self.failure_paused |= {r["name"] for r in self.db.q("SELECT name FROM agents WHERE hold=''")}
         self.db.x("UPDATE agents SET hold='paused', note=? WHERE hold=''", why)
         self.incident(name, turn, "login", why)
         board.post(self.db, "swarm", "general", f"@human the run is paused: {why}")
 
     def back_off(self, name: str, turn: int, reset: float, why: str) -> None:
-        """A rate limit: wait for the reset the harness named, or for growing waits (30 s, 60 s, ... 15 min),
+        """A rate limit or an unreachable API: wait for the reset the harness named, or for growing waits (30 s, 60 s, ... 15 min),
         and hold every turn start meanwhile, since the limit is the account's. It is not the agent's failure."""
         self.rate_hits += 1
         wait = min(reset or 30 * 2 ** (self.rate_hits - 1), 6 * 3600 if reset else 900)
@@ -926,6 +928,7 @@ class Controller:
                 self.not_before[name] = time.time() + 20 * 3 ** (self.failures[name] - 1)  # 20 s, then 60 s
                 if self.failures[name] >= MAX_FAILURES:
                     self.db.x("UPDATE agents SET hold='paused' WHERE name=? AND hold=''", name)
+                    self.failure_paused.add(name)
                     note = f"paused after {MAX_FAILURES} failed turns in a row. Last: {note}"
         if note and not ok:
             events.append((time.time(), name, turn, "error", note))
@@ -991,6 +994,13 @@ class Controller:
         return not db.val(
             "SELECT COUNT(*) FROM inbox i JOIN agents a ON a.name=i.agent "
             "WHERE i.rank<3 AND a.hold='' AND a.state!='exhausted'"
+        )
+
+    def failure_paused_now(self) -> bool:
+        """An agent is held because its turns kept failing (or the login expired), and still is."""
+        return bool(
+            self.failure_paused
+            & {r["name"] for r in self.db.q("SELECT name FROM agents WHERE hold='paused'")}
         )
 
     def idle_seconds(self) -> float | None:
@@ -1189,4 +1199,6 @@ def _verified(ctl: Controller) -> str:
     )
     if total and not left and ctl.verified():
         return "verified"
+    if ctl.failure_paused_now():  # waiting for the operator to sign in or fix the network, not done
+        return ""
     return "unverified" if idle >= ctl.cfg.run.quiet_seconds else ""

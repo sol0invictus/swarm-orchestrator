@@ -347,14 +347,17 @@ of the sections a run used, so the instructions can be a study variable like any
 harness's own error lines (its error events and what it prints outside its event stream, never the
 agent's tool output or text) and tells three kinds apart. *Login expired or not signed in* ("run /login",
 401, `codex login`...) pauses every agent at once, with the reason on each, an `incident` named
-`login` and a post to `#general`; sign in again and `swarm resume all`. *Rate limit, usage limit or
-overloaded* (429, 529, "usage limit reached", ...) is not the agent's failure and does not count
+`login` and a post to `#general`; sign in again and `swarm resume all`. *Rate limit, usage limit,
+overloaded or API unreachable* (429, 529, "usage limit reached", ENOTFOUND, connection refused or
+reset, ...) is not the agent's failure and does not count
 toward the pause: the agent waits for the reset when the output gives one as an epoch time
 (`limit reached|<epoch>`) or a duration ("try again in 3 hours 20 minutes"), otherwise 30 s, 60 s,
 120 s and so on up to 15 minutes, and no agent starts a turn until then, since the limit is the
 account's. Each is a `rate-limit` incident. A reset given as a clock time ("resets 3pm") is not
 parsed; the growing waits apply. *Anything else* is retried after 20 seconds, then 60; after three
-failures in a row the agent is paused with the error on its row. A turn that
+failures in a row the agent is paused with the error on its row. A run does not finish as
+`unverified` while an agent is held by a login expiry or three failed turns: it waits for you to fix
+the cause and `swarm resume`. A turn that
 makes the very same tool call `limits.max_repeats` times (25; 0 turns it off) is stopped as a loop,
 logged as a `loop` incident, and counts as a failed turn.
 
