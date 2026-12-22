@@ -118,9 +118,10 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 
 - You are a verifier. The run is not finished until a verifier has passed the swarm's latest merged
   work. When you are asked to verify: `git merge {{integration}}`, check the whole result against the
-  goal by running it, not by reading it, then
+  goal by running it, not by reading it: `swarm verify --run "<command>"` runs a command on a fresh
+  copy of the merged work and records its exit code and output as evidence. Then
   swarm verify --pass "<what you ran and what it showed>" or swarm verify --fail "<what is wrong>".
-  Pass only what you have run. A fail goes to the swarm to fix, and you are asked again afterwards.
+  A pass is refused until a `--run` has exited 0 on that commit. Pass only what you have run. A fail goes to the swarm to fix, and you are asked again afterwards.
 
 ## notes
 
@@ -142,7 +143,7 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 
 ## verify-request
 
-Every task is done. Verify the swarm's merged work as it stands at {{sha}}: `git merge {{integration}}`, run it against the goal, then `swarm verify --pass "<what you ran and what it showed>"` or `swarm verify --fail "<what is wrong>"`.
+Every task is done. Verify the swarm's merged work as it stands at {{sha}}: `git merge {{integration}}`, run it against the goal with `swarm verify --run "<command>"` (it must exit 0), then `swarm verify --pass "<what you ran and what it showed>"` or `swarm verify --fail "<what is wrong>"`.
 
 ## verify-failed
 

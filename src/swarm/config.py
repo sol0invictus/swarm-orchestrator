@@ -34,6 +34,7 @@ class Run:
     stop_when: str = ""
     mods: list[str] = field(default_factory=list)  # Python files or modules that extend the swarm (mods.py)
     prompts: str = ""  # a file laid over the built-in instructions to agents, section by section (prompts.py)
+    verify_evidence: bool = True  # stop_when = "verified": a pass needs a `swarm verify --run` that exited 0
     quiet_seconds: int = 20  # how long nothing must happen before a run counts as quiescent
     stagger_seconds: float = 0  # delay between agent starts, so later agents see earlier posts
     sample_seconds: int = 10  # time-series sampling interval

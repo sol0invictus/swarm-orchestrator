@@ -433,7 +433,10 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         return {"result": mq.review(me, sub_id, action == "approve", body.get("reason", ""))}
 
     @app.post("/api/verify")
-    def verify(body: dict = Body(...), me: str = Depends(who)):
+    async def verify(body: dict = Body(...), me: str = Depends(who)):
+        if body.get("run"):
+            rc, out = await ctl.verify_run(me, str(body["run"]))
+            return {"sha": mq.head[:10], "rc": rc, "out": out[-1500:]}
         ctl.may("verify", me, ok=bool(body.get("ok")), text=str(body.get("text") or ""))
         ctl.verify(me, bool(body.get("ok")), str(body.get("text") or ""))
         return {"sha": mq.head[:10]}

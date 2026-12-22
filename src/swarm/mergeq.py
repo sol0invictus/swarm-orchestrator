@@ -405,16 +405,12 @@ class MergeQueue:
         if not final and last is not None and merged - last < cfg.eval.every_merges:
             return
         self.evaluating = True
-        tmp = cfg.data_dir / "eval" / head[:12]
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
         t0 = time.time()
         try:
-            export = f"git -C {shlex.quote(cfg.run.repo)} archive {head} | tar -x -C {shlex.quote(str(tmp))}"
-            rc, out = await sh(["bash", "-c", export], cfg.data_dir)
-            if rc == 0:
-                env = {"SWARM_EVAL_SHA": head, "SWARM_RUN": cfg.run.name}
-                rc, out = await self._sh(cfg.eval.command, tmp, cfg.eval.timeout_minutes * 60 or None, env)
+            env = {"SWARM_EVAL_SHA": head, "SWARM_RUN": cfg.run.name}
+            rc, out = await self.run_on_export(
+                head, cfg.eval.command, cfg.eval.timeout_minutes * 60 or None, env
+            )
             score = parse_score(out) if rc == 0 else None
             detail = "" if score is not None else f"exit {rc}: {tail(out)}"
             db.x(
@@ -423,6 +419,19 @@ class MergeQueue:
             )  # fmt: skip
         finally:
             self.evaluating = False
+
+    async def run_on_export(
+        self, sha: str, command: str, timeout: float | None, env: dict[str, str]
+    ) -> tuple[int, str]:
+        """Run a command, sandboxed like a gate, on a fresh export of one commit."""
+        cfg = self.cfg
+        tmp = cfg.data_dir / "export" / f"{sha[:12]}-{time.time_ns()}"
+        tmp.mkdir(parents=True)
+        try:
+            export = f"git -C {shlex.quote(cfg.run.repo)} archive {sha} | tar -x -C {shlex.quote(str(tmp))}"
+            rc, out = await sh(["bash", "-c", export], cfg.data_dir)
+            return (rc, out) if rc else await self._sh(command, tmp, timeout, env)
+        finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     async def eval_loop(self) -> None:

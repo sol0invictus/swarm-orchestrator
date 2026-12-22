@@ -137,7 +137,7 @@ def ask_verifiers(ctl) -> None:
     db, head = ctl.db, ctl.mq.head
     if ctl.cfg.run.stop_when != "verified" or db.meta("verify_asked") == head or ctl.mq.busy:
         return
-    if db.val("SELECT COUNT(*) FROM verifications WHERE sha=?", head):
+    if db.val("SELECT COUNT(*) FROM verifications WHERE cmd='' AND sha=?", head):
         return
     tasks = db.one("SELECT COUNT(*) AS n, SUM(status!='done') AS left FROM tasks")
     waiting = db.val("SELECT COUNT(*) FROM submissions WHERE status IN ('in_review', 'queued', 'testing')")

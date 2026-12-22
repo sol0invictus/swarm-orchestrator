@@ -292,7 +292,12 @@ and a verifier has passed the merged work as it stands. A verifier is an agent w
 `can_verify = true`. When the tasks are done and the queue is empty it is asked to check the
 result; it answers `swarm verify --pass "<what it ran and what it showed>"` or `--fail "<what is
 wrong>"`. A verdict counts for one commit of the integration branch, and is refused unless the
-verifier's own copy contains that commit, so it has to have had the work in order to pass it. A fail
+verifier's own copy contains that commit, so it has to have had the work in order to pass it.
+`swarm verify --run "<command>"` makes the orchestrator itself run the command on a fresh export of
+the integration commit (sandboxed as the merge gate is, with `limits.test_timeout_minutes`) and keep
+the command, exit code and output tail as evidence. With `run.verify_evidence` (default true) a pass is
+refused unless a run exited 0 on that commit. The evidence is in `swarm status`, the report, and
+`/api/metrics` (`verify_evidence`). The command can be anything that checks the work, such as `test -s report.md`. A fail
 is posted to the swarm, and the next merge needs a new verdict. A swarm that goes quiet without a
 pass finishes with the reason `unverified`.
 

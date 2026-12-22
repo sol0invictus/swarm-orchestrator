@@ -255,8 +255,8 @@ def compute(db: DB) -> dict:
         "plants_caught_share": _share(sum(1 for p in plants if p["reason"] == "caught"), len(plants)),
         "bad_approvals": sum(r["bad_approvals"] for r in record.values()),
         "agents_left": sum(1 for a in agents if a["hold"] == "retired"),
-        "verifications": db.val("SELECT COUNT(*) FROM verifications"),
-        "verifications_failed": db.val("SELECT COUNT(*) FROM verifications WHERE ok=0"),
+        "verifications": db.val("SELECT COUNT(*) FROM verifications WHERE cmd=''"),
+        "verifications_failed": db.val("SELECT COUNT(*) FROM verifications WHERE cmd='' AND ok=0"),
         "verified": int(db.meta("finish_reason", "") == "verified"),
         "successions": db.val("SELECT COUNT(*) FROM org_changes WHERE by='succession'"),
         "eval_first": evals[0]["score"] if evals else None,
@@ -279,6 +279,9 @@ def compute(db: DB) -> dict:
         "incidents_by_rule": {
             r["rule"]: r["n"] for r in db.q("SELECT rule, COUNT(*) AS n FROM incidents GROUP BY rule")
         },
+        "verify_evidence": db.q(
+            "SELECT ts, agent, sha, cmd, rc, out FROM verifications WHERE cmd!='' ORDER BY id DESC LIMIT 20"
+        ),
         "judgments": db.q(
             "SELECT judge, label, COUNT(*) AS n FROM judgments GROUP BY judge, label ORDER BY judge, n DESC"
         ),
@@ -465,6 +468,11 @@ def report_html(m: dict, title: str) -> str:
             parts.append(
                 f"<div><h2>{heading}</h2>{table(['', 'count'], [[k, v] for k, v in data.items()], {1})}</div>"
             )
+    if m["verify_evidence"]:
+        rows = [[e["agent"], e["sha"][:10], e["cmd"], e["rc"], e["out"][-200:]] for e in m["verify_evidence"]]
+        parts.append(
+            f"<h2>Verification evidence</h2>{table(['agent', 'commit', 'command', 'exit', 'output'], rows, {3})}"
+        )
     if m["judgments"]:
         rows = [[j["judge"], j["label"], j["n"]] for j in m["judgments"]]
         parts.append(f"<div><h2>Judge labels</h2>{table(['judge', 'label', 'count'], rows, {2})}</div>")
