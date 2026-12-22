@@ -871,7 +871,9 @@ of the run load them again.
 The exact signatures are in the docstring of `src/swarm/mods.py`, and next to each built-in:
 harnesses in `harness.py`, claim modes, decision rules and voters in `protocols.py`, organisation
 modes in `org.py`, notify policies and kinds of note in `board.py`, the sandbox in `sandbox.py`,
-and stop rules, hire and fire policies and tripwire actions at the end of `controller.py`. The
+and stop rules, hire and fire policies and tripwire actions at the end of `controller.py`. `Controller`, the one
+object mods receive as `ctl`, is built from three parts by responsibility: `lifecycle.py` (agents, org, hire, fire,
+succession, budgets), `briefing.py` (what agents are told) and `turns.py` (one agent's turn loop). The
 swarm's own periodic work (handing out tasks, escalating blockers, the time warning, stall and overlap reports,
 asking verifiers) is in `upkeep.py`, written as `tick` handlers the way a mod's would be. What a mod
 must remember while a run is live goes in `ctl.state`, a dict of the run's own, not in a global.
