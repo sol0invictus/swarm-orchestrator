@@ -9,7 +9,7 @@ import pytest
 from conftest import serving
 from test_mcp import IDLE, hub_home  # noqa: F401
 
-from swarm import board
+from swarm import board, metrics
 from swarm import mcp_server as m
 
 
@@ -54,6 +54,9 @@ def test_the_code_version_is_recorded_and_a_change_on_resume_is_announced(make):
             == db.meta("code_version")
             != "0.0.1+old"
         )
+        summary = metrics.compute(db)["summary"]
+        assert summary["code_version"] == db.meta("code_version")
+        assert db.meta("code_version") in metrics.report_html(metrics.compute(db), "t")
         said = [x["body"] for x in db.q("SELECT body FROM messages WHERE channel='general'")]
         assert any("resumed on different code: 0.0.1+old" in x for x in said)
 
