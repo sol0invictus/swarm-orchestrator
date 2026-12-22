@@ -57,6 +57,9 @@ class Merge:
     judge_harness: str = "claude"  # claude | codex
     judge_model: str = ""
     checks: list[str] = field(default_factory=list)  # further gate checks, by name, that mods provide
+    # The gate steps in order, by name: tests, judge, score and the mods' checks. Empty = tests, then
+    # `checks`, then judge, then score. A step whose setting is empty passes.
+    steps: list[str] = field(default_factory=list)
     # A folder of *.patch files, each a change that is known to be bad. One is sent to review as if
     # an agent had submitted it, after every `plant_every` real submissions, to measure the reviewers.
     plants: str = ""
@@ -403,6 +406,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.sandbox, built["sandbox"].kind)
     for check in built["merge"].checks:
         choice(mods.gate, check)
+    for step in built["merge"].steps:
+        choice(mods.gate, step)
     decisions = list(raw.get("decisions", []))
     for d in decisions:
         if set(d) - {"question", "options", "rule", "rounds", "gate"} or not d.get("question"):
