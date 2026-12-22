@@ -94,6 +94,8 @@ class Org:
     hire_score: float = 0.5  # hire = "record": the hirer's score must be at least this
     fire_below: float = 0.35  # fire = "record": a manager may retire an agent below this score
     review_by: str = "anyone"  # who reviews a submission: anyone | manager | team | independent
+    # A reviewer with more than this many submissions waiting is passed over for the next one (0: off)
+    review_overflow: int = 0
     self_organize: bool = False  # agents may choose their own manager with `swarm report-to`
     # Who may add agents under themselves with `swarm hire`: "" nobody | anyone | managers | vote
     # (the hire happens if a group decision says yes) | a policy from a mod. true and false mean

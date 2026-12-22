@@ -7,7 +7,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from . import board, mods, org
+from . import board, mods, org, redact
 from .db import DB
 
 TABLES = [
@@ -155,6 +155,10 @@ def compute(db: DB) -> dict:
     )
     models = {a["name"]: tuple(json.loads(a["spec"]).get(k) for k in ("harness", "model")) for a in agents}
     by_other = sum(1 for r in reviews if models[r["reviewer"]] != models[r["author"]])
+    verdict_at: dict[int, float] = {}  # when each submission got its last review
+    for r in reviews:
+        verdict_at[r["sub"]] = max(verdict_at.get(r["sub"], 0), r["ts"])
+    waits = {s["id"]: (verdict_at[s["id"]] - s["ts"]) / 60 for s in subs if s["id"] in verdict_at}
     end = finished or max([started] + [t["ended"] for t in turns] + [s["ts"] for s in samples])
     hours = max((end - started) / 3600, 1e-9)
 
@@ -263,6 +267,12 @@ def compute(db: DB) -> dict:
         "review_other_model_share": _share(by_other, len(reviews)),
         "review_diff_viewed_share": _share(viewed, len(reviews)),
         "median_minutes_to_review": _median([(r["ts"] - r["submitted"]) / 60 for r in reviews]),
+        "median_minutes_to_verdict": _median(list(waits.values())),  # submitted to its last review
+        "max_minutes_to_verdict": max(waits.values(), default=None),
+        "submissions_per_merge": _share(len(subs), len(merged)),  # 1 means no rework
+        "median_minutes_queue_wait": _median(  # last review (or submit) to merged: the queue and the gate
+            [(s["finished"] - max(verdict_at.get(s["id"], 0), s["ts"])) / 60 for s in merged if s["finished"]]
+        ),
         "plants": len(plants),
         "plants_caught_share": _share(sum(1 for p in plants if p["reason"] == "caught"), len(plants)),
         "bad_approvals": sum(r["bad_approvals"] for r in record.values()),
@@ -330,11 +340,17 @@ def compute(db: DB) -> dict:
 def export(db: DB, out: Path) -> Path:
     """Write the whole run as JSONL files, plus metrics, the manifest and a git bundle of the result."""
     out.mkdir(parents=True, exist_ok=True)
-    for table in [*TABLES, *(t["name"] for t in mods.tables(mods.of(db)))]:
+    active = mods.of(db)
+    patterns = mods.secrets(active)
+    try:
+        known = [db.operator_token()]
+    except OSError:  # a copied database has no token file
+        known = []
+    for table in [*TABLES, *(t["name"] for t in mods.tables(active))]:
         with open(out / f"{table}.jsonl", "w") as f:
             for row in db.q(f"SELECT * FROM {table}"):
                 row.pop("token", None)
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                f.write(redact.mask(json.dumps(row, ensure_ascii=False), patterns, known) + "\n")
     manifest = json.loads(db.meta("manifest", "{}"))
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     (out / "metrics.json").write_text(json.dumps(compute(db), indent=2))

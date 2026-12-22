@@ -18,11 +18,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from . import board, guard, mods, org, prompts, protocols, sandbox
+from . import board, guard, mods, org, prompts, protocols, redact, sandbox
 from .config import AgentSpec, Config
 from .db import DB
 from .harness import Failure, Parsed, TurnContext
-from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill
+from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill, stop
 from .metrics import scores
 from .remote import Hosts
 
@@ -42,6 +42,7 @@ class Controller:
         self.mq = MergeQueue(cfg, db, self.rng)
         self.mq.ctl = self
         self.specs: dict[str, AgentSpec] = {}
+        self.operator = ""  # the operator's token, read when first needed by mask
         self.tokens: dict[str, str] = {}  # agents' raw tokens, by name: see token()
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.loops: dict[str, asyncio.Task] = {}
@@ -97,13 +98,19 @@ class Controller:
             changed = {k: [was[k], v] for k, v in what.items() if v != was[k]}
             self.db.x(
                 "INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)",
-                time.time(), me, self.db.agent(me)["turns"], "rule", json.dumps({action: changed}, default=str),
+                time.time(), me, self.db.agent(me)["turns"], "rule",
+                self.mask(json.dumps({action: changed}, default=str)),
             )  # fmt: skip
         return what
 
+    def mask(self, text: str) -> str:
+        """The text with every secret hidden: what is stored or logged goes through here."""
+        self.operator = self.operator or self.db.operator_token()
+        return redact.mask(text, mods.secrets(self.cfg.mods), [self.operator, *self.tokens.values()])
+
     def incident(self, agent: str, turn: int, rule: str, excerpt: str) -> None:
         """Keep something worth the operator's attention with the run's incidents."""
-        excerpt = excerpt[:400]
+        excerpt = self.mask(excerpt)[:400]
         self.db.x(
             "INSERT INTO incidents(ts, agent, turn, rule, excerpt) VALUES(?,?,?,?,?)",
             time.time(), agent, turn, rule, excerpt,
@@ -672,6 +679,7 @@ class Controller:
         free = claim.visible(row, free)
         if claim.waits(row) and first and not news and not mine:
             return None  # an agent that is given its work has nothing to start on until then
+        free = free if first or self._may_take(row, claim, mine) else []  # only what it could act on counts
         # After its first turn an agent runs again only for news, for unfinished tasks it claimed
         # (a few times in a row), or for tasks that became claimable since its last turn.
         # Anything else would burn turns.
@@ -706,7 +714,7 @@ class Controller:
             parts.append(
                 "[swarm] Tasks you have claimed: " + "; ".join(f"#{t['id']} {t['title']}" for t in mine)
             )
-        if free and not first and (claim.busy_too or not mine):
+        if free and not first:
             parts.append(f"[swarm] {claim.offer}" + "; ".join(f"#{t['id']} {t['title']}" for t in free[:10]))
         parts += [text for fn in mods.each_turn.each(self.cfg.mods) if (text := fn(self, spec, row))]
         if not row["session_id"]:  # a new harness session: the first turn, or a fresh context
@@ -719,6 +727,23 @@ class Controller:
         for fn in mods.prompt.each(self.cfg.mods):
             prompt = fn(self, spec, prompt, cause)
         return prompt, notes, cause
+
+    def _may_take(self, row: dict, claim, mine: list[dict]) -> bool:
+        """This agent could claim (or bid on) an open task now."""
+        cap = self.cfg.limits.max_claimed_tasks
+        return (claim.busy_too or not mine) and not (cap and len(mine) >= cap)
+
+    def idle_with_work(self) -> list[str]:
+        """Agents that are idle, free to act and could take an open task, for `status` to show. The
+        turn loop wakes each of them once per task, so one that stays here has not taken it up."""
+        claim, out = mods.claim.get(self.cfg.org.claim), []
+        if protocols.gating(self.db) or self.finished:
+            return out
+        for row in self.db.q("SELECT * FROM agents WHERE state='idle' AND hold='' AND turns>0"):
+            mine, free = self._task_view(row["name"], row["lane"])
+            if claim.visible(row, free) and self._may_take(row, claim, mine):
+                out.append(row["name"])
+        return out
 
     def _task_view(self, agent: str, lane: str) -> tuple[list[dict], list[dict]]:
         """(tasks this agent has claimed, open tasks it could claim). One scan of the task table
@@ -843,12 +868,18 @@ class Controller:
             }
             inside["SWARM_URL"] = sandbox.url(self.cfg, self.url)
             argv = self.hosts.wrap(host, name, argv, {**more, **inside})
-        self.db.x("UPDATE agents SET state='running', note='' WHERE name=?", name)
         started = time.time()
+        self.db.x("UPDATE agents SET state='running', note='', turn_started=? WHERE name=?", started, name)
         events: list[tuple] = [(started, name, turn, "prompt", prompt)]
         total = Parsed()
         tail: deque[str] = deque(maxlen=20)  # the harness's last own lines, for telling failures apart
-        timed_out = chaos = looped = False
+        chaos = looped = False
+        cut = ""  # why the harness was stopped for using up a limit (not a failure of the agent)
+        seen: dict[
+            str, tuple[int, int]
+        ] = {}  # tokens of each call so far, for harnesses that say it as they go
+        charged = dict.fromkeys(("tokens_in", "tokens_out", "usd"), 0)
+        charged_at = 0.0
         repeats: Counter = Counter()
         tools, tool_seconds, tool_started = 0, 0.0, None
         scripted = adapter.prompt_on_stdin
@@ -869,11 +900,26 @@ class Controller:
             proc.stdin.close()
 
         def flush() -> None:
-            self.db.many("INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)", events)
+            self.db.many(
+                "INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)",
+                [(*e[:4], self.mask(e[4])) for e in events],
+            )
             events.clear()
 
+        def charge() -> None:
+            """Add what this turn has used so far to the agent's totals, so limits see it as it happens."""
+            nonlocal charged_at
+            charged_at = time.time()
+            spent, _ = self._turn_usage(adapter, row, resume, total, seen)
+            if any(spent[k] != charged[k] for k in spent):
+                self.db.x(
+                    "UPDATE agents SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, usd=usd+? WHERE name=?",
+                    *(spent[k] - charged[k] for k in spent), name,
+                )  # fmt: skip
+                charged.update(spent)
+
         async def pump() -> None:
-            nonlocal tools, tool_seconds, tool_started, looped
+            nonlocal tools, tool_seconds, tool_started, looped, cut
             with open(self.cfg.data_dir / "logs" / f"{name}.jsonl", "ab") as raw:  # noqa: ASYNC230 - small local appends
                 while True:
                     try:
@@ -882,7 +928,7 @@ class Controller:
                         continue
                     if not line:
                         break
-                    raw.write(line)
+                    raw.write(self.mask(line.decode(errors="replace")).encode())
                     now = time.time()
                     p = adapter.parse(line.decode(errors="replace").strip())
                     if p.tool_started:
@@ -911,6 +957,12 @@ class Controller:
                     total.compactions += p.compactions
                     total.done = total.done or p.done
                     total.error = p.error or total.error
+                    if p.running:
+                        seen[p.running[0]] = p.running[1:]
+                    if (p.running or p.tokens_in or p.tokens_out or p.usd) and now - charged_at >= 2:
+                        charge()
+                        if not cut and (cut := self._exhausted(self.db.agent(name))):
+                            kill(proc)
                     if events and (len(events) >= 20 or now - events[0][0] > 1.5):
                         flush()
             await proc.wait()
@@ -927,18 +979,17 @@ class Controller:
         try:
             await asyncio.wait_for(pump(), lim.turn_timeout_minutes * 60 or None)
         except TimeoutError:
-            timed_out = True
+            cut = f"turn timed out after {lim.turn_timeout_minutes:g} min"
+            self.incident(name, turn, "timeout", cut)
         finally:
             if saboteur:
                 saboteur.cancel()
-            if proc.returncode is None:
-                kill(proc)
-                await proc.wait()
+            await stop(proc)
             self.procs.pop(name, None)
         if host:
             await self.hosts.collect(host, name, turn)
 
-        ok = proc.returncode == 0 and not timed_out and (total.done or not adapter.reports_done)
+        ok = proc.returncode == 0 and not cut and (total.done or not adapter.reports_done)
         now_row = self.db.agent(name)
         hold = now_row["hold"]
         # Keep a tripwire's reason for pausing, and the reason an agent left.
@@ -953,14 +1004,15 @@ class Controller:
             note = "stopped by the operator"
         elif chaos:
             note = "turn killed by chaos injection"
+        elif cut:  # it ran out of time or budget: what it did is kept, and it is no failure
+            note = cut
         else:
             note = (
                 f"turn stopped as a loop: the same tool call {lim.max_repeats} times" if looped
-                else f"turn timed out after {lim.turn_timeout_minutes:g} min" if timed_out
                 else total.error or f"harness exited with code {proc.returncode}"
             )  # fmt: skip
             failure = Failure()
-            if not (looped or timed_out) and hasattr(adapter, "classify"):
+            if not looped and hasattr(adapter, "classify"):
                 failure = adapter.classify(f"{total.error}\n" + "\n".join(tail))
             if failure.kind == "login":
                 note = f"not logged in to {spec.harness}: log in again, then `swarm resume all`. Last: {note}"
@@ -978,27 +1030,20 @@ class Controller:
             events.append((time.time(), name, turn, "error", note))
         flush()
 
-        # Some harnesses report running totals for a resumed session; charge only what this turn added.
-        spent, sess = {}, {}
-        for key, col in (("tokens_in", "sess_in"), ("tokens_out", "sess_out"), ("usd", "sess_usd")):
-            reported = getattr(total, key)
-            before = row[col] if resume and key in adapter.running_totals else 0
-            spent[key] = max(0, reported - before)
-            sess[col] = max(reported, before) if key in adapter.running_totals else 0
+        charge()
+        spent, sess = self._turn_usage(adapter, row, resume, total, seen)
         # A session is adopted only after a good turn (or a timeout, where real work may exist), so a
         # turn that failed at startup is retried from the kickoff prompt. With fresh_every set, the
         # session is dropped after that many turns and the agent restarts from its notes.
-        session_id = (total.session_id or session) if ok or timed_out else row["session_id"]
+        session_id = (total.session_id or session) if ok or cut else row["session_id"]
         session_turns = row["session_turns"] + 1 if session_id else 0
         fresh = self.cfg.session.fresh_every
         if fresh and session_turns >= fresh:
             session_id, session_turns, sess = "", 0, dict.fromkeys(sess, 0)
         self.db.x(
             "UPDATE agents SET state='idle', note=?, session_id=?, session_turns=?, turns=turns+1, "
-            "tokens_in=tokens_in+?, tokens_out=tokens_out+?, usd=usd+?, sess_in=?, sess_out=?, sess_usd=? "
-            "WHERE name=?",
-            note, session_id, session_turns, spent["tokens_in"], spent["tokens_out"], spent["usd"],
-            sess["sess_in"], sess["sess_out"], sess["sess_usd"], name,
+            "turn_started=NULL, sess_in=?, sess_out=?, sess_usd=? WHERE name=?",
+            note, session_id, session_turns, sess["sess_in"], sess["sess_out"], sess["sess_usd"], name,
         )  # fmt: skip
         self.db.x(
             "INSERT INTO turns(agent, turn, started, ended, ok, cause, tokens_in, tokens_out, usd, tools, "
@@ -1007,6 +1052,23 @@ class Controller:
             spent["usd"], tools, tool_seconds, total.compactions, "" if ok else note,
         )  # fmt: skip
         self.emit("turn_end", agent=name, turn=turn, ok=ok)
+
+    @staticmethod
+    def _turn_usage(adapter, row: dict, resume: bool, total: Parsed, seen: dict) -> tuple[dict, dict]:
+        """(what this turn has used, session totals to keep). Some harnesses report running totals
+        for a resumed session: charge only what this turn added. One that reports each call as it goes
+        is trusted until its own end-of-turn totals arrive."""
+        reported = {
+            "tokens_in": max(total.tokens_in, sum(i for i, _ in seen.values())),
+            "tokens_out": max(total.tokens_out, sum(o for _, o in seen.values())),
+            "usd": total.usd,
+        }
+        spent, sess = {}, {}
+        for key, col in (("tokens_in", "sess_in"), ("tokens_out", "sess_out"), ("usd", "sess_usd")):
+            before = row[col] if resume and key in adapter.running_totals else 0
+            spent[key] = max(0, reported[key] - before)
+            sess[col] = max(reported[key], before) if key in adapter.running_totals else 0
+        return spent, sess
 
     # ---- run lifecycle -----------------------------------------------------------------
 

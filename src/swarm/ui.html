@@ -441,7 +441,7 @@ function overviewPane() {
   const failed = ov.causes.reduce((a, c) => a + c.failed, 0), turns = ov.causes.reduce((a, c) => a + c.turns, 0);
   const tile = (l, v, sub) => `<div class="tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
   const tiles = `<div class="tiles">
-    ${tile("Agents running", `${ag.filter(a => a.state === "running" && !a.hold).length} / ${ag.length}`, `${ag.filter(a => a.hold).length} held · ${ag.filter(a => a.state === "exhausted").length} out of budget`)}
+    ${tile("Agents running", `${ag.filter(a => a.state === "running" && !a.hold).length} / ${ag.length}`, `${ag.filter(a => a.hold).length} held · ${ag.filter(a => a.state === "exhausted").length} out of budget${ag.some(a => a.turn_started) ? ` · longest turn ${Math.round((Date.now() / 1000 - Math.min(...ag.filter(a => a.turn_started).map(a => a.turn_started))) / 60)} min` : ""}${state.idle_with_work.length ? ` · ${state.idle_with_work.length} idle with work` : ""}`)}
     ${tile("Merged", merged, `${pct(merged, merged + rejected)} of decided · ${waiting} waiting`)}
     ${tile("Hidden eval", state.eval ? k(state.eval.score) : "-", series.evals.length ? `${series.evals.length} evaluations · first ${k(series.evals[0].score)}` : "not configured or not run yet")}
     ${tile("Tasks done", `${tc.done || 0} / ${tasksAll}`, `${tc.claimed || 0} claimed · ${tc.open || 0} open`)}

@@ -112,6 +112,8 @@ ADDED = [
     "inbox ADD COLUMN rank INTEGER DEFAULT 2",
     "messages ADD COLUMN escalated REAL",  # when an unanswered blocker was taken to the asker's manager
     "agents ADD COLUMN retired REAL",  # when it left the swarm; `note` says why
+    "agents ADD COLUMN turn_started REAL",  # when the turn now running began
+    "submissions ADD COLUMN reviewers TEXT DEFAULT ''",  # who was asked to review it, as ',a,b,'
     "submissions ADD COLUMN task INTEGER DEFAULT 0",  # the task it is for, if its author said
     "submissions ADD COLUMN plant INTEGER DEFAULT 0",  # 1: a known-bad change planted to test the reviewers
 ]
