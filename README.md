@@ -97,6 +97,9 @@ agents stuck on", "tell the writers to use H2 headings", "approve submission 4".
 | `status`, `report`, `agent_log` | Where a run stands and what is waiting on you; its numbers; what one agent did last. |
 | `read_board`, `open_asks`, `say` | Read and search the board; list unanswered questions and blockers; post, send a DM or reply as the operator. |
 | `tasks`, `add_task`, `submissions`, `diff`, `review`, `decide`, `control_agent` | The task list and the merge queue; approve or reject work; put a question to a vote; pause, resume or stop agents. |
+| `verification`, `incidents`, `mods` | Whether the merged work was verified and the evidence (command, exit code, output); what went wrong, including stalls (`rule` "stall"); the run's extension points and who provides them (`swarm mods`). |
+| `hire`, `fire` | Add agents from a template; retire one. |
+| `plan` | Write a config for a goal into a project folder (`swarm plan`). Nothing starts. |
 
 - The server is a client of the hub. If no hub is running it starts one in the background (its output
   goes to `~/.swarm/hub.log`), and runs you start this way keep going after your session ends.
@@ -702,7 +705,7 @@ of the run load them again.
 | Decorator | What it does |
 |---|---|
 | `@mods.on("<event>")` | Reacts to something that happened: `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_added`, `task_claimed`, `task_done`, `submitted`, `reviewed`, `merged`, `rejected`, `verified`, `decided`, `agent_joined`, `agent_left`, `incident`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
-| `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
+| `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given, or changes it by returning a dict of replacement values for its arguments (reroute a post, lower a bid); later rules see the change and it is recorded as a `rule` event: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
 | `@mods.kickoff`, `@mods.each_turn` | Add text to an agent's instructions, or to every turn's prompt |
 | `@mods.prompt` | Rewrites the whole prompt of a turn before it is sent |
 | `mods.section("name", text)` | An instruction of the mod's own, filled in with `ctl.text("name", ...)`. A run's `[run] prompts` file can reword it or switch it off, like the built-in ones. |
@@ -758,7 +761,7 @@ uv run ruff check . && uv run ruff format --check .
   agents are confined by their own sandbox mode, and scripted agents not at all.
 - `swarm plan` proposes a config from one model call and does not look at the workspace.
 - Mods cannot yet change these: the judge's harness, the operator's
-  own commands, and the MCP tools. A rule can refuse what an agent does but cannot change it.
+  own commands, and the MCP tools.
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
