@@ -1,5 +1,3 @@
-import time
-
 from conftest import HEAD, NEVER, WORKERS, run_to_finish, serving, wait_for
 
 from swarm import board, mods
@@ -215,12 +213,12 @@ def test_chaos_removes_agents_and_a_loop_is_stopped(make, monkeypatch):
     command = mods.harness.get("command")  # a scripted agent's output lines stand in for tool calls
     monkeypatch.setattr(command, "parse", lambda line: Parsed(events=[("tool", line)]))
     with serving(cfg, db, ctl):
-        deadline = time.time() + 30
-        while time.time() < deadline and not (
-            db.val("SELECT COUNT(*) FROM agents WHERE hold='retired'")
-            and db.val("SELECT COUNT(*) FROM turns")
-        ):
-            time.sleep(0.2)
+        wait_for(
+            lambda: (
+                db.val("SELECT COUNT(*) FROM agents WHERE hold='retired'")
+                and db.val("SELECT COUNT(*) FROM incidents WHERE rule='loop'")
+            )
+        )
     assert db.val("SELECT note FROM agents WHERE hold='retired' LIMIT 1") == "removed by chaos injection"
     assert db.val("SELECT rule FROM incidents WHERE rule='loop' LIMIT 1") == "loop"
     assert "the same tool call 3 times" in db.val("SELECT error FROM turns WHERE error LIKE '%loop%' LIMIT 1")
