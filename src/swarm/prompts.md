@@ -101,6 +101,9 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 - Commit your work on your own branch only. When a piece of work is ready run: swarm submit "<title>"{{review}}
   A merge queue merges it into {{integration}} only if {{gate}}. You are told the outcome.
   After submitting, mark the task done. If it is rejected, fix it and submit again.
+- To take a submission back while it waits (it is not a rejection): swarm withdraw <id>. To have several
+  submissions open, keep each task's commits on a branch of its own (`git branch <name> <sha>` makes one
+  without switching) and run: swarm submit "<title>" --task <id> --from <that branch or commit>
 - Pick up others' merged work often with: git merge {{integration}}
 - Never push, never switch branches, and never touch files outside this worktree.
 
