@@ -8,10 +8,13 @@ reviews it is asked for. Use it to see how many agents your machine and the merg
 """
 
 import argparse
+import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
 from pathlib import Path
 
 AGENT = r"""
@@ -30,6 +33,22 @@ swarm submit "file from $SWARM_AGENT" > /dev/null
 [ -n "$id" ] && swarm done "$id" > /dev/null
 exit 0
 """
+
+
+def probe(root: Path, port: int, stop: threading.Event, seen: list[float]) -> None:
+    """Fetch the dashboard's main call once a second, as an open dashboard does, and time it."""
+    token_file = root / ".swarm" / "load" / "operator.token"
+    while not stop.wait(1):
+        try:
+            token = token_file.read_text().strip()
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/state", headers={"Authorization": f"Bearer {token}"}
+            )
+            t = time.time()
+            urllib.request.urlopen(req, timeout=60).read()
+            seen.append(time.time() - t)
+        except OSError:  # the run is not up yet, or is over
+            continue
 
 
 def main() -> None:
@@ -82,9 +101,16 @@ max_turns = 30
 max_parallel = {a.parallel}
 {agents}
 {tasks}""")
-    t0 = time.time()
+    t0, seen, stop = time.time(), [], threading.Event()
+    threading.Thread(target=probe, args=(root, a.port, stop, seen), daemon=True).start()
     cmd = [sys.executable, "-m", "swarm.cli", "serve" if a.serve else "run", str(root / "swarm.toml")]
     rc = subprocess.run(cmd, check=False).returncode
+    stop.set()
+    api = sorted(seen)
+    if api:
+        print(
+            f"dashboard /api/state: p50 {statistics.median(api):.2f}s, p95 {api[int(len(api) * 0.95)]:.2f}s, max {api[-1]:.2f}s"
+        )
     print(f"{a.agents} agents, {time.time() - t0:.0f}s wall clock, data in {root / '.swarm' / 'load'}")
     sys.exit(rc)
 
