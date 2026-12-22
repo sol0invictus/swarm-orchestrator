@@ -202,7 +202,6 @@ metrics, so a study compares them across variants like any other.
 | `swarm wait <run>` | Block until something happens: `--until finished\|needs-operator\|paused\|merged\|any` (default any), `--timeout <minutes>` (30). `needs-operator` is a question or blocker for you, a submission awaiting your approval, a paused agent, or an orchestrator that is no longer running. |
 | `swarm set <run> limits.max_run_minutes=720` | Change a limit of a running run without a restart. Only `limits.*` can change live (anything else is refused with the reason); it is recorded as a `setting` event and lasts until the run is restarted, so change the config too. |
 | `swarm link [<run>]` | A one-time dashboard link for a run, or for the page of all projects. |
-
 | `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--repo`, `--harness`, `--model`, `--agents`). The planner is shown a bounded summary of the workspace (file list, kinds of file, README head, how it seems to be tested, recent commits), so tasks name real files. Nothing starts: read the file, change it, then `swarm serve` it. |
 | `swarm go "<goal>"` | `plan`, then print the team, tasks and limits, ask "Start this?" and serve the config (`--yes` skips the question). Same options as `plan`. |
 | `swarm serve <config>` | Run with the dashboard until you stop it. |
