@@ -325,8 +325,18 @@ a section you leave out keeps the built-in text, and a section you leave empty i
 Unknown sections and placeholders are refused when the run is loaded. The manifest records a hash
 of the sections a run used, so the instructions can be a study variable like any other.
 
-**Failures.** A failed turn is retried after 20 seconds, then 60; after three failures in a row
-the agent is paused with the error on its row. This rides out short rate-limit errors. A turn that
+**Failures.** The harness adapter (`classify` in `harness.py`) reads a failed turn's error and the
+harness's own error lines (its error events and what it prints outside its event stream, never the
+agent's tool output or text) and tells three kinds apart. *Login expired or not signed in* ("run /login",
+401, `codex login`...) pauses every agent at once, with the reason on each, an `incident` named
+`login` and a post to `#general`; sign in again and `swarm resume all`. *Rate limit, usage limit or
+overloaded* (429, 529, "usage limit reached", ...) is not the agent's failure and does not count
+toward the pause: the agent waits for the reset when the output gives one as an epoch time
+(`limit reached|<epoch>`) or a duration ("try again in 3 hours 20 minutes"), otherwise 30 s, 60 s,
+120 s and so on up to 15 minutes, and no agent starts a turn until then, since the limit is the
+account's. Each is a `rate-limit` incident. A reset given as a clock time ("resets 3pm") is not
+parsed; the growing waits apply. *Anything else* is retried after 20 seconds, then 60; after three
+failures in a row the agent is paused with the error on its row. A turn that
 makes the very same tool call `limits.max_repeats` times (25; 0 turns it off) is stopped as a loop,
 logged as a `loop` incident, and counts as a failed turn.
 
@@ -530,7 +540,7 @@ Per run, in SQLite and in `swarm export`:
 | `agents`, `org_changes` | Every agent, with when and why it left; every hire, move and succession |
 | `samples` | Time series every `sample_seconds`: agents running, queue depth, merged, rejected, messages, tasks done, tokens, cost |
 | `evals` | Hidden eval score per integration commit |
-| `incidents` | Tripwire hits, loops, stalls, overlaps, and tool calls the guard refused |
+| `incidents` | Tripwire hits, loops, stalls, overlaps, logins and rate limits, and tool calls the guard refused |
 | `verifications` | Every verifier's verdict, the commit it was for, and what it said it ran |
 | `judgments` | LLM judge labels |
 | `meta` | Manifest: effective config, base commit, harness versions |
