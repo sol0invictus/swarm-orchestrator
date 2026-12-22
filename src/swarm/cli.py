@@ -536,7 +536,10 @@ def main() -> None:
         print(f"task {a.id}: done")
     elif a.cmd == "submit":
         r = api("POST", "/api/submit", {"title": a.title})
-        print(f"submission {r['id']} is {r['status'].replace('_', ' ')}. You will be told the result.")
+        print(
+            f"submission {r['id']} is {r['status'].replace('_', ' ')}: commit {r['sha'][:10]}, no later commits. "
+            "You will be told the result."
+        )
         if r["warning"]:
             print(f"warning: {r['warning']}")
     elif a.cmd == "reviews":

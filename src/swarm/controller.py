@@ -97,9 +97,8 @@ class Controller:
         git(repo, "worktree", "prune")
         self._worktree(INTEGRATION)
         # A restart may have interrupted a merge: put the integration worktree back on its branch head.
-        git(self.mq.wt, "merge", "--abort", check=False)
-        git(self.mq.wt, "reset", "--hard", "HEAD")
-        self.mq.head = git(self.mq.wt, "rev-parse", "HEAD")
+        self.mq.discard()
+        self.mq.head = git(repo, "rev-parse", integ)
         db.x("UPDATE submissions SET status='queued' WHERE status='testing'")
         db.x("UPDATE agents SET state='idle' WHERE state='running'")
 
@@ -155,7 +154,7 @@ class Controller:
         if path.exists():
             return
         if name == INTEGRATION:
-            git(repo, "worktree", "add", str(path), cfg.integration_branch)
+            git(repo, "worktree", "add", "--detach", str(path), cfg.integration_branch)
             return
         # A new branch off the integration branch; if the branch survives from an earlier start, reuse it.
         r = subprocess.run(

@@ -177,7 +177,7 @@ class MergeQueue:
         self.db.emit("submitted", submission=self.db.one("SELECT * FROM submissions WHERE id=?", sid))
         dirty = git(cfg.worktree(agent), "status", "--porcelain", check=False)
         return {
-            "id": sid, "status": status,
+            "id": sid, "status": status, "sha": sha,
             "warning": "uncommitted changes in your worktree were NOT included" if dirty else "",
         }  # fmt: skip
 
@@ -308,17 +308,26 @@ class MergeQueue:
                 raise
             except Exception as e:
                 log.exception("merge of submissions %s", [s["id"] for s in subs])
-                git(self.wt, "merge", "--abort", check=False)
-                git(self.wt, "reset", "--hard", "HEAD", check=False)
+                self.discard()
                 for s in self.db.q("SELECT * FROM submissions WHERE status='testing'"):
                     self._finish(s, "rejected", f"The merge queue hit an internal error: {e}", "error")
             finally:
                 self.busy = False
 
+    def discard(self) -> None:
+        """Put the integration worktree back on the integration branch's tip, with nothing in it. It is
+        a detached candidate: the branch itself moves only when a merge has passed the gate."""
+        git(self.wt, "merge", "--abort", check=False)
+        git(self.wt, "checkout", "-q", "--force", "--detach", self.cfg.integration_branch)
+        git(self.wt, "clean", "-fdq")
+
     async def _process(self, subs: list[dict]) -> None:
-        """Merge a batch and gate it once. If the gate fails on several, retry them one by one."""
+        """Merge a batch and gate it once. If the gate fails on several, retry them one by one.
+        Merging and testing happen on a candidate commit; nothing an agent can fetch (the integration
+        branch) points at a merge until every gate step has passed."""
         cfg, wt, integ = self.cfg, self.wt, self.cfg.integration_branch
         self.db.many("UPDATE submissions SET status='testing' WHERE id=?", [(s["id"],) for s in subs])
+        self.discard()
         start = git(wt, "rev-parse", "HEAD")
         if cfg.merge.score_command and self.db.meta(f"score:{start}") is None:
             _, out = await self._run(cfg.merge.score_command)
@@ -355,13 +364,13 @@ class MergeQueue:
             for s, detail in conflicts:
                 self._finish(s, "rejected", detail, "conflict")
             head = self.head = git(wt, "rev-parse", "HEAD")
+            git(cfg.run.repo, "update-ref", f"refs/heads/{integ}", head, start)  # publish
             if score is not None:
                 self.db.set_meta(f"score:{head}", repr(score))
             for s in applied:
                 self._finish(s, "merged", f"merged as {head[:10]}", score=score)
             return
-        await sh(["git", "reset", "--hard", start], wt)
-        await sh(["git", "clean", "-fdq"], wt)
+        self.discard()
         if len(subs) == 1:
             return self._finish(subs[0], "rejected", why, reason)
         for s in subs:
