@@ -55,6 +55,7 @@ class Merge:
     score_command: str = ""  # prints a number; a merge must not lower it
     min_score_delta: float = 0.0  # required improvement over the current score
     judge: str = ""  # acceptance criteria in plain words; a model reads the change and accepts or rejects it
+    judge_kind: str = "model"  # who reads the change against `judge`: a named mods.judge; built in: model
     judge_harness: str = "claude"  # claude | codex
     judge_model: str = ""
     checks: list[str] = field(default_factory=list)  # further gate checks, by name, that mods provide
@@ -440,6 +441,7 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
             choice(mods.decision_rule, d["rule"], f"[[decisions]] {d['question']!r}: ")
     if built["merge"].judge_harness not in ("claude", "codex"):
         raise ConfigError("[merge] judge_harness must be claude or codex")
+    choice(mods.judge, built["merge"].judge_kind, "[merge] ")
     choice(mods.notify, built["notify"].policy, "[notify] ")
     run.repo = str((base / run.repo).resolve())
     raw.setdefault("run", {})["repo"] = run.repo  # the manifest records the resolved path

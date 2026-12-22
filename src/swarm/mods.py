@@ -18,6 +18,7 @@ Named choices, picked in the config by name:
     @mods.sandbox("bwrap")            fn like sandbox.docker                  sandbox.kind
     @mods.recall("embed", how="...")  fn(query, docs) -> the matching docs, best first   session.recall
     @mods.guard("no-secrets")         fn(call, roots, cwd) -> why refused, or ""   sandbox.guard_rules
+    @mods.judge("rubric")             fn(ctl, diff, criteria, subs) -> (accept, why)   merge.judge_kind
     @mods.gate("lint")                async fn(mq, start, subs) -> why or ""  merge.checks, merge.steps
     @mods.hire("seniors", vote=False) fn(ctl, me) -> why me may not hire, or ""   org.hire
     @mods.fire("peers", whom="...")   fn(ctl, me) -> the agents me may retire     org.fire
@@ -184,6 +185,7 @@ notify = Registry("notify policy")
 sandbox = Registry("[sandbox] kind")
 guard = Registry("[sandbox] guard_rules")
 gate = Registry("[merge] steps")
+judge = Registry("[merge] judge_kind")
 recall = Registry("[session] recall")
 hire = Registry("[org] hire")
 fire = Registry("[org] fire")

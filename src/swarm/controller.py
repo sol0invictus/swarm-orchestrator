@@ -39,6 +39,7 @@ class Controller:
         self.url = f"http://{cfg.run.host}:{cfg.run.port}"
         self.rng = random.Random(cfg.chaos.seed or None)
         self.mq = MergeQueue(cfg, db, self.rng)
+        self.mq.ctl = self
         self.specs: dict[str, AgentSpec] = {}
         self.tokens: dict[str, str] = {}  # agents' raw tokens, by name: see token()
         self.procs: dict[str, asyncio.subprocess.Process] = {}
@@ -627,13 +628,22 @@ class Controller:
         return "\n".join(x for x in (intro, self._resume(spec), *rules) if x)
 
     def _resume(self, spec: AgentSpec) -> str:
-        """The agent's own notes, for a fresh session or a successor: the last `notes_chars` of them."""
+        """For a fresh session or a successor: the last `notes_chars` of the agent's notes, its claimed tasks
+        and the asks waiting on it or asked by it."""
         notes, cap = self.notes_dir / f"{spec.name}.md", self.cfg.session.notes_chars
         text = notes.read_text(errors="replace").strip() if self.cfg.session.notes and notes.exists() else ""
-        if not text:
-            return ""
         cut = f", the first {len(text) - cap} characters left out" if cap and len(text) > cap else ""
-        return self.text("resume", name=spec.name, notes=notes, text=text[-cap:] if cap else text, cut=cut)
+        tasks = [f"#{t['id']} {t['title']}" for t in self._task_view(spec.name, spec.lane)[0]]
+        asks = board.asks(self.db, of=spec.name) + board.asks(self.db, by=spec.name)
+        open_ = [f"task {t}" for t in tasks] + [
+            f"ask {m['id']} ({m['kind']}): {m['body'][:100]}" for m in asks
+        ]
+        if not text and not open_:
+            return ""
+        return self.text(
+            "resume", name=spec.name, notes=notes, text=(text[-cap:] if cap else text) or "(none)", cut=cut,
+            open="\n".join(f"- {o}" for o in open_) or "nothing",
+        )  # fmt: skip
 
     def token(self, name: str) -> str:
         """The agent's token. It is made when it is first needed in this process and lives only here and
