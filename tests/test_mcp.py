@@ -110,6 +110,8 @@ def test_mcp_tools_operate_runs_through_the_hub_and_a_served_run_directly(make, 
     assert m.read_board("first")[-1]["body"] == "@w1 thanks"
     with pytest.raises(ValueError, match="viewing only"):
         m.say("first", "anyone there?")
+    with pytest.raises(ValueError, match="viewing only"):  # also with a body the hub never reads
+        m.say("first", "x" * 3_000_000)
 
     # A run that `swarm serve` drives is not the hub's to change, so its own server is asked.
     cfg, db, ctl = make(IDLE)

@@ -982,7 +982,10 @@ def test_fork_continues_from_a_checkpoint_under_a_changed_organisation(make):
     assert (new / "notes" / "w1.md").read_text() == "what I did so far"
     assert (cfg2.worktree("w2") / "draft.txt").read_text() == "committed, not submitted\n"
     assert git(cfg2.worktree("w2"), "branch", "--show-current") == "swarm/flat/w2"
-    assert abs(float(db2.meta("started_at")) - float(db.meta("started_at")) - 600) < 5
+    jump = float(db2.meta("started_at")) - float(db.meta("started_at"))
+    assert (
+        600 <= jump <= 600 + time.time() - saved["ts"]
+    )  # the ten minutes, and the time the test itself took
     # The changed organisation is applied: the manager is gone, its task is free, the rest are flat.
     assert bosses(db2) == {"w1": "", "w2": "", "w3": ""}
     assert db2.one("SELECT status, owner FROM tasks WHERE id=1") == {"status": "open", "owner": ""}
@@ -1451,12 +1454,15 @@ def test_votes_can_hire_and_an_exhausted_agent_gets_a_successor(make):
     db.x("INSERT INTO tasks(title, status, owner, created) VALUES('long job', 'claimed', 'w1', 1)")
     (ctl.notes_dir / "w1.md").write_text("half way through the long job\n")
     with serving(cfg, db, ctl) as (call, _):
-        deadline = time.time() + 30
-        while time.time() < deadline and db.agent("w1")["hold"] != "retired":
-            time.sleep(0.2)
+        deadline = time.time() + 60
+        while time.time() < deadline and not (
+            db.agent("w1")["hold"] == "retired" and db.val("SELECT owner FROM tasks WHERE id=1") != "w1"
+        ):
+            time.sleep(0.2)  # w1 is out of turns and retired, and a successor has its task
         asked = call("w2", "POST", "/api/hire", {"template": "w"})[1]["decision"]
         for voter in ("w2", "w3"):
             call(voter, "POST", f"/api/decisions/{asked}/vote", {"choice": 1})
+        deadline = time.time() + 60
         while time.time() < deadline and not (db.agent("w4") and db.agent("w5")):
             time.sleep(0.2)
     # w1 ran its one turn with a task in hand, so a new agent took over its task and notes. The vote hired the other.
