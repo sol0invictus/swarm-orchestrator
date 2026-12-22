@@ -7,7 +7,7 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from . import board, mods, org
+from . import board, mods, org, redact
 from .db import DB
 
 TABLES = [
@@ -330,11 +330,17 @@ def compute(db: DB) -> dict:
 def export(db: DB, out: Path) -> Path:
     """Write the whole run as JSONL files, plus metrics, the manifest and a git bundle of the result."""
     out.mkdir(parents=True, exist_ok=True)
-    for table in [*TABLES, *(t["name"] for t in mods.tables(mods.of(db)))]:
+    active = mods.of(db)
+    patterns = mods.secrets(active)
+    try:
+        known = [db.operator_token()]
+    except OSError:  # a copied database has no token file
+        known = []
+    for table in [*TABLES, *(t["name"] for t in mods.tables(active))]:
         with open(out / f"{table}.jsonl", "w") as f:
             for row in db.q(f"SELECT * FROM {table}"):
                 row.pop("token", None)
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                f.write(redact.mask(json.dumps(row, ensure_ascii=False), patterns, known) + "\n")
     manifest = json.loads(db.meta("manifest", "{}"))
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     (out / "metrics.json").write_text(json.dumps(compute(db), indent=2))
