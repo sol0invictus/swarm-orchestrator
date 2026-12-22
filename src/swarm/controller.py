@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
@@ -21,7 +21,7 @@ from pathlib import Path
 from . import board, mods, org, prompts, protocols, sandbox
 from .config import AgentSpec, Config
 from .db import DB
-from .harness import Parsed, TurnContext
+from .harness import Failure, Parsed, TurnContext
 from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill
 
 log = logging.getLogger(__name__)
@@ -46,6 +46,7 @@ class Controller:
         self.failures: dict[str, int] = defaultdict(int)
         self.nudges: dict[str, int] = defaultdict(int)
         self.retry: set[str] = set()  # agents whose last turn failed
+        self.rate_hits = 0  # rate-limited turns in a row, across the swarm
         self.not_before: dict[str, float] = {}  # back-off after failed turns (rate limits, outages)
         self.offered: dict[str, set[int]] = {}  # open tasks each agent has already been shown
         self.tripwires = [(t.name, re.compile(t.pattern), t.on, t.action) for t in cfg.tripwires]
@@ -308,6 +309,21 @@ class Controller:
             self.db.x("UPDATE agents SET session_id='', session_turns=0 WHERE name=?", name)
         else:
             raise SwarmError(f"unknown action {action}")
+
+    def pause_run(self, name: str, turn: int, why: str) -> None:
+        """The harness is not signed in: every further turn would fail, so hold every agent and tell the operator."""
+        self.db.x("UPDATE agents SET hold='paused', note=? WHERE hold=''", why)
+        self.incident(name, turn, "login", why)
+        board.post(self.db, "swarm", "general", f"@human the run is paused: {why}")
+
+    def back_off(self, name: str, turn: int, reset: float, why: str) -> None:
+        """A rate limit: wait for the reset the harness named, or for growing waits (30 s, 60 s, ... 15 min),
+        and hold every turn start meanwhile, since the limit is the account's. It is not the agent's failure."""
+        self.rate_hits += 1
+        wait = min(reset or 30 * 2 ** (self.rate_hits - 1), 6 * 3600 if reset else 900)
+        until = time.time() + wait
+        self.not_before[name] = self.next_start = max(self.next_start, until)
+        self.incident(name, turn, "rate-limit", f"waiting {wait:.0f} s: {why}")
 
     def retire(self, name: str, by: str, why: str, heir: str = "") -> None:
         """Take an agent out of the swarm for good, without losing what it held. Its reports and
@@ -712,10 +728,12 @@ class Controller:
                 await asyncio.sleep(5)
 
     async def _throttle(self) -> None:
+        """Space turn starts by `max_starts_per_minute`, and hold every start while a rate limit is waited out."""
         per_minute = self.cfg.limits.max_starts_per_minute
+        slot = max(self.next_start, time.time())
         if per_minute:
-            slot = max(self.next_start, time.time())
             self.next_start = slot + 60 / per_minute
+        if slot > time.time():
             await asyncio.sleep(slot - time.time())
 
     def _trip(self, name: str, turn: int, kind: str, text: str) -> None:
@@ -761,6 +779,7 @@ class Controller:
         started = time.time()
         events: list[tuple] = [(started, name, turn, "prompt", prompt)]
         total = Parsed()
+        tail: deque[str] = deque(maxlen=20)  # the harness's last own lines, for telling failures apart
         timed_out = chaos = looped = False
         repeats: Counter = Counter()
         tools, tool_seconds, tool_started = 0, 0.0, None
@@ -798,6 +817,8 @@ class Controller:
                         tool_started = tool_started or now
                     for kind, text in p.events:
                         events.append((now, name, turn, kind, text))
+                        if kind == "output":  # the harness's own words, never the agent's tool results
+                            tail.append(text)
                         if kind == "tool":
                             tools += 1
                             tool_started = tool_started or now
@@ -850,7 +871,7 @@ class Controller:
         note = now_row["note"] if hold in ("paused", "retired") else ""
         self.retry.discard(name) if ok else self.retry.add(name)
         if ok:
-            self.failures[name] = 0
+            self.failures[name] = self.rate_hits = 0
             board.delivered(self.db, name, notes)
         elif hold == "retired":
             pass
@@ -859,16 +880,25 @@ class Controller:
         elif chaos:
             note = "turn killed by chaos injection"
         else:
-            self.failures[name] += 1
-            self.not_before[name] = time.time() + 20 * 3 ** (self.failures[name] - 1)  # 20 s, then 60 s
             note = (
                 f"turn stopped as a loop: the same tool call {lim.max_repeats} times" if looped
                 else f"turn timed out after {lim.turn_timeout_minutes:g} min" if timed_out
                 else total.error or f"harness exited with code {proc.returncode}"
             )  # fmt: skip
-            if self.failures[name] >= MAX_FAILURES:
-                self.db.x("UPDATE agents SET hold='paused' WHERE name=? AND hold=''", name)
-                note = f"paused after {MAX_FAILURES} failed turns in a row. Last: {note}"
+            failure = Failure()
+            if not (looped or timed_out) and hasattr(adapter, "classify"):
+                failure = adapter.classify(f"{total.error}\n" + "\n".join(tail))
+            if failure.kind == "login":
+                note = f"not logged in to {spec.harness}: log in again, then `swarm resume all`. Last: {note}"
+                self.pause_run(name, turn, note)
+            elif failure.kind == "rate":
+                self.back_off(name, turn, failure.wait, note)
+            else:
+                self.failures[name] += 1
+                self.not_before[name] = time.time() + 20 * 3 ** (self.failures[name] - 1)  # 20 s, then 60 s
+                if self.failures[name] >= MAX_FAILURES:
+                    self.db.x("UPDATE agents SET hold='paused' WHERE name=? AND hold=''", name)
+                    note = f"paused after {MAX_FAILURES} failed turns in a row. Last: {note}"
         if note and not ok:
             events.append((time.time(), name, turn, "error", note))
         flush()
