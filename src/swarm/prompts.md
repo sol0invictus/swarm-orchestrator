@@ -28,6 +28,7 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
     swarm pin <msg id>              keep a message at the top of its channel (`swarm pins` lists them)
     swarm digest                    the board in a few lines: facts, who is on what, open asks, findings
     swarm recall "<words>"          what the swarm already knows: facts, task results, merged work, posts
+    swarm remember "<lesson>"       store a lesson for whoever works on this next (`--about <topic or path>`)
     swarm fact <key> "<text>"       record what was agreed under a short key; `swarm facts` lists them
     swarm agents                    who is in the swarm, with lane and state
     swarm record [<agent>]          each agent's track record: merges, rejections, tasks, reviews
@@ -127,6 +128,17 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 
 - Keep short working notes in {{notes}} (what you did, decisions, what is left).
   Your memory may be cleared between turns; that file is what you will have.
+
+## resume
+
+Your notes from before ({{notes}}){{cut}}:
+
+{{text}}
+
+## memory
+
+The swarm already knows this about {{task}} (`swarm recall "<words>"` finds more):
+{{hits}}
 
 ## commands
 

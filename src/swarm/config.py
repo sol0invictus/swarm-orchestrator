@@ -148,6 +148,9 @@ class Notify:
 class Session:
     fresh_every: int = 0  # start a new harness session every N turns (0 = keep one session)
     notes: bool = True  # give each agent a notes file that survives fresh sessions
+    notes_chars: int = 4000  # how much of the notes file a fresh or successor agent is given; 0 = all
+    recall: str = "bm25"  # how recall ranks what the swarm knows: bm25 | keyword | a mod's
+    recall_hits: int = 3  # what a task's agent is told the swarm already knows about it (0 = nothing)
 
 
 @dataclass
@@ -181,6 +184,7 @@ class Limits:
     max_claimed_tasks: int = 0  # per agent, at one time; stops one agent from hoarding the task list
     max_post_chars: int = 1200
     max_pins: int = 8  # pinned messages per channel; 0 for no cap
+    max_lessons: int = 60  # lessons agents stored with `swarm remember`; 0 for no cap
     max_facts: int = 40  # agreed facts on the board; 0 for no cap
     max_repeats: int = 25  # a turn that makes the very same tool call this many times is stopped as a loop
     idle_nudges: int = 2  # "continue" prompts in a row with nothing new on the board
@@ -409,6 +413,7 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.decision_rule, decide.rule, "[decide] ")
     choice(mods.voters, decide.voters)
     choice(mods.sandbox, built["sandbox"].kind)
+    choice(mods.recall, built["session"].recall, "[session] ")
     for check in built["merge"].checks:
         choice(mods.gate, check)
     for step in built["merge"].steps:

@@ -12,7 +12,7 @@ from .db import DB
 
 TABLES = [
     "agents", "messages", "tasks", "submissions", "reviews", "turns", "events",
-    "samples", "evals", "incidents", "judgments", "org_changes", "decisions", "ballots", "bids",
+    "samples", "evals", "incidents", "judgments", "org_changes", "decisions", "ballots", "bids", "lessons",
 ]  # fmt: skip
 
 
