@@ -40,6 +40,7 @@ class Controller:
         self.rng = random.Random(cfg.chaos.seed or None)
         self.mq = MergeQueue(cfg, db, self.rng)
         self.specs: dict[str, AgentSpec] = {}
+        self.tokens: dict[str, str] = {}  # agents' raw tokens, by name: see token()
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.loops: dict[str, asyncio.Task] = {}
         self.aux: list[asyncio.Task] = []
@@ -632,6 +633,13 @@ class Controller:
         cut = f", the first {len(text) - cap} characters left out" if cap and len(text) > cap else ""
         return self.text("resume", name=spec.name, notes=notes, text=text[-cap:] if cap else text, cut=cut)
 
+    def token(self, name: str) -> str:
+        """The agent's token. It is made when it is first needed in this process and lives only here and
+        in the agent's environment; the database keeps its hash, so a restart gives every agent a new one."""
+        if name not in self.tokens:
+            self.tokens[name] = self.db.issue_token(name)
+        return self.tokens[name]
+
     def _guarded(self, spec: AgentSpec) -> bool:
         """The guard is on and this agent's harness can run it (guard.py)."""
         return self.cfg.sandbox.guard and getattr(mods.harness.get(spec.harness), "guards", False)
@@ -785,7 +793,7 @@ class Controller:
         ctx = TurnContext(self.git_dir, dirs, lim, self._guarded(spec))
         argv = adapter.argv(spec, prompt, session, resume, ctx)
         more = {k: str(v) for fn in mods.env.each(self.cfg.mods) for k, v in (fn(self, spec) or {}).items()}
-        token = self.db.issue_token(name)  # the agent's alone, for this turn; the database keeps its hash
+        token = self.token(name)
         env = {
             **os.environ, **more,
             "SWARM_URL": self.url, "SWARM_TOKEN": token, "SWARM_AGENT": name,

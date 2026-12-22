@@ -638,7 +638,7 @@ uv run python examples/loadtest.py --agents 300 --reviews 1
   prevent it. For unattended runs on anything sensitive, run the whole thing in a container or VM.
 - Each agent has its own token. It cannot reach operator endpoints, and it stops working when the
   agent is retired. A token lives only in the agent's environment: the database keeps a hash, and a
-  new token is issued with every turn, so an old one stops working. The operator's token is in
+  new token is issued whenever the run starts or resumes, so an old one stops working. The operator's token is in
   `operator.token` next to the database (mode 0600), with only its hash in the database. A run
   from before this is migrated when it is opened. The hidden eval's scores are only on operator
   endpoints, and a planted change is left out of an agent's submission list once it is settled. Without a container an agent still runs as you, so the guard's `data` rule is a

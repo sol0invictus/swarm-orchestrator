@@ -10,16 +10,16 @@ from swarm.db import DB
 
 def test_the_database_holds_only_hashes_and_the_operator_token_is_a_private_file(make):
     cfg, db, ctl = make(HEAD + WORKERS.format(n=1))
-    token = db.issue_token("w")
+    token = ctl.token("w")
     assert db.agent("w")["token"] != token and token not in str(db.q("SELECT * FROM agents"))
     assert db.meta("operator_token") is None and db.operator_token() not in str(db.q("SELECT * FROM meta"))
     assert stat.S_IMODE(os.stat(db.path.parent / "operator.token").st_mode) == 0o600
     with serving(cfg, db, ctl) as (call, _):
         assert call("w", "GET", "/api/agents")[0] == 200
         assert call("w", "GET", "/api/state")[0] == 403 and call("human", "GET", "/api/state")[0] == 200
-        new = db.issue_token("w")  # the next turn: the earlier token stops working
+        assert ctl.token("w") == token and db.whose("") is None  # one token while this process runs
+        new = db.issue_token("w")  # a restart makes a new one: the earlier token stops working
         assert new != token and db.whose(token) is None and db.whose(new) == "w"
-        assert db.whose("") is None
 
 
 def test_a_run_from_before_hashing_is_migrated_when_it_is_opened(tmp_path):
