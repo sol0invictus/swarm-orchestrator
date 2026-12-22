@@ -621,11 +621,13 @@ with `kind = "agent"`, `labels = [...]` and `prompt = "..."`. Results appear in 
 
 Measured on an 8-core laptop that was also running other work (load average 8-13), with scripted
 agents (`examples/loadtest.py`, no model calls), peer review on, 32 turns in parallel. The script
-prints the time of the dashboard's `/api/state` call as well:
+prints the time of the dashboard's `/api/state` call as well (the 150 and 300 rows and the first 50 row come from an
+equivalent outside probe; the numbers move a lot with what else the machine is doing, as the last 50 row shows):
 
 | agents | all merged after | `/api/state` p50 / p95 / max |
 |---|---|---|
 | 50 | 131 s | 0.01 / 0.10 / 0.10 s |
+| 50, again later, host busier | 217 s | 0.30 / 3.75 / 11.5 s |
 | 150 | 254-382 s | 0.11 / 1.7 / 4.4 s |
 | 300 | 619 s | 0.04 / 3.1 / 8.0 s |
 
@@ -633,8 +635,8 @@ Where it goes: the database is not the limit. At 300 agents the lock on the one 
 23 s in total over the 10 minutes, the longest single hold was 0.23 s, and `database is locked` never
 appeared, so there was nothing to batch or index. The event loop was about 85% idle. The time is the serial
 merge queue (about 2 s per submission, mostly `git` processes) and the processes the agents start; the tail
-of the API times is `git` calls in request handlers (a submit starts three) queueing behind each other on a
-busy machine. A submit now starts three `git` processes, not four. A load test of 40 agents is part of the
+of the API times is `git` calls in request handlers (a submit starts four) queueing behind each other on a
+busy machine. A load test of 40 agents is part of the
 test suite (`tests/test_load.py`).
 
 The dashboard's Project tab shows what is being built: the goal, a map of every file on the integration branch sized by lines and colored by the lane that built it, the most changed files with their conflicts, and the merge log; click a file to read it and see who changed it. Its Replay tab redraws the whole run for any moment: drag or play the clock to watch who reviews and messages whom, every agent's turns, the task wall and where submissions went (Focus hides the board to give it the full window). Its Report button shows the same report as `swarm report`, live. With real agents the limits are your provider's rate limits, your

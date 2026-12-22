@@ -157,12 +157,9 @@ class MergeQueue:
     def submit(self, agent: str, title: str) -> dict:
         cfg, m = self.cfg, self.cfg.merge
         branch, integ = cfg.branch(agent), cfg.integration_branch
-        ahead = git(
-            cfg.run.repo, "rev-list", f"{integ}..{branch}"
-        ).split()  # newest first: the tip is the sha
-        if not ahead:
+        sha = git(cfg.run.repo, "rev-parse", branch)
+        if git(cfg.run.repo, "rev-list", "--count", f"{integ}..{branch}") == "0":
             raise SwarmError(f"your branch has no commits beyond {integ}. Commit your work first.")
-        sha = ahead[0]
         marks = ",".join("?" * len(PENDING))
         pending = self.db.q(
             f"SELECT sha FROM submissions WHERE agent=? AND plant=0 AND status IN ({marks})", agent, *PENDING

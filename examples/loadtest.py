@@ -8,7 +8,6 @@ reviews it is asked for. Use it to see how many agents your machine and the merg
 """
 
 import argparse
-import sqlite3
 import statistics
 import subprocess
 import sys
@@ -38,19 +37,17 @@ exit 0
 
 def probe(root: Path, port: int, stop: threading.Event, seen: list[float]) -> None:
     """Fetch the dashboard's main call once a second, as an open dashboard does, and time it."""
-    db = root / ".swarm" / "load" / "swarm.db"
+    token_file = root / ".swarm" / "load" / "operator.token"
     while not stop.wait(1):
         try:
-            token = (
-                sqlite3.connect(db).execute("SELECT value FROM meta WHERE key='operator_token'").fetchone()[0]
-            )
+            token = token_file.read_text().strip()
             req = urllib.request.Request(
                 f"http://127.0.0.1:{port}/api/state", headers={"Authorization": f"Bearer {token}"}
             )
             t = time.time()
             urllib.request.urlopen(req, timeout=60).read()
             seen.append(time.time() - t)
-        except (OSError, sqlite3.Error, TypeError):  # the run is not up yet, or is over
+        except OSError:  # the run is not up yet, or is over
             continue
 
 
