@@ -39,6 +39,7 @@ class Controller:
         self.url = f"http://{cfg.run.host}:{cfg.run.port}"
         self.rng = random.Random(cfg.chaos.seed or None)
         self.mq = MergeQueue(cfg, db, self.rng)
+        self.mq.ctl = self
         self.specs: dict[str, AgentSpec] = {}
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.loops: dict[str, asyncio.Task] = {}
