@@ -863,7 +863,7 @@ class Controller:
         self.procs[name] = proc
         if piped:
             if host:
-                proc.stdin.write(f"{row['token']}\n".encode())
+                proc.stdin.write(f"{token}\n".encode())
             if scripted:
                 proc.stdin.write(prompt.encode())
             proc.stdin.close()

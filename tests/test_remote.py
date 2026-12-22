@@ -53,7 +53,7 @@ def test_a_turn_runs_on_a_host_and_its_commits_come_back(make, tmp_path):
     remote = tmp_path / "hosts" / host
     wt = remote / "swarm" / "t" / "wt" / "a"
     assert (wt / "url.txt").read_text().split()[0].startswith(f"http://controller.test:{cfg.run.port}")
-    assert (wt / "token.txt").read_text().strip() == db.agent("a")["token"]
+    assert db.whose((wt / "token.txt").read_text().strip()) == "a"  # the issued token, not the stored hash
     assert not (tmp_path / "hosts" / ({"h1", "h2"} - {host}).pop()).exists()  # an agent keeps its host
     # The commit is on the controller's branch and in its worktree.
     log = git(cfg.worktree("a"), "log", "--format=%s", cfg.branch("a"))
