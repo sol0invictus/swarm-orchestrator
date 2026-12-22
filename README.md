@@ -153,7 +153,7 @@ reports_to = "lead"        # four workers per lead; spread evenly
 | `assign` | Who a manager may hand a task to with `swarm assign <task> <agent>`: `reports` (default), `subtree`, `anyone`. |
 | `claim` | `open`: agents take tasks themselves. `assigned`: an agent with a manager only works on what it is assigned, and waits until then. |
 | `comms` | `open`: anyone talks to anyone. `team`: manager, reports and teammates, in a channel per team. `chain`: manager and reports only, by DM. |
-| `review_by` | Who reviews a submission: `anyone`, the author's `manager`, or the author's `team`. |
+| `review_by` | Who reviews a submission: `anyone`, the author's `manager`, the author's `team`, or `independent` (reviewers on another model or harness than the author's, else outside the author's team, else anyone). |
 | `self_organize` | Agents choose their own manager with `swarm report-to <agent>`: start flat and see what forms. |
 | `hire`, `max_agents` | Who may add agents under themselves with `swarm hire <template>`, up to a cap: `anyone`, `managers`, `vote` (the swarm decides each hire), or a policy from a [mod](#mods). Empty, the default, is nobody. |
 | `hire_cost_turns` | Turns each hire takes out of the hirer's own turn budget, so growing a team is not free. |
@@ -450,7 +450,7 @@ Each of these is a config key, so each can be a study variant.
 | Who may talk to whom | `org.comms` (`open`, `team`, `chain`) |
 | Self-serve, assigned or auctioned work | `org.claim`, `org.assign`, `org.auction_seconds` |
 | How the group decides: vote, consensus or leader, with or without debate | `decide.rule`, `decide.rounds`, `decide.voters` |
-| Who approves work | `org.review_by` (`anyone`, `manager`, `team`), `merge.required_reviews` |
+| Who approves work | `org.review_by` (`anyone`, `manager`, `team`, `independent`), `merge.required_reviews` |
 | Fixed or emergent structure | `org.self_organize`, `org.hire`, `org.max_agents` |
 | Who may hire and retire agents, and what a hire costs | `org.hire`, `org.fire` (`managers`, `vote`, or a mod's policy), `org.hire_cost_turns` |
 | A fixed population, or agents that retire and are succeeded | `org.succession`, `limits.max_turns` |

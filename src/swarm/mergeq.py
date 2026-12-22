@@ -135,10 +135,13 @@ class MergeQueue:
 
     def _reviewers(self, author: str) -> list[str]:
         """Who may review this author's work. `[org] review_by` narrows it to the author's nearest
-        manager or to their teammates; if none of those can review, anyone may."""
-        rows = self.db.q("SELECT name, lane, spec FROM agents WHERE hold='' AND name!=?", author)
-        names = [r["name"] for r in rows if json.loads(r["spec"]).get("can_review", True)]
-        near = mods.review_by.get(self.cfg.org.review_by)(org.tree(self.db), author, names)
+        manager or to their teammates, or prefers those on another model; if none of those can review,
+        anyone may."""
+        specs = {r["name"]: json.loads(r["spec"]) for r in self.db.q("SELECT name, spec FROM agents")}
+        models = {n: (s.get("harness"), s.get("model")) for n, s in specs.items()}
+        rows = self.db.q("SELECT name FROM agents WHERE hold='' AND name!=?", author)
+        names = [r["name"] for r in rows if specs[r["name"]].get("can_review", True)]
+        near = mods.review_by.get(self.cfg.org.review_by)(org.tree(self.db), author, names, models)
         return [n for n in names if n in near] or names
 
     def _after_review(self) -> str:

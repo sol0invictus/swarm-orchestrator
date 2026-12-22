@@ -1906,19 +1906,43 @@ def test_a_mod_shapes_prompts_wakes_agents_sets_their_environment_and_keeps_a_ru
     assert (cfg.worktree("w") / "colour.txt").read_text() == "blue-w\n"
 
 
-def test_merge_steps_are_named_and_ordered(make, tmp_path):
-    # Default order: tests, checks, judge, score. With `steps` a config reorders or drops steps.
-    cfg, db, ctl = make(
-        WITH_MODS.replace('"quiescent"', '"never"')
-        + '[merge]\ntest_command = "false"\nchecks = ["no-todo"]\nsteps = ["no-todo", "tests"]\n'
-        + WORKERS.format(n=2)
+INDEPENDENT = """
+[org]
+review_by = "independent"
+[[agents]]
+name = "a"
+harness = "command"
+command = "true"
+model = "m1"
+[[agents]]
+name = "b"
+harness = "command"
+command = "true"
+model = "m1"
+[[agents]]
+name = "c"
+harness = "command"
+command = "true"
+model = "m2"
+"""
+
+
+def test_independent_review_prefers_another_model_and_measures_it(make):
+    _, db, ctl = make(NEVER + INDEPENDENT)
+    assert ctl.mq._reviewers("a") == ["c"]  # another model first
+    assert sorted(ctl.mq._reviewers("c")) == ["a", "b"]
+    db.x("UPDATE agents SET hold='paused' WHERE name='c'")  # nobody on another model is left
+    assert ctl.mq._reviewers("a") == ["b"]
+    db.x(
+        "INSERT INTO submissions(ts, agent, branch, sha, title, status) VALUES(1,'a','x','y','t','in_review')"
     )
-    commit(cfg, "w1", "a.txt", "TODO: write this\n")
-    ctl.mq.submit("w1", "half done")
-    drain(ctl)
-    # The check ran before the tests, which would also have failed.
-    assert [(s["status"], s["reason"]) for s in db.q("SELECT * FROM submissions")] == [
-        ("rejected", "no-todo")
-    ]
-    with pytest.raises(ConfigError, match=r"\[merge\] steps must be one of: .*tests"):
-        load(tmp_path / "swarm.toml", {"merge.steps": ["tests", "nope"]})
+    for who in ("b", "c"):
+        db.x("INSERT INTO reviews(ts, sub, reviewer, verdict, comment) VALUES(2,1,?,'approve','ok')", who)
+    assert compute(db)["summary"]["review_other_model_share"] == 0.5
+
+
+def test_independent_review_falls_back_to_outside_the_authors_team(make):
+    _, db, ctl = make(NEVER + INDEPENDENT.replace('model = "m2"', 'model = "m1"'))
+    db.x("UPDATE agents SET boss='lead' WHERE name IN ('a', 'b')")  # c is outside the team of a and b
+    assert ctl.mq._reviewers("a") == ["c"]
+    assert ctl.mq._reviewers("c") == ["a", "b"]

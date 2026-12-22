@@ -556,7 +556,12 @@ class Controller:
             "it does not lower the project's score" if m.score_command else "",
             f"a reviewing model finds it meets these criteria: {m.judge}" if m.judge else "",
         ]
-        by = {"anyone": "Another agent", "manager": "Your manager", "team": "A teammate"}[o.review_by]
+        by = {
+            "anyone": "Another agent",
+            "manager": "Your manager",
+            "team": "A teammate",
+            "independent": "A reviewer on another model",
+        }[o.review_by]
         rule(
             "submit", review=f" {by} must approve it first." if m.required_reviews else "",
             gate=" and ".join(["it merges cleanly", *[g for g in gate if g]]),
