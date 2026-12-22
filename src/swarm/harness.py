@@ -13,9 +13,12 @@ with `@mods.harness("<name>")` that has:
     reports_done                         true if `parse` says when a turn ended well; else exit code 0 is enough
     check(spec) -> str                   optional: what is wrong with an agent's settings, or ""
     guards                               optional: true if `argv` runs the guard when ctx.guard is set
+    classify(text) -> Failure            what a failed turn's error and output tail mean (see Failure)
 """
 
 import json
+import re
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -44,13 +47,62 @@ class Parsed:
     error: str = ""
 
 
+@dataclass
+class Failure:
+    """Why a turn failed, as far as the harness's own words say. kind is "login" (not signed in or the
+    login expired: nothing will work until the operator signs in), "rate" (rate limit, usage limit or
+    overloaded: try again later; `wait` is seconds until the reset when the output names one), or ""
+    for any other failure."""
+
+    kind: str = ""
+    wait: float = 0
+
+
+LOGIN = re.compile(
+    r"run /login|not (?:logged|signed) in|invalid api key|authentication_error|codex login"
+    r"|token (?:has )?expired|could not be refreshed|\b401\b",
+    re.IGNORECASE,
+)
+RATE = re.compile(
+    r"rate.?limit|usage limit|limit reached|too many requests|overloaded|\b429\b|\b529\b|\b503\b|try again (?:in|at)",
+    re.IGNORECASE,
+)
+UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
+RESET_EPOCH = re.compile(
+    r"limit reached\|(\d{10})"
+)  # Claude Code: "Claude AI usage limit reached|1760000000"
+RESET_IN = re.compile(
+    r"(?:try again|retry|resets?)(?: after)? in ((?:\d+ ?(?:second|minute|hour|day)s? ?(?:and )?)+)",
+    re.IGNORECASE,
+)
+
+
+def classify_text(text: str) -> Failure:
+    """The login check goes first: a 401 is never worth waiting out."""
+    if LOGIN.search(text):
+        return Failure("login")
+    if not RATE.search(text):
+        return Failure()
+    wait = 0.0
+    if m := RESET_EPOCH.search(text):
+        wait = int(m.group(1)) - time.time()
+    elif m := RESET_IN.search(text):
+        wait = sum(int(n) * UNITS[u] for n, u in re.findall(r"(\d+) ?(second|minute|hour|day)", m.group(1)))
+    return Failure("rate", max(wait, 0))
+
+
+class Classifies:
+    def classify(self, text: str) -> Failure:
+        return classify_text(text)
+
+
 def _clip(value, n: int = 1500) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return text if len(text) <= n else text[:n] + f" ... [{len(text) - n} more chars]"
 
 
 @mods.harness("claude")
-class Claude:
+class Claude(Classifies):
     binary, prompt_on_stdin, reports_done, guards = "claude", False, True, True
     running_totals = frozenset(
         {"usd"}
@@ -113,7 +165,7 @@ class Claude:
 
 
 @mods.harness("codex")
-class Codex:
+class Codex(Classifies):
     binary, prompt_on_stdin, reports_done = "codex", False, True
     running_totals = frozenset({"tokens_in", "tokens_out"})  # usage covers the whole resumed thread
 
@@ -174,7 +226,7 @@ class Codex:
 
 
 @mods.harness("command")
-class Command:
+class Command(Classifies):
     """Runs a shell command with the prompt on stdin. For scripted tests of the plumbing."""
 
     binary, prompt_on_stdin, reports_done = "", True, False
