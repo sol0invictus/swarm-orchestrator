@@ -345,7 +345,6 @@ class MergeQueue:
                 self.db, "merge-bot", board.dm_channel(sub["agent"], "merge-bot"),
                 f"Submission {sub['id']} ({sub['title']}) was {detail}.",
             )  # fmt: skip
-            print("CT", sub["task"], flush=True)
             if sub["task"]:
                 board.close_task(self.db, sub["task"], sub["agent"], f"{detail}: {sub['title']}")
         else:
