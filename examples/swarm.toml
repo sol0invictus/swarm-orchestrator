@@ -40,7 +40,7 @@ claim = "open"                # open: agents take tasks themselves | assigned: a
                               # expect to need, and the earliest expected finish wins
 auction_seconds = 120         # an auction closes this long after its first bid, or when all have bid
 comms = "open"                # open | team: manager, reports and teammates | chain: manager and reports
-review_by = "anyone"          # who reviews a submission: anyone | manager | team
+review_by = "anyone"          # who reviews a submission: anyone | manager | team | independent
 self_organize = false         # true = agents choose their own manager with `swarm report-to`
 hire = false                  # true = agents add agents under themselves with `swarm hire`
 max_agents = 0                # the swarm's size cap when hire is on

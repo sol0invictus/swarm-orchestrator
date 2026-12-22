@@ -83,7 +83,7 @@ class Org:
     claim: str = "open"
     auction_seconds: float = 120  # an auction closes this long after its first bid, or when all have bid
     comms: str = "open"  # open | team (manager, reports, teammates) | chain (manager and reports only)
-    review_by: str = "anyone"  # who reviews a submission: anyone | manager | team
+    review_by: str = "anyone"  # who reviews a submission: anyone | manager | team | independent
     self_organize: bool = False  # agents may choose their own manager with `swarm report-to`
     # Who may add agents under themselves with `swarm hire`: "" nobody | anyone | managers | vote
     # (the hire happens if a group decision says yes) | a policy from a mod. true and false mean

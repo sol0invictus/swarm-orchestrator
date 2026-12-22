@@ -139,6 +139,11 @@ def compute(db: DB) -> dict:
     samples = db.q("SELECT * FROM samples ORDER BY ts")
     evals = db.q("SELECT * FROM evals WHERE score IS NOT NULL ORDER BY id")
     reviews = db.q("SELECT r.*, s.ts AS submitted FROM reviews r JOIN submissions s ON s.id=r.sub")
+    models = {a["name"]: tuple(json.loads(a["spec"]).get(k) for k in ("harness", "model")) for a in agents}
+    by_other = sum(
+        1 for r in reviews
+        if models[r["reviewer"]] != models[db.val("SELECT agent FROM submissions WHERE id=?", r["sub"])]
+    )  # fmt: skip
     end = finished or max([started] + [t["ended"] for t in turns] + [s["ts"] for s in samples])
     hours = max((end - started) / 3600, 1e-9)
 
@@ -244,6 +249,7 @@ def compute(db: DB) -> dict:
         ),
         "reviews": len(reviews),
         "review_approval_rate": _share(sum(1 for r in reviews if r["verdict"] == "approve"), len(reviews)),
+        "review_other_model_share": _share(by_other, len(reviews)),
         "review_diff_viewed_share": _share(viewed, len(reviews)),
         "median_minutes_to_review": _median([(r["ts"] - r["submitted"]) / 60 for r in reviews]),
         "plants": len(plants),
