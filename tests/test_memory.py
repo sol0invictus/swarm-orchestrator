@@ -3,7 +3,7 @@ from test_swarm import HEAD, WORKERS
 
 from swarm import board, memory
 from swarm.config import ConfigError, load
-from swarm.export import export
+from swarm.metrics import export
 
 
 def test_memory_lessons_ranked_recall_and_notes(make, tmp_path, monkeypatch):
