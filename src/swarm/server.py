@@ -196,7 +196,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     def records(_: str = Depends(who)):
         """Every agent's track record, open to the agents: what a manager goes by when it hires,
         retires or hands out work."""
-        return metrics.records(db)
+        return [{**r, "score": metrics.score(r)} for r in metrics.records(db)]
 
     @app.get("/api/overlaps")
     def overlap_list(_: str = Depends(who)):

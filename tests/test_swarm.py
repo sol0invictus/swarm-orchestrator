@@ -1867,7 +1867,7 @@ def test_a_mod_sets_who_may_hire_retire_vote_post_and_run(make):
         load(Path(cfg.data_dir).parent.parent / "swarm.toml", {"org.hire": "nobody"})
     listing = mods.describe(cfg.mods)
     assert (
-        "hire: anyone, vote, managers, proven (charter)" in listing
+        "hire: anyone, vote, managers, record, proven (charter)" in listing
         and "rule post: quota (charter)" in listing
     )
 

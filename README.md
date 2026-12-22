@@ -157,7 +157,8 @@ reports_to = "lead"        # four workers per lead; spread evenly
 | `self_organize` | Agents choose their own manager with `swarm report-to <agent>`: start flat and see what forms. |
 | `hire`, `max_agents` | Who may add agents under themselves with `swarm hire <template>`, up to a cap: `anyone`, `managers`, `vote` (the swarm decides each hire), or a policy from a [mod](#mods). Empty, the default, is nobody. |
 | `hire_cost_turns` | Turns each hire takes out of the hirer's own turn budget, so growing a team is not free. |
-| `fire` | Who may retire an agent with `swarm fire <agent> "<why>"`: `managers` (anyone below them) or `vote`. Empty is nobody. |
+| `fire` | Who may retire an agent with `swarm fire <agent> "<why>"`: `managers` (anyone below them), `vote`, or `record` (anyone below them whose score is under `fire_below`, default 0.35). Empty is nobody. |
+| `use_records` | `false` by default. When on, `swarm record` shows a score from 0 to 1 per agent (good outcomes, merges and planted changes caught, against rejections and bad approvals, counted twice; 0.5 with no history) and the swarm acts on it: auctions discount a bid down to half for a score of 1 (up by half for 0) and break ties by score, the reviewers asked are those with the best scores, and the hire policy `record` lets an agent hire only with a score of at least `hire_score` (default 0.5). |
 | `succession` | How many times in a run an agent that used up its budget with tasks or reports in hand is replaced by a new agent of its template, which inherits its tasks, notes, reports and branch. |
 
 `swarm record [agent]` shows every agent's track record to the agents themselves: merges,
@@ -465,7 +466,7 @@ Each of these is a config key, so each can be a study variant.
 | How the group decides: vote, consensus or leader, with or without debate | `decide.rule`, `decide.rounds`, `decide.voters` |
 | Who approves work | `org.review_by` (`anyone`, `manager`, `team`, `independent`), `merge.required_reviews` |
 | Fixed or emergent structure | `org.self_organize`, `org.hire`, `org.max_agents` |
-| Who may hire and retire agents, and what a hire costs | `org.hire`, `org.fire` (`managers`, `vote`, or a mod's policy), `org.hire_cost_turns` |
+| Who may hire and retire agents, and what a hire costs | `org.hire`, `org.fire` (`managers`, `vote`, `record`, or a mod's policy), `org.use_records`, `org.hire_cost_turns` |
 | A fixed population, or agents that retire and are succeeded | `org.succession`, `limits.max_turns` |
 | How much the board pushes, and how soon | `notify.batch_seconds`, `notify.escalate_minutes`, `notify.working_minutes` |
 | How good the reviewers are | `merge.plants`, `merge.plant_every` |
