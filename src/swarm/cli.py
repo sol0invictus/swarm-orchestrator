@@ -1,6 +1,6 @@
 """The `swarm` command.
 
-Operator:  plan, serve, run, hub, mcp, mods, status, report, export, checkpoints, fork, study, judge
+Operator:  plan, go, serve, run, hub, mcp, mods, status, report, export, checkpoints, fork, study, judge
 Agents:    read, post, dm, reply, accept, decline, digest, recall, fact, facts, search, agents, record,
            org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, reviews, diff,
            approve, reject, verify   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
