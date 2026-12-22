@@ -33,6 +33,12 @@ def ask_kinds(db: DB) -> list[str]:
     return [k for k in mods.kind.names(db.mods or ()) if mods.kind.about(k).get("ask")]
 
 
+def flagged(db: DB, rows: list[dict]) -> list[dict]:
+    """Messages as the API returns them, each saying whether its kind waits for an answer (`ask`)."""
+    waits = ask_kinds(db)
+    return [{**m, "ask": m["kind"] in waits} for m in rows]
+
+
 def in_kinds(kinds: list[str]) -> str:
     return "kind IN (" + ", ".join("'" + k.replace("'", "''") + "'" for k in kinds) + ")"
 
@@ -140,7 +146,7 @@ def post(
 ) -> int:  # fmt: skip
     """`reach`, when given, is the set of agents the author is allowed to address. A `kind` says what
     the message is: an ask stays open until it is answered, the others are kinds of news."""
-    kinds = set(mods.kind.names(db.mods or ()))
+    kinds, waits = set(mods.kind.names(db.mods or ())), ask_kinds(db)
     if kind and kind not in kinds:
         raise BoardError(f"a message is one of: {', '.join(sorted(kinds))}, or has no kind")
     body = body.strip()
@@ -164,7 +170,7 @@ def post(
     asked = to | (
         {"human"} if author != "human" and "human" in [*(m or []), *MENTION.findall(body)] else set()
     )
-    if kind in ask_kinds(db) and not asked:
+    if kind in waits and not asked:
         raise BoardError(f"a {kind} needs someone to answer it: @mention them, or send it as a DM")
     now = time.time()
     msg = db.x(
@@ -174,15 +180,12 @@ def post(
     boss = {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents")} if to else {}
     db.many(
         "INSERT OR IGNORE INTO inbox(agent, msg, rank) VALUES(?,?,?)",
-        [
-            (a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind in ask_kinds(db) else 2)
-            for a in to
-        ]
+        [(a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind in waits else 2) for a in to]
         + [(a, msg, FYI) for a in fyi],
     )
     if thread:  # a reply from anyone but the asker answers an ask, except a proposal (see respond)
         db.x(
-            f"UPDATE messages SET answered=?, answered_by=? WHERE id=? AND {in_kinds([k for k in ask_kinds(db) if k != 'proposal'])} "
+            f"UPDATE messages SET answered=?, answered_by=? WHERE id=? AND {in_kinds([k for k in waits if k != 'proposal'])} "
             "AND answered IS NULL AND author!=?",
             now, author, thread, author,
         )  # fmt: skip
@@ -425,7 +428,7 @@ def render(m: dict) -> str:
     ask = ""
     if m["kind"] == "proposal" and m["answered"] is None:
         ask = f', proposal: `swarm accept {m["id"]}` or `swarm decline {m["id"]} "<why>"`'
-    elif mods.kind.items.get(m["kind"], (0, 0, {}))[2].get("ask") and m["answered"] is None:
+    elif m["kind"] in mods.kind.items and mods.kind.about(m["kind"]).get("ask") and m["answered"] is None:
         ask = f", {m['kind']}: answer with `swarm reply {m['id']}`"
     elif m["kind"]:
         ask = f", {m['kind']}"
