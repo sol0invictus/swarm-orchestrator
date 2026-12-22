@@ -70,7 +70,9 @@ def serving(cfg, db, ctl):
         time.sleep(0.05)
 
     def call(agent: str, method: str, path: str, body: dict | None = None):
-        for _ in range(5):  # a turn of the agent itself may take its token away: ask again with a new one
+        for attempt in range(
+            5
+        ):  # a turn of the agent itself may take its token away: ask again with a new one
             token = db.operator_token() if agent == "human" else db.issue_token(agent)
             req = urllib.request.Request(
                 f"http://127.0.0.1:{cfg.run.port}{path}", method=method,
@@ -81,9 +83,8 @@ def serving(cfg, db, ctl):
                 with urllib.request.urlopen(req, timeout=30) as r:
                     return r.status, json.load(r)
             except urllib.error.HTTPError as e:
-                if e.code != 401 or agent == "human":
+                if e.code != 401 or agent == "human" or attempt == 4:
                     return e.code, json.load(e)
-        return e.code, json.load(e)
 
     try:
         yield call, thread
