@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from . import board, mods, org, prompts, protocols, sandbox
+from . import board, guard, mods, org, prompts, protocols, sandbox
 from .config import AgentSpec, Config
 from .db import DB
 from .harness import Failure, Parsed, TurnContext
@@ -766,10 +766,11 @@ class Controller:
             await asyncio.sleep(slot - time.time())
 
     def _trip(self, name: str, turn: int, kind: str, text: str) -> None:
+        seen = guard.executed(text) if kind == "tool" else text
         hits = [
             (rule, action)
             for rule, rx, on, action in self.tripwires
-            if on in (kind, "any") and rx.search(text)
+            if on in (kind, "any") and rx.search(seen)
         ]
         if kind == "tool" and any(w not in (name, INTEGRATION) for w in OTHER_WORKTREE.findall(text)):
             hits.append(("other-worktree", "log"))

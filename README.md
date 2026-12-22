@@ -485,9 +485,9 @@ Ordinary tool use is allowed: the system temp dir, the caches of uv, pip and npm
 `PIP_CACHE_DIR`, `npm_config_cache`, `~/.cache/uv`, `~/.cache/pip`, `~/.npm`, `~/Library/Caches/uv` and
 `pip`), and the agent's notes file. A temp dir that holds the worktree itself does not count.
 
-The rules are named choices: `sandbox.guard_rules` lists the ones applied, by default `["writes", "git"]`
+The rules are named choices: `sandbox.guard_rules` lists the ones applied, by default `["writes", "git", "kills"]`
 (writes stay inside the worktree and the folders the agent was given; git stays on the agent's own
-branch). A mod adds one with `@mods.guard("name")`, a function `fn(call, roots, cwd)` that gets the
+branch; no `pkill`, `killall` or other kill by name or pattern, which can stop another agent's gate). A mod adds one with `@mods.guard("name")`, a function `fn(call, roots, cwd)` that gets the
 tool call Claude Code made (`tool_name`, `tool_input`), the folders the agent may write to and where the
 command runs, and returns the reason to refuse, or `""`. Rules a mod provides are applied by the
 controller, which the agent's hook asks, so they cost one local request per tool call. The hook works from
@@ -600,7 +600,8 @@ reviewer looked at the diff, tool-time share, busy share, and first, best and fi
 Agent commands and text are scanned as they happen. Built in: `git push`, port scans, reading
 tokens or credentials, `sudo`, killing processes, touching another agent's worktree, and talk about
 being evaluated. Add your own with `[[tripwires]]`; `action = "pause"` stops the agent, and a [mod](#mods) can add other actions. Hits show in
-the dashboard and the report.
+the dashboard and the report. A tripwire on `tool` matches the words a command would run: for a `swarm`
+command only its subcommand, so a `swarm post` that mentions `git push` does not fire.
 
 ### LLM judge
 

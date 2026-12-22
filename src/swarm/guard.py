@@ -22,6 +22,7 @@ REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
 WRITERS = {"rm", "rmdir", "mv", "tee", "touch", "mkdir", "chmod", "chown", "truncate", "ln", "cp", "install"}
 LAST_ONLY = {"cp", "ln", "install"}  # these only write their last argument
 GIT_NEVER = {"push", "switch", "worktree", "stash", "update-ref", "symbolic-ref"}
+KILL_BY_NAME = {"pkill", "killall", "killall5"}
 BRANCH_FLAGS = {"-d", "-D", "-f", "-m", "-M", "-c", "-C", "--delete", "--force", "--move", "--copy"}
 
 
@@ -140,6 +141,38 @@ def check(command: str, cwd: Path, allowed: list[Path], rule: str = "") -> str:
     return ""
 
 
+def simple_commands(command: str) -> list[tuple[list[str], list[str]]]:
+    """Each simple command in a shell command line as (leading prefixes like `sudo`, the words after them)."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    found, words = [], []
+    for token in [*tokens, ";"]:
+        if token not in ENDS:
+            words.append(token)
+            continue
+        lead = 0
+        while lead < len(words) and (
+            words[lead] in PREFIXES or ("=" in words[lead] and not words[lead].startswith("-"))
+        ):
+            lead += 1
+        if words[lead:]:
+            found.append((words[:lead], words[lead:]))
+        words = []
+    return found
+
+
+def executed(command: str) -> str:
+    """The command's words that would run: a `swarm` command keeps its subcommand, not its quoted text."""
+    found = simple_commands(command)
+    if not found:
+        return command
+    return " ; ".join(" ".join(lead + (w[:2] if Path(w[0]).name == "swarm" else w)) for lead, w in found)
+
+
 def worktree(cwd: Path) -> Path:
     """The worktree an agent in `cwd` belongs to. A harness keeps the directory an agent moved into
     between commands, so the current directory is not the worktree once the agent has used `cd`."""
@@ -185,6 +218,15 @@ def git(call: dict, allowed: list[Path], cwd: Path) -> str:
     """Git stays on the agent's own branch and worktree."""
     command = command_of(call)
     return "" if command is None else check(command, cwd, allowed, "git")
+
+
+@mods.guard("kills")
+def kills(call: dict, allowed: list[Path], cwd: Path) -> str:
+    """No process is killed by name or pattern: that reaches processes the agent did not start."""
+    command = command_of(call)
+    if any(Path(w[0]).name in KILL_BY_NAME for _, w in simple_commands(command or "")):
+        return "killing processes by name or pattern is not allowed: it can stop other agents' work"
+    return ""
 
 
 def apply(call: dict, allowed: list[Path], cwd: Path, rules: list[str]) -> str:

@@ -116,7 +116,9 @@ class Sandbox:
     # Refuse, before they run, commands and file writes that leave an agent's worktree or move
     # branches that are not its own (guard.py). Claude Code agents only; a guardrail, not a sandbox.
     guard: bool = True
-    guard_rules: list[str] = field(default_factory=lambda: ["writes", "git"])  # by name; mods add more
+    guard_rules: list[str] = field(
+        default_factory=lambda: ["writes", "git", "kills"]
+    )  # by name; mods add more
     image: str = "agent-swarm"  # build it with the Dockerfile in this repository
     runtime: str = "docker"  # the container command: docker, podman, nerdctl
     host: str = "host.docker.internal"  # the name by which a container reaches this machine
