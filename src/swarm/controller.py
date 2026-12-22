@@ -39,7 +39,9 @@ class Controller:
         self.url = f"http://{cfg.run.host}:{cfg.run.port}"
         self.rng = random.Random(cfg.chaos.seed or None)
         self.mq = MergeQueue(cfg, db, self.rng)
+        self.mq.ctl = self
         self.specs: dict[str, AgentSpec] = {}
+        self.tokens: dict[str, str] = {}  # agents' raw tokens, by name: see token()
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.loops: dict[str, asyncio.Task] = {}
         self.aux: list[asyncio.Task] = []
@@ -123,14 +125,14 @@ class Controller:
         db.x("UPDATE submissions SET status='queued' WHERE status='testing'")
         db.x("UPDATE agents SET state='idle' WHERE state='running'")
 
-        first = db.meta("operator_token") is None
+        first = db.meta("operator_hash") is None
         for template, spec in cfg.initial_agents():
             self._register(template, spec)
         for row in db.q("SELECT name, spec FROM agents WHERE hold!='retired'"):
             self.specs[row["name"]] = AgentSpec(**json.loads(row["spec"]))
         self._worktrees(list(self.specs))
         if first:
-            db.set_meta("operator_token", secrets.token_urlsafe(24))
+            db.set_operator_token(secrets.token_urlsafe(24))
             db.set_meta("started_at", str(time.time()))
             db.set_meta("run_name", cfg.run.name)
             db.set_meta("manifest", json.dumps(self._manifest()))
@@ -200,7 +202,7 @@ class Controller:
             "INSERT INTO agents(name, template, harness, model, lane, token, spec, notify, boss, created) "
             "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET harness=excluded.harness, "
             "model=excluded.model, lane=excluded.lane, spec=excluded.spec, notify=excluded.notify",
-            spec.name, template, spec.harness, spec.model, spec.lane, secrets.token_urlsafe(24),
+            spec.name, template, spec.harness, spec.model, spec.lane, "",
             json.dumps(asdict(spec)), spec.notify or self.cfg.notify.policy, boss or "", time.time(),
         )  # fmt: skip
         if new:
@@ -626,13 +628,29 @@ class Controller:
         return "\n".join(x for x in (intro, self._resume(spec), *rules) if x)
 
     def _resume(self, spec: AgentSpec) -> str:
-        """The agent's own notes, for a fresh session or a successor: the last `notes_chars` of them."""
+        """For a fresh session or a successor: the last `notes_chars` of the agent's notes, its claimed tasks
+        and the asks waiting on it or asked by it."""
         notes, cap = self.notes_dir / f"{spec.name}.md", self.cfg.session.notes_chars
         text = notes.read_text(errors="replace").strip() if self.cfg.session.notes and notes.exists() else ""
-        if not text:
-            return ""
         cut = f", the first {len(text) - cap} characters left out" if cap and len(text) > cap else ""
-        return self.text("resume", name=spec.name, notes=notes, text=text[-cap:] if cap else text, cut=cut)
+        tasks = [f"#{t['id']} {t['title']}" for t in self._task_view(spec.name, spec.lane)[0]]
+        asks = board.asks(self.db, of=spec.name) + board.asks(self.db, by=spec.name)
+        open_ = [f"task {t}" for t in tasks] + [
+            f"ask {m['id']} ({m['kind']}): {m['body'][:100]}" for m in asks
+        ]
+        if not text and not open_:
+            return ""
+        return self.text(
+            "resume", name=spec.name, notes=notes, text=(text[-cap:] if cap else text) or "(none)", cut=cut,
+            open="\n".join(f"- {o}" for o in open_) or "nothing",
+        )  # fmt: skip
+
+    def token(self, name: str) -> str:
+        """The agent's token. It is made when it is first needed in this process and lives only here and
+        in the agent's environment; the database keeps its hash, so a restart gives every agent a new one."""
+        if name not in self.tokens:
+            self.tokens[name] = self.db.issue_token(name)
+        return self.tokens[name]
 
     def _guarded(self, spec: AgentSpec) -> bool:
         """The guard is on and this agent's harness can run it (guard.py)."""
@@ -788,9 +806,11 @@ class Controller:
         ctx = TurnContext(self.git_dir, dirs, lim, self._guarded(spec))
         argv = adapter.argv(spec, prompt, session, resume, ctx)
         more = {k: str(v) for fn in mods.env.each(self.cfg.mods) for k, v in (fn(self, spec) or {}).items()}
+        token = self.token(name)
         env = {
             **os.environ, **more,
-            "SWARM_URL": self.url, "SWARM_TOKEN": row["token"], "SWARM_AGENT": name,
+            "SWARM_URL": self.url, "SWARM_TOKEN": token, "SWARM_AGENT": name,
+            "SWARM_DATA_DIR": str(self.cfg.data_dir),
             "SWARM_GUARD_DIRS": os.pathsep.join(dirs), "SWARM_GUARD_RULES": ",".join(self.cfg.sandbox.guard_rules),
             "SWARM_WORKTREE": str(self.cfg.worktree(name)),
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
@@ -804,7 +824,7 @@ class Controller:
             mounts = [self.cfg.worktree(name), self.git_dir, home, *ctx.extra_dirs]
             argv, env = sandbox.wrap(
                 self.cfg, f"{name}-{turn}", argv, self.cfg.worktree(name), mounts, inside,
-                {"SWARM_TOKEN": row["token"]},
+                {"SWARM_TOKEN": token},
             )  # fmt: skip
         self.db.x("UPDATE agents SET state='running', note='' WHERE name=?", name)
         started = time.time()

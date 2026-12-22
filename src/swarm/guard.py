@@ -229,6 +229,39 @@ def kills(call: dict, allowed: list[Path], cwd: Path) -> str:
     return ""
 
 
+def _words(call: dict) -> list[str]:
+    """What a tool call names: the words of a shell command, or the paths a file tool is given."""
+    if (command := command_of(call)) is None:
+        args = call.get("tool_input") or {}
+        return [str(args[k]) for k in ("file_path", "notebook_path", "path") if args.get(k)] + written_files(
+            call
+        )
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return []
+
+
+@mods.guard("data")
+def data(call: dict, allowed: list[Path], cwd: Path) -> str:
+    """The run's data folder (its database, the other agents' worktrees) is closed: it is neither read
+    nor written, except the agent's own folders in it. Needs `SWARM_DATA_DIR`, which the controller sets."""
+    if not os.environ.get("SWARM_DATA_DIR"):
+        return ""
+    closed = Path(os.path.realpath(os.environ["SWARM_DATA_DIR"]))
+    for word in _words(call):
+        if "$" in word or "`" in word or not word.strip("-"):
+            continue
+        full = Path(os.path.realpath(cwd / os.path.expanduser(word.partition("=")[2] or word)))
+        if (full == closed or closed in full.parents) and not any(
+            full == a or a in full.parents for a in allowed
+        ):
+            return "the run's data folder is closed to agents: use the `swarm` command"
+    return ""
+
+
 def apply(call: dict, allowed: list[Path], cwd: Path, rules: list[str]) -> str:
     """Why the named rules refuse a tool call, or ''. A name this process does not know is skipped."""
     for name in rules:

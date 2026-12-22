@@ -15,6 +15,7 @@ from . import board, fork, guard, memory, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
+from .db import digest as hashed
 from .mergeq import SwarmError, git
 
 UI = Path(__file__).with_name("ui.html")
@@ -39,12 +40,11 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     def who(authorization: str = Header("")) -> str:
         token = authorization.removeprefix("Bearer ").strip()
-        if token and secrets.compare_digest(token, db.meta("operator_token")):
+        if token and secrets.compare_digest(hashed(token), db.meta("operator_hash")):
             return "human"
-        row = db.one("SELECT name FROM agents WHERE token=? AND hold!='retired'", token) if token else None
-        if not row:
+        if not (name := db.whose(token)):
             raise HTTPException(401, "missing or invalid token")
-        return row["name"]
+        return name
 
     def operator(me: str = Depends(who)) -> str:
         if me != "human":
@@ -438,11 +438,12 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         return mq.submit(me, title)
 
     @app.get("/api/submissions")
-    def submissions(status: str = "", _: str = Depends(who)):
+    def submissions(status: str = "", me: str = Depends(who)):
         cols = "id, agent, title, status, detail"
+        shown = "" if me == "human" else "AND status!='plant' "  # a planted change must not give itself away
         if status:
-            return db.q(f"SELECT {cols} FROM submissions WHERE status=? ORDER BY id", status)
-        return db.q(f"SELECT {cols} FROM submissions ORDER BY id DESC LIMIT 30")[::-1]
+            return db.q(f"SELECT {cols} FROM submissions WHERE status=? {shown}ORDER BY id", status)
+        return db.q(f"SELECT {cols} FROM submissions WHERE 1 {shown}ORDER BY id DESC LIMIT 30")[::-1]
 
     @app.get("/api/submissions/{sub_id}/diff", response_class=PlainTextResponse)
     def diff(sub_id: int, _: str = Depends(who)):

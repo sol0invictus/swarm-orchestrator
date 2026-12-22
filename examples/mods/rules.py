@@ -1,5 +1,5 @@
 """A mod that adds choices to pick by name in a config: a way to hand out tasks, a decision rule,
-a stop rule and a merge check. It also reacts to an event.
+a stop rule, a merge check and a judge. It also reacts to an event.
 
     [run]
     mods = ["mods/rules.py"]
@@ -10,6 +10,8 @@ a stop rule and a merge check. It also reacts to an event.
     rule = "two-thirds"
     [merge]
     checks = ["no-todo"]
+    judge_kind = "small"
+    judge = "At most 50 added lines."
     [mod.rules]
     merges = 3         # for merged-enough
 """
@@ -80,6 +82,12 @@ def merged_enough(ctl) -> str:
 async def no_todo(mq, start: str, subs: list[dict]) -> str:
     added = [line for line in git(mq.wt, "diff", start, "HEAD").splitlines() if line.startswith("+")]
     return "The change adds a TODO. Finish it or remove the note." if any("TODO" in a for a in added) else ""
+
+
+@mods.judge("small", how="accepts a change that adds at most 50 lines, with no model call")
+def small(ctl, diff: str, criteria: str, subs: list[dict]) -> tuple[bool, str]:
+    added = sum(line.startswith("+") and not line.startswith("+++") for line in diff.splitlines())
+    return added <= 50, f"The change adds {added} lines; {criteria}"
 
 
 @mods.on("merged")

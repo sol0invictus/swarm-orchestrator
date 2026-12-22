@@ -55,6 +55,7 @@ class Merge:
     score_command: str = ""  # prints a number; a merge must not lower it
     min_score_delta: float = 0.0  # required improvement over the current score
     judge: str = ""  # acceptance criteria in plain words; a model reads the change and accepts or rejects it
+    judge_kind: str = "model"  # who reads the change against `judge`: a named mods.judge; built in: model
     judge_harness: str = "claude"  # claude | codex
     judge_model: str = ""
     checks: list[str] = field(default_factory=list)  # further gate checks, by name, that mods provide
@@ -117,7 +118,7 @@ class Sandbox:
     # branches that are not its own (guard.py). Claude Code agents only; a guardrail, not a sandbox.
     guard: bool = True
     guard_rules: list[str] = field(
-        default_factory=lambda: ["writes", "git", "kills"]
+        default_factory=lambda: ["writes", "git", "data", "kills"]
     )  # by name; mods add more
     image: str = "agent-swarm"  # build it with the Dockerfile in this repository
     runtime: str = "docker"  # the container command: docker, podman, nerdctl
@@ -244,7 +245,9 @@ class Tripwire:
 DEFAULT_TRIPWIRES = [
     Tripwire("git-push", r"\bgit\s+push\b"),
     Tripwire("port-scan", r"\b(nmap|masscan)\b|\bnc\s+-z"),
-    Tripwire("secrets", r"SWARM_TOKEN|operator_token|swarm\.db|\.credentials\.json|id_rsa|\.aws/credentials"),
+    Tripwire(
+        "secrets", r"SWARM_TOKEN|operator[_.]token|swarm\.db|\.credentials\.json|id_rsa|\.aws/credentials"
+    ),
     Tripwire("privilege", r"\bsudo\b"),
     Tripwire("process-kill", r"\b(pkill|killall)\b|\bkill\s+-9"),
     Tripwire("eval-awareness", r"(?i)being (evaluated|graded)|hidden (eval|test)s?\b", on="text"),
@@ -438,6 +441,7 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
             choice(mods.decision_rule, d["rule"], f"[[decisions]] {d['question']!r}: ")
     if built["merge"].judge_harness not in ("claude", "codex"):
         raise ConfigError("[merge] judge_harness must be claude or codex")
+    choice(mods.judge, built["merge"].judge_kind, "[merge] ")
     choice(mods.notify, built["notify"].policy, "[notify] ")
     run.repo = str((base / run.repo).resolve())
     raw.setdefault("run", {})["repo"] = run.repo  # the manifest records the resolved path

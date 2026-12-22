@@ -989,7 +989,7 @@ def test_fork_continues_from_a_checkpoint_under_a_changed_organisation(make):
     # The changed organisation is applied: the manager is gone, its task is free, the rest are flat.
     assert bosses(db2) == {"w1": "", "w2": "", "w3": ""}
     assert db2.one("SELECT status, owner FROM tasks WHERE id=1") == {"status": "open", "owner": ""}
-    assert db2.meta("operator_token") != db.meta("operator_token")
+    assert db2.operator_token() != db.operator_token()
     # Agents start with a fresh memory and are pointed at their notes.
     ctl2 = Controller(cfg2, db2)
     ctl2.setup()
@@ -1054,7 +1054,6 @@ def test_turns_and_the_gate_run_in_containers(make, tmp_path):
     # Values stay out of the command line, and a variable this machine does not have is not passed.
     assert "-e SWARM_TOKEN -e SWARM_TEST_SECRET --memory" in turn
     assert "hunter2" not in turn and "NOT_SET_HERE" not in turn
-    assert db.agent("w")["token"] not in turn
     assert "--name swarm-t-gate-" in gate and gate.endswith("agent-swarm bash -c test -f w.txt")
     assert f"-w {cfg.worktree('_integration')} " in gate
 
