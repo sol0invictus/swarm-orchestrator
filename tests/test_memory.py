@@ -58,7 +58,9 @@ def test_memory_lessons_ranked_recall_and_notes(make, tmp_path, monkeypatch):
     assert "already knows this about" not in ctl._next_prompt(ctl.specs["w2"], db.agent("w2"))[0]
     # A fresh or successor agent is given the end of its notes, and told how much was left out.
     (ctl.notes_dir / "w1.md").write_text("old news, long ago. " + "recent: merge, then rebase.")
+    board.post(db, "w1", "general", "@w2 which parser?", kind="question")
     resumed = ctl._kickoff(spec, True)
+    assert f"task #{tid} Fix tokenizer tabs" in resumed and "which parser?" in resumed  # open tasks and asks
     assert "the first 27 characters left out" in resumed and "then rebase." in resumed
     assert "old news" not in resumed
     # Lessons are exported with the run.

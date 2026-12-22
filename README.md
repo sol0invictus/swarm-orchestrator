@@ -269,7 +269,7 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   switched off by leaving it empty). Once per agent and task.
 - **Notes.** A fresh session or a successor is given the end of its notes file in its first prompt,
   up to `session.notes_chars` characters (default 4000, 0 for all), and told how much was cut. Its
-  open tasks and unanswered asks come in the same prompt, as in every turn.
+  claimed tasks and the asks waiting on it or asked by it come with them (the `resume` prompt section).
 - Memory is in the run's database, so it carries over to forks and resumes. `swarm export` writes
   `lessons.jsonl`, and the metrics count `recalls`, `recall_hits`, `lessons` and `lessons_reused`.
 
