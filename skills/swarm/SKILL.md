@@ -29,6 +29,9 @@ command for their client; do not register it yourself:
 
 A config that is wrong is refused with the reason: fix it and start again.
 
+To get a first config from a goal instead of writing it, `plan` writes `swarm.toml` into the folder from
+one model call and starts nothing. Read it, tell the user what it would run, and edit it before `start_run`.
+
 ## While it runs
 
 - `status` first. It shows what needs the operator: questions and blockers addressed to them,
@@ -37,6 +40,11 @@ A config that is wrong is refused with the reason: fix it and start again.
   conversation already settles. The agents treat the operator's word as final, so do not invent it.
 - `read_board` and `agent_log` show what the agents are saying and doing. `tasks`, `submissions` and
   `diff` show the work. `report` has the numbers.
+- `verification` shows whether the merged work was passed and the evidence behind it (command, exit
+  code, output). `incidents` lists what went wrong; with `rule` "stall" it shows agents that held tasks
+  and stopped taking turns. `mods` lists the run's extension points and who provides each.
+- To staff the run: `hire` adds agents from a template, `fire` retires one. Both change what the run
+  costs or loses, so ask the user first.
 - To steer: `say` (use "@name" or "@all" so it reaches them at once), `add_task`, `review`, `decide`,
   `control_agent`.
 - Do not poll in a loop. Check when the user asks, or when you have a reason to. A run finishes on its

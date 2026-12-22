@@ -129,3 +129,43 @@ def test_mcp_tools_operate_runs_through_the_hub_and_a_served_run_directly(make, 
     assert all(t.description for t in tools)
     with pytest.raises(Exception, match="viewing only"):  # a refusal is passed on with its reason
         asyncio.run(m.server().call_tool("say", {"run": "first", "text": "anyone there?"}))
+
+
+def test_mcp_tools_for_verification_plan_staffing_mods_and_incidents(make, tmp_path, monkeypatch, hub_home):
+    from swarm import judge
+
+    cfg, db, ctl = make(IDLE)
+    with serving(cfg, db, ctl):
+        m.http(*m.hub(), "POST", "/api/hub/projects", {"path": str(tmp_path)})
+        assert m.verification("served") == {"verdicts": 0, "failed": 0, "evidence": []}
+        db.x(
+            "INSERT INTO verifications(ts, agent, sha, ok, text, cmd, rc, out) VALUES(1,'v','abc',1,'','true',0,'fine')"
+        )
+        assert m.verification("served")["evidence"][0]["cmd"] == "true"
+
+        assert "claim: open, assigned, auction" in m.mods("served")
+        ctl.incident("quiet", 1, "stall", "task 1")
+        ctl.incident("quiet", 1, "guard", "rm -rf")
+        assert [i["rule"] for i in m.incidents("served")] == ["guard", "stall"]
+        assert [i["rule"] for i in m.incidents("served", "stall")] == ["stall"]
+
+        assert m.hire("served", "quiet", 1)["added"] == ["quiet2"]
+        assert m.fire("served", "quiet2") == "quiet2: retired"
+        assert db.agent("quiet2")["hold"] == "retired"
+
+    asked = {}
+
+    def ask(harness, model, prompt):
+        asked["prompt"] = prompt
+        return {
+            "agents": [{"name": "writer", "count": 1}, {"name": "checker", "can_verify": True}],
+            "tasks": [{"title": "Write it", "body": "x"}],
+        }
+
+    monkeypatch.setattr(judge, "ask", ask)
+    project = tmp_path / "essay"
+    project.mkdir()
+    assert "Nothing has started" in m.plan("an essay on tides", str(project))
+    assert "writer" in (project / "swarm.toml").read_text() and "tides" in asked["prompt"]
+    with pytest.raises(ValueError, match="already exists"):
+        m.plan("again", str(project))
