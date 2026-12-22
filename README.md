@@ -482,9 +482,12 @@ Ordinary tool use is allowed: the system temp dir, the caches of uv, pip and npm
 `PIP_CACHE_DIR`, `npm_config_cache`, `~/.cache/uv`, `~/.cache/pip`, `~/.npm`, `~/Library/Caches/uv` and
 `pip`), and the agent's notes file. A temp dir that holds the worktree itself does not count.
 
-The rules are named choices: `sandbox.guard_rules` lists the ones applied, by default `["writes", "git"]`
+The rules are named choices: `sandbox.guard_rules` lists the ones applied, by default `["writes", "git", "data"]`
 (writes stay inside the worktree and the folders the agent was given; git stays on the agent's own
-branch). A mod adds one with `@mods.guard("name")`, a function `fn(call, roots, cwd)` that gets the
+branch; the run's data folder, with its database and the other agents' worktrees, is neither read nor
+written, except the agent's own worktree and notes). The `data` rule looks at every path a command
+names and at the `file_path` or `path` of a file tool; a path built from a variable gets past it.
+A mod adds one with `@mods.guard("name")`, a function `fn(call, roots, cwd)` that gets the
 tool call Claude Code made (`tool_name`, `tool_input`), the folders the agent may write to and where the
 command runs, and returns the reason to refuse, or `""`. Rules a mod provides are applied by the
 controller, which the agent's hook asks, so they cost one local request per tool call. The hook works from
@@ -634,7 +637,12 @@ uv run python examples/loadtest.py --agents 300 --reviews 1
   read the run's database or the hidden eval if they went looking; tripwires flag that, they do not
   prevent it. For unattended runs on anything sensitive, run the whole thing in a container or VM.
 - Each agent has its own token. It cannot reach operator endpoints, and it stops working when the
-  agent is retired.
+  agent is retired. A token lives only in the agent's environment: the database keeps a hash, and a
+  new token is issued with every turn, so an old one stops working. The operator's token is in
+  `operator.token` next to the database (mode 0600), with only its hash in the database. A run
+  from before this is migrated when it is opened. The hidden eval's scores are only on operator
+  endpoints, and a planted change is left out of an agent's submission list once it is settled. Without a container an agent still runs as you, so the guard's `data` rule is a
+  guardrail against reading the run's folder, not a lock.
 
 ## Worlds: the Academy
 

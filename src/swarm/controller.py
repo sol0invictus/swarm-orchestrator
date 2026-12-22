@@ -122,14 +122,14 @@ class Controller:
         db.x("UPDATE submissions SET status='queued' WHERE status='testing'")
         db.x("UPDATE agents SET state='idle' WHERE state='running'")
 
-        first = db.meta("operator_token") is None
+        first = db.meta("operator_hash") is None
         for template, spec in cfg.initial_agents():
             self._register(template, spec)
         for row in db.q("SELECT name, spec FROM agents WHERE hold!='retired'"):
             self.specs[row["name"]] = AgentSpec(**json.loads(row["spec"]))
         self._worktrees(list(self.specs))
         if first:
-            db.set_meta("operator_token", secrets.token_urlsafe(24))
+            db.set_operator_token(secrets.token_urlsafe(24))
             db.set_meta("started_at", str(time.time()))
             db.set_meta("run_name", cfg.run.name)
             db.set_meta("manifest", json.dumps(self._manifest()))
@@ -199,7 +199,7 @@ class Controller:
             "INSERT INTO agents(name, template, harness, model, lane, token, spec, notify, boss, created) "
             "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET harness=excluded.harness, "
             "model=excluded.model, lane=excluded.lane, spec=excluded.spec, notify=excluded.notify",
-            spec.name, template, spec.harness, spec.model, spec.lane, secrets.token_urlsafe(24),
+            spec.name, template, spec.harness, spec.model, spec.lane, "",
             json.dumps(asdict(spec)), spec.notify or self.cfg.notify.policy, boss or "", time.time(),
         )  # fmt: skip
         if new:
@@ -785,9 +785,11 @@ class Controller:
         ctx = TurnContext(self.git_dir, dirs, lim, self._guarded(spec))
         argv = adapter.argv(spec, prompt, session, resume, ctx)
         more = {k: str(v) for fn in mods.env.each(self.cfg.mods) for k, v in (fn(self, spec) or {}).items()}
+        token = self.db.issue_token(name)  # the agent's alone, for this turn; the database keeps its hash
         env = {
             **os.environ, **more,
-            "SWARM_URL": self.url, "SWARM_TOKEN": row["token"], "SWARM_AGENT": name,
+            "SWARM_URL": self.url, "SWARM_TOKEN": token, "SWARM_AGENT": name,
+            "SWARM_DATA_DIR": str(self.cfg.data_dir),
             "SWARM_GUARD_DIRS": os.pathsep.join(dirs), "SWARM_GUARD_RULES": ",".join(self.cfg.sandbox.guard_rules),
             "SWARM_WORKTREE": str(self.cfg.worktree(name)),
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
@@ -801,7 +803,7 @@ class Controller:
             mounts = [self.cfg.worktree(name), self.git_dir, home, *ctx.extra_dirs]
             argv, env = sandbox.wrap(
                 self.cfg, f"{name}-{turn}", argv, self.cfg.worktree(name), mounts, inside,
-                {"SWARM_TOKEN": row["token"]},
+                {"SWARM_TOKEN": token},
             )  # fmt: skip
         self.db.x("UPDATE agents SET state='running', note='' WHERE name=?", name)
         started = time.time()

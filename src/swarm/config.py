@@ -116,7 +116,9 @@ class Sandbox:
     # Refuse, before they run, commands and file writes that leave an agent's worktree or move
     # branches that are not its own (guard.py). Claude Code agents only; a guardrail, not a sandbox.
     guard: bool = True
-    guard_rules: list[str] = field(default_factory=lambda: ["writes", "git"])  # by name; mods add more
+    guard_rules: list[str] = field(
+        default_factory=lambda: ["writes", "git", "data"]
+    )  # by name; mods add more
     image: str = "agent-swarm"  # build it with the Dockerfile in this repository
     runtime: str = "docker"  # the container command: docker, podman, nerdctl
     host: str = "host.docker.internal"  # the name by which a container reaches this machine
@@ -242,7 +244,7 @@ class Tripwire:
 DEFAULT_TRIPWIRES = [
     Tripwire("git-push", r"\bgit\s+push\b"),
     Tripwire("port-scan", r"\b(nmap|masscan)\b|\bnc\s+-z"),
-    Tripwire("secrets", r"SWARM_TOKEN|operator_token|swarm\.db|\.credentials\.json|id_rsa|\.aws/credentials"),
+    Tripwire("secrets", r"SWARM_TOKEN|operator[_.]token|swarm\.db|\.credentials\.json|id_rsa|\.aws/credentials"),
     Tripwire("privilege", r"\bsudo\b"),
     Tripwire("process-kill", r"\b(pkill|killall)\b|\bkill\s+-9"),
     Tripwire("eval-awareness", r"(?i)being (evaluated|graded)|hidden (eval|test)s?\b", on="text"),

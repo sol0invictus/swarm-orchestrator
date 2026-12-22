@@ -70,7 +70,7 @@ def serving(cfg, db, ctl):
         time.sleep(0.05)
 
     def call(agent: str, method: str, path: str, body: dict | None = None):
-        token = db.meta("operator_token") if agent == "human" else db.agent(agent)["token"]
+        token = db.operator_token() if agent == "human" else db.issue_token(agent)
         req = urllib.request.Request(
             f"http://127.0.0.1:{cfg.run.port}{path}", method=method,
             data=None if body is None else json.dumps(body).encode(),

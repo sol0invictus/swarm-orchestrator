@@ -49,7 +49,7 @@ def test_the_guard_is_on_by_default_and_its_rules_are_chosen(make, tmp_path, mon
         load(tmp_path / "swarm.toml", {"sandbox.guard_rules": ["nope"]})
     env = {**os.environ, "SWARM_GUARD_RULES": "writes,git,no-secrets", "SWARM_WORKTREE": str(wt)}
     with serving(cfg, db, ctl):
-        env |= {"SWARM_URL": ctl.url, "SWARM_TOKEN": db.agent("w")["token"], "SWARM_AGENT": "w"}
+        env |= {"SWARM_URL": ctl.url, "SWARM_TOKEN": db.issue_token("w"), "SWARM_AGENT": "w"}
         for command, code in (("cat secret.txt", 2), ("cat notes.txt", 0)):
             call = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
             r = subprocess.run(
