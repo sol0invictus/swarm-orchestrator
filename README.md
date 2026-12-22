@@ -331,7 +331,7 @@ is posted to the swarm, and the next merge needs a new verdict. A swarm that goe
 pass finishes with the reason `unverified`.
 
 **Code version.** At every start the run records which orchestrator code runs it (package version and,
-in a checkout, the git commit); `swarm status`-style answers show it as `code_version`, and a resume on
+in a checkout, the git commit); the MCP `status` shows it as `code_version`, and a resume on
 different code posts a notice in #general.
 
 **Running out of time.** With `limits.max_run_minutes` and `limits.warn_minutes` set, everyone is
