@@ -1,6 +1,6 @@
 import time
 
-from conftest import HEAD, NEVER, WORKERS, run_to_finish, serving
+from conftest import HEAD, NEVER, WORKERS, run_to_finish, serving, wait_for
 
 from swarm import board, mods
 from swarm.harness import Parsed
@@ -187,17 +187,16 @@ def test_votes_can_hire_and_an_exhausted_agent_gets_a_successor(make):
     db.x("INSERT INTO tasks(title, status, owner, created) VALUES('long job', 'claimed', 'w1', 1)")
     (ctl.notes_dir / "w1.md").write_text("half way through the long job\n")
     with serving(cfg, db, ctl) as (call, _):
-        deadline = time.time() + 60
-        while time.time() < deadline and not (
-            db.agent("w1")["hold"] == "retired" and db.val("SELECT owner FROM tasks WHERE id=1") != "w1"
-        ):
-            time.sleep(0.2)  # w1 is out of turns and retired, and a successor has its task
+        # w1 is out of turns and retired, and a successor has its task
+        wait_for(
+            lambda: (
+                db.agent("w1")["hold"] == "retired" and db.val("SELECT owner FROM tasks WHERE id=1") != "w1"
+            )
+        )
         asked = call("w2", "POST", "/api/hire", {"template": "w"})[1]["decision"]
         for voter in ("w2", "w3"):
             call(voter, "POST", f"/api/decisions/{asked}/vote", {"choice": 1})
-        deadline = time.time() + 60
-        while time.time() < deadline and not (db.agent("w4") and db.agent("w5")):
-            time.sleep(0.2)
+        wait_for(lambda: db.agent("w4") and db.agent("w5"))
     # w1 ran its one turn with a task in hand, so a new agent took over its task and notes. The vote hired the other.
     heir = db.val("SELECT owner FROM tasks WHERE id=1")
     hired = ({"w4", "w5"} - {heir}).pop()

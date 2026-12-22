@@ -126,3 +126,17 @@ def test_scripted_agents_vote_then_bid_for_the_work(make):
     assert db.val("SELECT COUNT(DISTINCT owner) FROM tasks") == 2  # the busy winner loses the second one
     s = compute(db)["summary"]
     assert (s["auctions"], s["mean_bids_per_auction"], s["turn_failure_rate"]) == (2, 3, 0)
+
+
+def test_a_round_does_not_wait_for_a_voter_who_can_no_longer_vote(make):
+    from swarm import protocols
+
+    cfg, db, _ = make(NEVER + WORKERS.format(n=3))
+    d = protocols.open_decision(db, cfg, "w1", "Go?", ["yes", "no"])
+    assert (
+        protocols.vote(db, cfg, "w1", d, 1, "") == "open"
+        and protocols.vote(db, cfg, "w2", d, 1, "") == "open"
+    )
+    db.x("UPDATE agents SET state='exhausted' WHERE name='w3'")  # w3 ran out of turns after the others voted
+    protocols.tick(db, cfg)
+    assert db.one("SELECT status, outcome FROM decisions") == {"status": "decided", "outcome": 1}

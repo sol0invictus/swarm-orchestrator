@@ -320,10 +320,11 @@ def _award(db: DB, cfg: Config, winner) -> None:
 
 
 def tick(db: DB, cfg: Config) -> None:
-    """Called about once a second: close decision rounds that ran out of time, and hand out tasks."""
+    """Called about once a second: close decision rounds that ran out of time or that only wait for voters
+    who can no longer vote (retired, out of turns), and hand out tasks."""
     late = time.time() - cfg.decide.round_minutes * 60
-    for r in db.q("SELECT id FROM decisions WHERE status='open' AND round_started<?", late):
-        _advance(db, _row(db, r["id"]), timed_out=True)
+    for r in db.q("SELECT id, round_started FROM decisions WHERE status='open'"):
+        _advance(db, _row(db, r["id"]), timed_out=r["round_started"] < late)
     mods.claim.get(cfg.org.claim).tick(db, cfg)
 
 
