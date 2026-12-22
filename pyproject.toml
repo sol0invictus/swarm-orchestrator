@@ -20,7 +20,11 @@ build-backend = "hatchling.build"
 packages = ["src/swarm"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = [
+    "pytest>=8",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.6",
+]
 
 [tool.ruff]
 line-length = 110
@@ -33,3 +37,4 @@ extend-immutable-calls = ["fastapi.Body", "fastapi.Depends", "fastapi.Header"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-n 4"

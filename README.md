@@ -358,6 +358,9 @@ told that many minutes before the end to land what they have and start nothing n
 off) is reported once, as a `stall` incident and to its manager, or on the board if it has none.
 What to do about it is left to them.
 
+**Polling.** The merge queue, the watch loop and idle agents look for work every `limits.poll_seconds` (1;
+idle agents wait twice that). The test suite sets 0.2, which is most of why it is fast.
+
 **Overlaps.** Conflicts are cheaper to avoid than to merge. About every `limits.overlap_seconds` (15)
 the swarm compares the files each live agent has changed against the integration branch, committed
 or not, and when two agents have changed the same file it tells both, naming the other agent and
@@ -726,7 +729,7 @@ Where it goes: the database is not the limit. At 300 agents the lock on the one 
 appeared, so there was nothing to batch or index. The event loop was about 85% idle. The time is the serial
 merge queue (about 2 s per submission, mostly `git` processes) and the processes the agents start; the tail
 of the API times is `git` calls in request handlers (a submit starts four) queueing behind each other on a
-busy machine. A load test of 40 agents is part of the
+busy machine. A load test of 20 agents is part of the
 test suite (`tests/test_load.py`).
 
 The dashboard's Project tab shows what is being built: the goal, a map of every file on the integration branch sized by lines and colored by the lane that built it, the most changed files with their conflicts, and the merge log; click a file to read it and see who changed it. Its Replay tab redraws the whole run for any moment: drag or play the clock to watch who reviews and messages whom, every agent's turns, the task wall and where submissions went (Focus hides the board to give it the full window). Its Report button shows the same report as `swarm report`, live. With real agents the limits are your provider's rate limits, your
@@ -895,7 +898,7 @@ Only use mods and configs you trust.
 ## Development
 
 ```bash
-uv run pytest -q        # scripted agents only; no model calls
+uv run pytest -q        # scripted agents only; no model calls; runs on 4 workers (pytest-xdist), `-n 0` for one
 uv run ruff check . && uv run ruff format --check .
 ```
 

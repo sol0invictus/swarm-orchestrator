@@ -784,7 +784,7 @@ class Controller:
                         self.db.x(
                             "UPDATE agents SET state=?, note=? WHERE name=?", state, why or row["note"], name
                         )
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(2 * self.cfg.limits.poll_seconds)
                     continue
                 self.waiting.add(name)  # about to run: not quiescent while queued for a slot
                 try:
@@ -1209,7 +1209,7 @@ class Controller:
                 raise
             except Exception:
                 log.exception("watch loop")
-            await asyncio.sleep(1)
+            await asyncio.sleep(self.cfg.limits.poll_seconds)
 
 
 # ---- when a run is finished ------------------------------------------------------------

@@ -49,7 +49,7 @@ def make(tmp_path):
         (tmp_path / "swarm.toml").write_text(
             toml.replace("{dir}", str(tmp_path)).replace("{port}", str(free_port()))
         )
-        cfg = load(tmp_path / "swarm.toml")
+        cfg = load(tmp_path / "swarm.toml", {"limits.poll_seconds": 0.2})
         cfg.data_dir.mkdir(parents=True)
         db = DB(cfg.data_dir / "swarm.db")
         ctl = Controller(cfg, db)
