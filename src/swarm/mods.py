@@ -96,7 +96,7 @@ EVENTS = {
     "agent_left": "ctl, agent, by, why",
     "incident": "ctl, agent, rule, excerpt; a tripwire, a loop, a stall, a refused tool call",
     "setting": "ctl, key, was, now; the operator changed a limit of the running run",
-    "overlap": "ctl, path, agents; two agents have changed the same file, told once per pair and file",
+    "overlap": "ctl, paths, agents; two agents with tasks have changed the same files, told once per pair and tasks",
 }
 # What an agent can do that a rule may refuse or change, with what the rule is told about it. Rules are not
 # asked about the operator.

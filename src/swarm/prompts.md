@@ -174,7 +174,7 @@ Whoever owns the part that is wrong: fix it and submit again. Add a task for it 
 
 ## overlap
 
-You and {{other}} ({{tasks}}) have both changed {{path}}. Agree who does what there before you submit, so the merge does not conflict: `swarm dm {{other}} "..."`.
+You and {{other}} ({{tasks}}) have both changed {{paths}}. Agree who does what there before you submit, so the merge does not conflict: `swarm dm {{other}} "..."`.
 
 ## stall
 
