@@ -16,7 +16,7 @@ Named choices, picked in the config by name:
     @mods.review_by("senior")         fn(tree, author, reviewers) -> list     org.review_by
     @mods.notify("digest")            fn(agent, author, channel, direct) -> bool   notify.policy
     @mods.sandbox("bwrap")            fn like sandbox.docker                  sandbox.kind
-    @mods.gate("lint")                async fn(mq, start, subs) -> why or ""  merge.checks
+    @mods.gate("lint")                async fn(mq, start, subs) -> why or ""  merge.checks, merge.steps
     @mods.hire("seniors", vote=False) fn(ctl, me) -> why me may not hire, or ""   org.hire
     @mods.fire("peers", whom="...")   fn(ctl, me) -> the agents me may retire     org.fire
                                       (vote=True puts a hire or a retirement to the swarm first)
@@ -66,6 +66,7 @@ BUILT_IN = (
     "sandbox",
     "controller",
     "upkeep",
+    "mergeq",
 )  # modules that register parts
 EVENTS = {
     "run_start": "ctl",
@@ -175,7 +176,7 @@ assign = Registry("[org] assign")
 review_by = Registry("[org] review_by")
 notify = Registry("notify policy")
 sandbox = Registry("[sandbox] kind")
-gate = Registry("[merge] checks")
+gate = Registry("[merge] steps")
 hire = Registry("[org] hire")
 fire = Registry("[org] fire")
 voters = Registry("[decide] voters")
