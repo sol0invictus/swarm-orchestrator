@@ -2,7 +2,7 @@
 
 Operator:  plan, go, serve, run, hub, mcp, mods, status, report, export, checkpoints, fork, study, judge
 Agents:    read, post, dm, reply, accept, decline, digest, recall, fact, facts, search, agents, record,
-           org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, reviews, diff,
+           org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, withdraw, reviews, diff,
            approve, reject, verify   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
 """
 
@@ -279,7 +279,11 @@ def main() -> None:
     p = sub.add_parser("fire", help="retire an agent, where the run lets you")
     p.add_argument("agent")
     p.add_argument("why")
-    sub.add_parser("submit", help="send your branch to the merge queue").add_argument("title")
+    p = sub.add_parser("submit", help="send your branch to the merge queue")
+    p.add_argument("title")
+    p.add_argument("--task", type=int, default=0, help="the task this is for")
+    p.add_argument("--from", dest="ref", default="", help="a branch or commit with only that task's work")
+    sub.add_parser("withdraw", help="take back your submission while it waits").add_argument("id", type=int)
     sub.add_parser("reviews", help="submissions waiting for review")
     sub.add_parser("diff", help="show a submission's changes").add_argument("id", type=int)
     for name in ("approve", "reject"):
@@ -567,13 +571,16 @@ def main() -> None:
         api("POST", f"/api/tasks/{a.id}/done", {"result": a.result})
         print(f"task {a.id}: done")
     elif a.cmd == "submit":
-        r = api("POST", "/api/submit", {"title": a.title})
+        r = api("POST", "/api/submit", {"title": a.title, "task": a.task, "ref": a.ref})
         print(
             f"submission {r['id']} is {r['status'].replace('_', ' ')}: commit {r['sha'][:10]}, no later commits. "
             "You will be told the result."
         )
         if r["warning"]:
             print(f"warning: {r['warning']}")
+    elif a.cmd == "withdraw":
+        api("POST", f"/api/submissions/{a.id}/withdraw")
+        print(f"submission {a.id} withdrawn")
     elif a.cmd == "reviews":
         rows = api("GET", "/api/submissions?status=in_review")
         for s in rows:

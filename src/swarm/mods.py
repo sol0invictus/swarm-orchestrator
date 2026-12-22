@@ -82,6 +82,7 @@ EVENTS = {
     "task_claimed": "ctl, task; taken, assigned or won",
     "task_done": "ctl, task",
     "submitted": "ctl, submission",
+    "withdrawn": "ctl, submission",
     "reviewed": "ctl, submission, reviewer, approve",
     "merged": "ctl, submission",
     "rejected": "ctl, submission",

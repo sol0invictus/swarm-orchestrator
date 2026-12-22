@@ -287,6 +287,9 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         ):
             raise SwarmError(f"task {task_id} is {t['status']} (owner: {t['owner'] or 'none'})")
         unblocked(t)
+        held = db.val("SELECT COUNT(*) FROM tasks WHERE status='claimed' AND owner=?", to)
+        if cfg.limits.max_claimed_tasks and me != "human" and held >= cfg.limits.max_claimed_tasks:
+            raise SwarmError(f"{to} already holds {held} claimed task(s), the most they may hold")
         to = ctl.may("assign", me, task=t, to=to)["to"]
         db.x(
             "UPDATE tasks SET status='claimed', owner=?, assigned_by=?, claimed=? WHERE id=?",
@@ -426,7 +429,12 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if me == "human":
             raise SwarmError("only agents submit branches")
         title = ctl.may("submit", me, title=body.get("title", ""))["title"]
-        return mq.submit(me, title)
+        return mq.submit(me, title, int(body.get("task") or 0), str(body.get("ref") or ""))
+
+    @app.post("/api/submissions/{sub_id}/withdraw")
+    def withdraw(sub_id: int, me: str = Depends(who)):
+        mq.withdraw(me, sub_id)
+        return {"result": "withdrawn"}
 
     @app.get("/api/submissions")
     def submissions(status: str = "", _: str = Depends(who)):

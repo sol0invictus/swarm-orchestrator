@@ -148,10 +148,13 @@ class MergeQueue:
     def _after_review(self) -> str:
         return "awaiting_approval" if self.cfg.merge.require_approval else "queued"
 
-    def submit(self, agent: str, title: str) -> dict:
+    def submit(self, agent: str, title: str, task: int = 0, ref: str = "") -> dict:
+        """Queue a branch (the author's own, or `ref`: a branch or commit holding one task's work)."""
         cfg, m = self.cfg, self.cfg.merge
-        branch, integ = cfg.branch(agent), cfg.integration_branch
-        sha = git(cfg.run.repo, "rev-parse", branch)
+        branch, integ = ref or cfg.branch(agent), cfg.integration_branch
+        sha = git(cfg.run.repo, "rev-parse", "--verify", f"{branch}^{{commit}}")
+        if task and not self.db.one("SELECT 1 FROM tasks WHERE id=? AND owner=?", task, agent):
+            raise SwarmError(f"task {task} is not yours")
         if git(cfg.run.repo, "rev-list", "--count", f"{integ}..{branch}") == "0":
             raise SwarmError(f"your branch has no commits beyond {integ}. Commit your work first.")
         marks = ",".join("?" * len(PENDING))
@@ -167,8 +170,8 @@ class MergeQueue:
         status = "in_review" if reviewers else self._after_review()
         files = git(cfg.run.repo, "diff", "--name-only", f"{integ}...{sha}", check=False)
         sid = self.db.x(
-            "INSERT INTO submissions(ts, agent, branch, sha, title, status, files) VALUES(?,?,?,?,?,?,?)",
-            time.time(), agent, branch, sha, title, status, files,
+            "INSERT INTO submissions(ts, agent, branch, sha, title, status, files, task) VALUES(?,?,?,?,?,?,?,?)",
+            time.time(), agent, branch, sha, title, status, files, task,
         )[0]  # fmt: skip
         if reviewers:
             self._ask_review(sid, agent, title, reviewers)
@@ -176,7 +179,7 @@ class MergeQueue:
             if m.plants and real % m.plant_every == 0:
                 self._plant()
         self.db.emit("submitted", submission=self.db.one("SELECT * FROM submissions WHERE id=?", sid))
-        dirty = git(cfg.worktree(agent), "status", "--porcelain", check=False)
+        dirty = git(cfg.worktree(agent), "status", "--porcelain", check=False) if not ref else ""
         return {
             "id": sid, "status": status, "sha": sha,
             "warning": "uncommitted changes in your worktree were NOT included" if dirty else "",
@@ -270,6 +273,25 @@ class MergeQueue:
             self.db.x("UPDATE submissions SET status=? WHERE id=?", self._after_review(), sub_id)
             return "approved"
         return f"recorded ({have} of {need} approvals)"
+
+    def withdraw(self, agent: str, sub_id: int) -> None:
+        """The author takes back a submission that is not being merged yet. It is not a rejection."""
+        sub = self.db.one("SELECT * FROM submissions WHERE id=? AND agent=? AND plant=0", sub_id, agent)
+        if not sub:
+            raise SwarmError(f"you have no submission {sub_id}")
+        if sub["status"] not in ("in_review", "awaiting_approval", "queued"):
+            raise SwarmError(f"submission {sub_id} is {sub['status']}; only one waiting can be withdrawn")
+        self.db.x(
+            "UPDATE submissions SET status='withdrawn', reason='withdrawn', finished=? WHERE id=?",
+            time.time(), sub_id,
+        )  # fmt: skip
+        board.post(
+            self.db,
+            "merge-bot",
+            "reviews",
+            f"Submission {sub_id} ({sub['title']}) was withdrawn by {agent}: no review needed.",
+        )
+        self.db.emit("withdrawn", submission={**sub, "status": "withdrawn"})
 
     def operator_review(self, sub_id: int, approve: bool, reason: str = "") -> None:
         sub = self.db.one("SELECT * FROM submissions WHERE id=? AND status='awaiting_approval'", sub_id)

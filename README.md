@@ -278,6 +278,14 @@ to workers (`examples/planner-workers.toml`).
    after every gate step has passed, so it never points at refused work. The queue merges the
    commit that was submitted (`swarm submit` prints it), not later commits of the branch.
 
+`swarm withdraw <id>` takes back the author's own submission while it waits (in review, awaiting
+approval or queued): its status is `withdrawn`, the reviewers are told in `#reviews`, and it counts
+neither as a rejection nor in a track record. To have several submissions open (up to
+`limits.max_open_submissions`), keep each task's commits on a branch of its own (`git branch <name>
+<sha>` makes one without switching) and run `swarm submit "<title>" --task <id> --from <branch or
+commit>`: the queue merges that commit instead of the agent's branch. `--task` must be a task the
+agent holds.
+
 With `batch_size > 1` several submissions are merged and gated together, and retried one by one
 only when the batch fails.
 
@@ -504,7 +512,7 @@ Each of these is a config key, so each can be a study variant.
 | How strict should the gate be | `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
-| Can one agent hoard the work | `limits.max_claimed_tasks` |
+| Can one agent hoard the work | `limits.max_claimed_tasks` (claims and assignments) |
 | One long session or fresh contexts | `session.fresh_every`, `session.notes` |
 | Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
 | What agents are told | `run.prompts` |
@@ -705,7 +713,7 @@ of the run load them again.
 
 | Decorator | What it does |
 |---|---|
-| `@mods.on("<event>")` | Reacts to something that happened: `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_added`, `task_claimed`, `task_done`, `submitted`, `reviewed`, `merged`, `rejected`, `verified`, `decided`, `agent_joined`, `agent_left`, `incident`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
+| `@mods.on("<event>")` | Reacts to something that happened: `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_added`, `task_claimed`, `task_done`, `submitted`, `withdrawn`, `reviewed`, `merged`, `rejected`, `verified`, `decided`, `agent_joined`, `agent_left`, `incident`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
 | `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given, or changes it by returning a dict of replacement values for its arguments (reroute a post, lower a bid); later rules see the change and it is recorded as a `rule` event: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
 | `@mods.kickoff`, `@mods.each_turn` | Add text to an agent's instructions, or to every turn's prompt |
 | `@mods.prompt` | Rewrites the whole prompt of a turn before it is sent |

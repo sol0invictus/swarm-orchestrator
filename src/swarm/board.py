@@ -92,7 +92,9 @@ def related(db: DB, body: str) -> set[str]:
     out = {owner(db, "task", t) for t in TASK.findall(body)}
     words = {w for w in PATH.findall(body) if "/" in w or "." in w}
     if words:
-        rows = db.q("SELECT DISTINCT agent, files FROM submissions WHERE status!='rejected' AND plant=0")
+        rows = db.q(
+            "SELECT DISTINCT agent, files FROM submissions WHERE status NOT IN ('rejected', 'withdrawn') AND plant=0"
+        )
         out |= {r["agent"] for r in rows if words & set(r["files"].split())}
     return out - {""}
 
