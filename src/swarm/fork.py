@@ -102,7 +102,8 @@ def _rewrite(db: DB, cfg: Config, old: dict, point: dict, src: Path, overrides: 
     db.x("UPDATE agents SET session_id='', session_turns=0, sess_in=0, sess_out=0, sess_usd=0, state='idle'")
     db.x("UPDATE submissions SET branch=replace(branch, ?, ?)", f"swarm/{was}/", f"swarm/{cfg.run.name}/")
     db.set_meta("run_name", cfg.run.name)
-    db.set_meta("operator_token", secrets.token_urlsafe(24))
+    db.set_operator_token(secrets.token_urlsafe(24))
+    db.x("UPDATE agents SET token=''")
     db.set_meta("manifest", json.dumps({**old, "config": cfg.effective}))
     origin = {"run": was, "data_dir": str(src), "checkpoint": point["id"], "minute": point["minute"]}
     db.set_meta("forked_from", json.dumps({**origin, "overrides": overrides}))

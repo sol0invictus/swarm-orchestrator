@@ -347,14 +347,17 @@ of the sections a run used, so the instructions can be a study variable like any
 harness's own error lines (its error events and what it prints outside its event stream, never the
 agent's tool output or text) and tells three kinds apart. *Login expired or not signed in* ("run /login",
 401, `codex login`...) pauses every agent at once, with the reason on each, an `incident` named
-`login` and a post to `#general`; sign in again and `swarm resume all`. *Rate limit, usage limit or
-overloaded* (429, 529, "usage limit reached", ...) is not the agent's failure and does not count
+`login` and a post to `#general`; sign in again and `swarm resume all`. *Rate limit, usage limit,
+overloaded or API unreachable* (429, 529, "usage limit reached", ENOTFOUND, connection refused or
+reset, ...) is not the agent's failure and does not count
 toward the pause: the agent waits for the reset when the output gives one as an epoch time
 (`limit reached|<epoch>`) or a duration ("try again in 3 hours 20 minutes"), otherwise 30 s, 60 s,
 120 s and so on up to 15 minutes, and no agent starts a turn until then, since the limit is the
 account's. Each is a `rate-limit` incident. A reset given as a clock time ("resets 3pm") is not
 parsed; the growing waits apply. *Anything else* is retried after 20 seconds, then 60; after three
-failures in a row the agent is paused with the error on its row. A turn that
+failures in a row the agent is paused with the error on its row. A run does not finish as
+`unverified` while an agent is held by a login expiry or three failed turns: it waits for you to fix
+the cause and `swarm resume`. A turn that
 makes the very same tool call `limits.max_repeats` times (25; 0 turns it off) is stopped as a loop,
 logged as a `loop` incident, and counts as a failed turn.
 
@@ -482,9 +485,12 @@ Ordinary tool use is allowed: the system temp dir, the caches of uv, pip and npm
 `PIP_CACHE_DIR`, `npm_config_cache`, `~/.cache/uv`, `~/.cache/pip`, `~/.npm`, `~/Library/Caches/uv` and
 `pip`), and the agent's notes file. A temp dir that holds the worktree itself does not count.
 
-The rules are named choices: `sandbox.guard_rules` lists the ones applied, by default `["writes", "git"]`
+The rules are named choices: `sandbox.guard_rules` lists the ones applied, by default `["writes", "git", "data"]`
 (writes stay inside the worktree and the folders the agent was given; git stays on the agent's own
-branch). A mod adds one with `@mods.guard("name")`, a function `fn(call, roots, cwd)` that gets the
+branch; the run's data folder, with its database and the other agents' worktrees, is neither read nor
+written, except the agent's own worktree and notes). The `data` rule looks at every path a command
+names and at the `file_path` or `path` of a file tool; a path built from a variable gets past it.
+A mod adds one with `@mods.guard("name")`, a function `fn(call, roots, cwd)` that gets the
 tool call Claude Code made (`tool_name`, `tool_input`), the folders the agent may write to and where the
 command runs, and returns the reason to refuse, or `""`. Rules a mod provides are applied by the
 controller, which the agent's hook asks, so they cost one local request per tool call. The hook works from
@@ -636,7 +642,12 @@ uv run python examples/loadtest.py --agents 300 --reviews 1
   read the run's database or the hidden eval if they went looking; tripwires flag that, they do not
   prevent it. For unattended runs on anything sensitive, run the whole thing in a container or VM.
 - Each agent has its own token. It cannot reach operator endpoints, and it stops working when the
-  agent is retired.
+  agent is retired. A token lives only in the agent's environment: the database keeps a hash, and a
+  new token is issued whenever the run starts or resumes, so an old one stops working. The operator's token is in
+  `operator.token` next to the database (mode 0600), with only its hash in the database. A run
+  from before this is migrated when it is opened. The hidden eval's scores are only on operator
+  endpoints, and a planted change is left out of an agent's submission list once it is settled. Without a container an agent still runs as you, so the guard's `data` rule is a
+  guardrail against reading the run's folder, not a lock.
 
 ## Worlds: the Academy
 

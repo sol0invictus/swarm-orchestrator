@@ -1,5 +1,8 @@
 """SQLite store. One file per run holds the board, tasks, merge queue, agent state, traces and metrics."""
 
+import hashlib
+import os
+import secrets
 import sqlite3
 import threading
 from pathlib import Path
@@ -113,6 +116,13 @@ ADDED = [
 ]
 
 
+OPERATOR_FILE = "operator.token"
+
+
+def digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 class DB:
     mods: tuple[str, ...] | None = None  # the run's mods, once known (mods.of)
 
@@ -121,6 +131,7 @@ class DB:
         as in a report on a finished run, nobody is listening."""
 
     def __init__(self, path: Path | str):
+        self.path = Path(path)
         self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
@@ -132,6 +143,7 @@ class DB:
                 self._conn.execute(f"ALTER TABLE {column}")
             except sqlite3.OperationalError:  # the column is already there
                 pass
+        self._protect_tokens()
 
     def q(self, sql: str, *args) -> list[dict]:
         with self._lock:
@@ -169,6 +181,37 @@ class DB:
             "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             key, value,
         )  # fmt: skip
+
+    def _protect_tokens(self) -> None:
+        """Runs from before tokens were hashed hold raw ones: move the operator's to its file, keep only
+        hashes, and drop the agents' (they get a new one with every turn)."""
+        if raw := self.meta("operator_token"):
+            self.set_operator_token(raw)
+            self.x("DELETE FROM meta WHERE key='operator_token'")
+        self.x("UPDATE agents SET token='' WHERE length(token)!=64")
+
+    def operator_token(self) -> str:
+        """The operator's token, which lives in a file only its owner can read, next to the database."""
+        return (self.path.parent / OPERATOR_FILE).read_text().strip()
+
+    def set_operator_token(self, token: str) -> None:
+        file = self.path.parent / OPERATOR_FILE
+        file.unlink(missing_ok=True)
+        fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(token + "\n")
+        self.set_meta("operator_hash", digest(token))
+
+    def issue_token(self, agent: str) -> str:
+        """A new token for the agent's next turn. Only its hash is kept, so the database cannot give it away."""
+        token = secrets.token_urlsafe(24)
+        self.x("UPDATE agents SET token=? WHERE name=?", digest(token), agent)
+        return token
+
+    def whose(self, token: str) -> str | None:
+        """The name of the agent this token belongs to, or None."""
+        row = self.one("SELECT name FROM agents WHERE token=? AND hold!='retired'", digest(token))
+        return row["name"] if token and row else None
 
     def agent(self, name: str) -> dict | None:
         return self.one("SELECT * FROM agents WHERE name=?", name)
