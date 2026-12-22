@@ -1904,3 +1904,45 @@ def test_a_mod_shapes_prompts_wakes_agents_sets_their_environment_and_keeps_a_ru
         thread.join(30)
     assert db.meta("finish_reason") == "quiescent"
     assert (cfg.worktree("w") / "colour.txt").read_text() == "blue-w\n"
+
+
+INDEPENDENT = """
+[org]
+review_by = "independent"
+[[agents]]
+name = "a"
+harness = "command"
+command = "true"
+model = "m1"
+[[agents]]
+name = "b"
+harness = "command"
+command = "true"
+model = "m1"
+[[agents]]
+name = "c"
+harness = "command"
+command = "true"
+model = "m2"
+"""
+
+
+def test_independent_review_prefers_another_model_and_measures_it(make):
+    _, db, ctl = make(NEVER + INDEPENDENT)
+    assert ctl.mq._reviewers("a") == ["c"]  # another model first
+    assert sorted(ctl.mq._reviewers("c")) == ["a", "b"]
+    db.x("UPDATE agents SET hold='paused' WHERE name='c'")  # nobody on another model is left
+    assert ctl.mq._reviewers("a") == ["b"]
+    db.x(
+        "INSERT INTO submissions(ts, agent, branch, sha, title, status) VALUES(1,'a','x','y','t','in_review')"
+    )
+    for who in ("b", "c"):
+        db.x("INSERT INTO reviews(ts, sub, reviewer, verdict, comment) VALUES(2,1,?,'approve','ok')", who)
+    assert compute(db)["summary"]["review_other_model_share"] == 0.5
+
+
+def test_independent_review_falls_back_to_outside_the_authors_team(make):
+    _, db, ctl = make(NEVER + INDEPENDENT.replace('model = "m2"', 'model = "m1"'))
+    db.x("UPDATE agents SET boss='lead' WHERE name IN ('a', 'b')")  # c is outside the team of a and b
+    assert ctl.mq._reviewers("a") == ["c"]
+    assert ctl.mq._reviewers("c") == ["a", "b"]

@@ -85,15 +85,22 @@ mods.assign("subtree", whom="anyone below you")(subtree)
 mods.assign("anyone", whom="any agent")(lambda t, me: set(t) - {me})
 
 
-# A review mode narrows who reviews an author's work: fn(tree, author, reviewers) -> those to ask.
-# If none of them can review, anyone may.
-mods.review_by("anyone")(lambda t, author, names: names)
-mods.review_by("team")(lambda t, author, names: team(t, author))
+# A review mode narrows who reviews an author's work: fn(tree, author, reviewers, models) -> those to ask.
+# `models` maps each agent to its (harness, model). If none of them can review, anyone may.
+mods.review_by("anyone")(lambda t, author, names, models: names)
+mods.review_by("team")(lambda t, author, names, models: team(t, author))
 
 
 @mods.review_by("manager")
-def _manager(t: dict[str, str], author: str, names: list[str]) -> list[str]:
+def _manager(t: dict[str, str], author: str, names: list[str], models: dict) -> list[str]:
     return [b for b in chain(t, author) if b in names][:1]
+
+
+@mods.review_by("independent")
+def _independent(t: dict[str, str], author: str, names: list[str], models: dict) -> list[str]:
+    """Reviewers on another model or harness than the author, else outside the author's team, else anyone."""
+    other = [n for n in names if models[n] != models[author]]
+    return other or [n for n in names if n not in team(t, author)] or names
 
 
 def links(db: DB) -> list[dict]:

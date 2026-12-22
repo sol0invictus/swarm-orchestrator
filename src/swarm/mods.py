@@ -13,7 +13,7 @@ Named choices, picked in the config by name:
     @mods.stop_when("score-reached")  fn(ctl) -> reason or ""                 run.stop_when
     @mods.comms("pairs", who="...")   fn(tree, agent) -> (reach, channels)    org.comms
     @mods.assign("peers", whom="...") fn(tree, agent) -> set of agents        org.assign
-    @mods.review_by("senior")         fn(tree, author, reviewers) -> list     org.review_by
+    @mods.review_by("senior")         fn(tree, author, reviewers, models) -> list  org.review_by
     @mods.notify("digest")            fn(agent, author, channel, direct) -> bool   notify.policy
     @mods.sandbox("bwrap")            fn like sandbox.docker                  sandbox.kind
     @mods.gate("lint")                async fn(mq, start, subs) -> why or ""  merge.checks
