@@ -182,16 +182,23 @@ def main() -> None:
     p = sub.add_parser("study", help="run or report a study (variants x repeats)")
     p.add_argument("action", choices=["run", "report"])
     p.add_argument("study")
-    p = sub.add_parser("plan", help="propose a team and tasks for a goal, as a config to read and then start")
-    p.add_argument("goal")
-    p.add_argument("--out", default="swarm.toml", help="where to write the config (default: swarm.toml)")
-    p.add_argument("--repo", default=".", help="the workspace, relative to the config (default: its folder)")
-    p.add_argument(
-        "--harness", default="claude", choices=["claude", "codex"], help="plans, and runs the agents"
-    )
-    p.add_argument("--model", default="")
-    p.add_argument("--agents", type=int, default=6, help="the most agents to propose")
-    p.add_argument("--max-turns", type=int, default=20, help="each agent's turn budget")
+    for name, text in (
+        ("plan", "propose a team and tasks for a goal, as a config to read and then start"),
+        ("go", "plan for a goal, show the team, tasks and limits, and on a yes serve it"),
+    ):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("goal")
+        p.add_argument("--out", default="swarm.toml", help="where to write the config (default: swarm.toml)")
+        p.add_argument(
+            "--repo", default=".", help="the workspace, relative to the config (default: its folder)"
+        )
+        p.add_argument(
+            "--harness", default="claude", choices=["claude", "codex"], help="plans, and runs the agents"
+        )
+        p.add_argument("--model", default="")
+        p.add_argument("--agents", type=int, default=6, help="the most agents to propose")
+        p.add_argument("--max-turns", type=int, default=20, help="each agent's turn budget")
+    sub.choices["go"].add_argument("--yes", action="store_true", help="start without asking")
     p = sub.add_parser("judge", help="label a finished run's traces with an LLM judge")
     p.add_argument("target")
     p.add_argument("--rubric", default="mast", help="mast, approaches, or a path to a rubric TOML")
@@ -360,13 +367,18 @@ def main() -> None:
             run_study(a.study) if a.action == "run" else print(report_study(a.study))
         except ValueError as e:
             sys.exit(f"swarm: {e}")
-    elif a.cmd == "plan":
+    elif a.cmd in ("plan", "go"):
         from .plan import propose
 
         try:
             print(propose(a.goal, Path(a.out), a.repo, a.harness, a.model, a.agents, a.max_turns))
         except (ValueError, OSError) as e:
             sys.exit(f"swarm: {e}")
+        if a.cmd == "go":
+            print(Path(a.out).read_text())
+            if not a.yes and input("Start this? [y/N] ").strip().lower() not in ("y", "yes"):
+                sys.exit(f"swarm: not started. Change {a.out} if you like, then: swarm serve {a.out}")
+            serve(argparse.Namespace(config=a.out, set=None, data_dir=None), headless=False)
     elif a.cmd == "verify":
         if a.run:
             r = api("POST", "/api/verify", {"run": a.run})

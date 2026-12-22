@@ -191,7 +191,8 @@ metrics, so a study compares them across variants like any other.
 |---|---|
 | `swarm hub [folders]` | One page for all your projects: browse, start, stop and open their runs. |
 | `swarm mcp` | The operator's controls as an MCP server, for Claude Code and Codex. |
-| `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--harness`, `--model`, `--agents`). Nothing starts: read the file, change it, then `swarm serve` it. |
+| `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--repo`, `--harness`, `--model`, `--agents`). The planner is shown a bounded summary of the workspace (file list, kinds of file, README head, how it seems to be tested, recent commits), so tasks name real files. Nothing starts: read the file, change it, then `swarm serve` it. |
+| `swarm go "<goal>"` | `plan`, then print the team, tasks and limits, ask "Start this?" and serve the config (`--yes` skips the question). Same options as `plan`. |
 | `swarm serve <config>` | Run with the dashboard until you stop it. |
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
@@ -756,7 +757,7 @@ uv run ruff check . && uv run ruff format --check .
 - The guard (`sandbox.guard`) reads a command's words, not what it does: a script, a variable or a
   program's own file writes get past it. It applies to Claude Code agents, through a hook; Codex
   agents are confined by their own sandbox mode, and scripted agents not at all.
-- `swarm plan` proposes a config from one model call and does not look at the workspace.
+- `swarm plan` proposes a config from one model call and a bounded summary of the workspace; it does not read the files.
 - Mods cannot yet change these: the judge's harness, the operator's
   own commands, and the MCP tools.
 
