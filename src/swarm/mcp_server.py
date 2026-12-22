@@ -110,6 +110,13 @@ def _run(ref: str, method: str, path: str, body: dict | None = None, raw: bool =
     return http(base, token, method, path, body, raw)
 
 
+FINAL = ("merged", "rejected")
+
+
+def _state(state: str) -> str:
+    return "running (served outside the hub)" if state == "external" else state
+
+
 def _message(m: dict) -> dict:
     out = {k: m[k] for k in ("id", "channel", "author", "body")}
     if m["thread"]:
@@ -182,15 +189,29 @@ def fork_run(run: str, name: str, checkpoint: str = "latest", changes: list[str]
     return {"key": http(url, token, "POST", f"/api/hub/runs/{find(run)[2]['key']}/fork", body)["key"]}
 
 
+def link(run: str = "") -> str:
+    """A one-time address for a run's dashboard (or the page of all projects), valid for one use and 60
+    seconds: the dashboard exchanges its code for a session, so no token is in the address."""
+    url, token = hub()
+    if not run:
+        return f"{url}/#code={http(url, token, 'POST', '/api/hub/link', {})['code']}"
+    base, token, _ = find(run)
+    prefix = "/api/hub/link" if base.startswith(url + "/r/") else "/api/link"
+    root = url if prefix == "/api/hub/link" else base
+    return f"{base}/#code={http(root, token, 'POST', prefix, {})['code']}"
+
+
 def open_dashboard(run: str = "") -> str:
     """Open a run's dashboard in the user's browser, or the page of all projects when no run is given."""
-    if run:
-        base, token, _ = find(run)
-        webbrowser.open(f"{base}/#token={token}")
-    else:
-        url, token = hub()
-        webbrowser.open(f"{url}/#token={token}")
+    webbrowser.open(link(run))
     return "opened in the browser"
+
+
+def set_limit(run: str, setting: str) -> str:
+    """Change a limit of a running run without a restart, e.g. "limits.max_run_minutes=720". Only
+    limits can change live; the change is recorded as an event and lasts until the run is restarted."""
+    r = _run(run, "POST", "/api/set", {"setting": setting})
+    return f"{r['key']}: {r['was']} -> {r['now']}"
 
 
 # ---- tools: one run --------------------------------------------------------------------
@@ -202,15 +223,26 @@ def status(run: str) -> dict:
     approval, open group decisions and incidents."""
     base, token, summary = find(run)
     s, asks = http(base, token, "GET", "/api/state"), http(base, token, "GET", "/api/asks")
+    now = time.time()
+    minutes = round(((s["run"]["finished_at"] or now) - s["run"]["started_at"]) / 60, 1)
+    cap = s["limits"]["max_run_minutes"]
+    left = round(max(cap - minutes, 0), 1) if cap and not s["run"]["finished_at"] else None
     agents = [
         {"name": a["name"], "status": a["hold"] or a["state"], "turns": a["turns"], "usd": round(a["usd"], 2)}
         | {k: a[k] for k in ("lane", "boss", "note") if a[k]}
         for a in s["agents"]
     ]
     return {
-        "run": summary["name"], "state": summary["state"], "goal": s["run"]["goal"],
-        "finish_reason": s["run"]["finish_reason"],
-        "minutes": round(((s["run"]["finished_at"] or time.time()) - s["run"]["started_at"]) / 60, 1),
+        "run": summary["name"], "state": _state(summary["state"]), "goal": s["run"]["goal"].strip().split("\n")[0],
+        "finish_reason": s["run"]["finish_reason"], "code_version": s["run"]["code_version"],
+        "minutes": minutes, "minutes_left": left,
+        "unfinished_tasks": [
+            {"id": t["id"], "owner": t["owner"], "title": t["title"]} for t in s["tasks"] if t["status"] != "done"
+        ],
+        "submissions_in_flight": [
+            {k: x[k] for k in ("id", "agent", "status")} for x in s["submissions"] if x["status"] not in FINAL
+        ],
+        "merged_last_hour": sum(1 for x in s["submissions"] if x["status"] == "merged" and x["finished"] > now - 3600),
         "tokens": summary["tokens"], "usd": round(summary["usd"], 2), "eval": s["eval"] and s["eval"]["score"],
         "tasks": s["task_counts"], "submissions": s["sub_counts"],
         "agents": agents if len(agents) <= 40 else f"{len(agents)} agents; ask about one by name",
@@ -226,6 +258,54 @@ def status(run: str) -> dict:
         ],
         "incidents": s["incident_count"],
     }  # fmt: skip
+
+
+def _happened(base: str, token: str, state: str, since: int) -> dict[str, str]:
+    """What has happened in a run, by event name; `since` is the merge count when the wait began."""
+    if state not in ("running", "external"):
+        return (
+            {"finished": "the run finished"}
+            if state == "finished"
+            else {"needs-operator": "the orchestrator is not running"}
+        )
+    s, asks = http(base, token, "GET", "/api/state"), http(base, token, "GET", "/api/asks")
+    paused = any(a["hold"] == "paused" for a in s["agents"])
+    return {
+        k: v for k, v in {
+            "needs-operator": "a question or blocker is waiting for you" if asks["waiting_on_you"]
+            else "a submission is waiting for your approval" if any(x["status"] == "awaiting_approval" for x in s["submissions"])
+            else "an agent is paused" if paused else "",
+            "paused": "an agent is paused" if paused else "",
+            "merged": "a submission merged" if s["sub_counts"].get("merged", 0) > since else "",
+        }.items() if v
+    }  # fmt: skip
+
+
+def wait(
+    run: str,
+    until: Literal["finished", "needs-operator", "paused", "merged", "any"] = "any",
+    timeout: float = 30,
+) -> dict:
+    """Block until something happens in a run, then say what: `finished` (the run ended), `needs-operator`
+    (a question or blocker for you, a submission awaiting your approval, an agent paused by failures, or
+    the orchestrator no longer running), `paused` (an agent is paused), `merged` (a new merge), or `any`
+    of these. Gives up after `timeout` minutes with {"event": "timeout"}."""
+    base, token, summary = find(run)
+    since = (
+        http(base, token, "GET", "/api/state")["sub_counts"].get("merged", 0)
+        if summary["state"] != "stopped"
+        else 0
+    )
+    end = time.time() + timeout * 60
+    while True:
+        happened = _happened(base, token, summary["state"], since)
+        for event, why in happened.items():
+            if until in (event, "any"):
+                return {"event": event, "why": why}
+        if time.time() >= end:
+            return {"event": "timeout", "why": f"nothing happened in {timeout:g} minutes"}
+        time.sleep(5)
+        base, token, summary = find(run)
 
 
 def read_board(run: str, channel: str = "general", search: str = "", limit: int = 30) -> list[dict]:
@@ -260,10 +340,17 @@ def say(
     return f"posted as message {r['id']}"
 
 
-def tasks(run: str, status: Literal["", "open", "claimed", "done"] = "") -> list[dict]:
-    """A run's tasks (the latest 200), each with its owner, what it waits for and its result."""
+def tasks(run: str, status: Literal["", "open", "claimed", "done"] = "", id: int = 0) -> list[dict] | dict:
+    """A run's tasks, one line each (id, status, owner, title); with `id` the one task in full: its
+    body, what it waits for and its result."""
     rows = _run(run, "GET", "/api/tasks")
-    return [{k: v for k, v in t.items() if v not in ("", None)} for t in rows if status in ("", t["status"])]
+    if id:
+        return next(({k: v for k, v in t.items() if v not in ("", None)} for t in rows if t["id"] == id), {})
+    return [
+        {k: t[k] for k in ("id", "status", "owner", "title") if t[k]}
+        for t in rows
+        if status in ("", t["status"])
+    ]
 
 
 def add_task(
@@ -274,10 +361,14 @@ def add_task(
     return f"added task {_run(run, 'POST', '/api/tasks', new)['id']}"
 
 
-def submissions(run: str, status: str = "") -> list[dict]:
-    """Work sent to the merge queue: the latest 30, or all with one status (in_review,
-    awaiting_approval, queued, testing, merged, rejected), with the reason for a rejection."""
-    return _run(run, "GET", f"/api/submissions?status={urllib.parse.quote(status)}")
+def submissions(run: str, status: str = "", id: int = 0) -> list[dict] | dict:
+    """Work sent to the merge queue, one line each: the latest 30, or all with one status (in_review,
+    awaiting_approval, queued, testing, merged, rejected). With `id` the one submission in full: the
+    reason for a rejection and each reviewer's verdict and comment."""
+    if id:
+        return _run(run, "GET", f"/api/submissions/{id}")
+    rows = _run(run, "GET", f"/api/submissions?status={urllib.parse.quote(status)}")
+    return [{k: x[k] for k in ("id", "agent", "title", "status") if x[k]} for x in rows]
 
 
 def diff(run: str, submission: int) -> str:
@@ -362,7 +453,7 @@ def incidents(run: str, rule: str = "") -> list[dict]:
 
 
 TOOLS = (
-    projects, start_run, control_run, fork_run, open_dashboard, status, read_board, open_asks, say, tasks,
+    projects, start_run, control_run, fork_run, open_dashboard, link, set_limit, wait, status, read_board, open_asks, say, tasks,
     add_task, submissions, diff, review, decide, agent_log, control_agent, report,
     verification, plan, hire, fire, mods, incidents,
 )  # fmt: skip

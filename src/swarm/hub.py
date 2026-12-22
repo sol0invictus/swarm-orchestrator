@@ -25,6 +25,7 @@ from . import fork
 from .config import NAME, Config, load, parse_override
 from .controller import Controller
 from .db import DB
+from .live import Links
 from .mergeq import git
 from .server import create_app
 
@@ -302,6 +303,18 @@ def create_hub(hub: Hub):
     def operator(authorization: str = Header("")) -> None:
         if not secrets.compare_digest(authorization.removeprefix("Bearer ").strip(), hub.token):
             raise HTTPException(401, "missing or invalid token")
+
+    links = Links()
+
+    @app.post("/api/hub/link", dependencies=[Depends(operator)])
+    def link():
+        return {"code": links.make()}
+
+    @app.post("/api/hub/exchange")
+    def exchange(body: dict = Body(...)):
+        if not links.take(str(body.get("code", ""))):
+            raise HTTPException(401, "this link was used or has expired")
+        return {"token": hub.token}
 
     @app.get("/", response_class=HTMLResponse)
     async def page():

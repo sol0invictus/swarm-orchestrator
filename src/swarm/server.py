@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, fork, guard, memory, metrics, mods, org, protocols, upkeep
+from . import board, fork, guard, live, memory, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -24,6 +24,7 @@ UI = Path(__file__).with_name("ui.html")
 def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        note_version()
         await ctl.start()
         yield
         await ctl.stop()
@@ -33,6 +34,20 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     # so a slow git call never stalls the agents' event loop. Handlers that start or stop asyncio
     # work (scale, control, reopen) stay `async`.
     mq = ctl.mq
+    links = live.Links()
+
+    def note_version() -> None:
+        """Record which code runs this run, and say so on the board when a resume changed it."""
+        now, was = live.code_version(), db.meta("code_version")
+        db.set_meta("code_version", now)
+        if was and was != now:
+            board.post(
+                db,
+                "swarm",
+                "general",
+                f"The orchestrator resumed on different code: {was} -> {now}.",
+                kind="finding",
+            )
 
     @app.exception_handler(ValueError)  # BoardError and SwarmError are messages meant for the caller
     async def bad_request(_, exc: ValueError):
@@ -445,6 +460,16 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             return db.q(f"SELECT {cols} FROM submissions WHERE status=? {shown}ORDER BY id", status)
         return db.q(f"SELECT {cols} FROM submissions WHERE 1 {shown}ORDER BY id DESC LIMIT 30")[::-1]
 
+    @app.get("/api/submissions/{sub_id}")
+    def submission(sub_id: int, me: str = Depends(who)):
+        row = db.one("SELECT * FROM submissions WHERE id=?", sub_id)
+        if not row or (row["status"] == "plant" and me != "human"):
+            raise SwarmError(f"no submission {sub_id}")
+        row["reviews"] = db.q(
+            "SELECT reviewer, verdict, comment FROM reviews WHERE sub=? ORDER BY id", sub_id
+        )
+        return row
+
     @app.get("/api/submissions/{sub_id}/diff", response_class=PlainTextResponse)
     def diff(sub_id: int, _: str = Depends(who)):
         return mq.diff(sub_id)
@@ -508,6 +533,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
                 "started_at": float(db.meta("started_at")),
                 "finished_at": float(db.meta("finished_at", "0")),
                 "finish_reason": db.meta("finish_reason", ""),
+                "code_version": db.meta("code_version", ""),
                 "templates": list(cfg.templates),
             },
             "limits": asdict(cfg.limits),
@@ -533,6 +559,26 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
                 "SELECT score, sha, ts FROM evals WHERE score IS NOT NULL ORDER BY id DESC LIMIT 1"
             ),
         }
+
+    @app.post("/api/set")
+    def set_limit(body: dict = Body(...), _: str = Depends(operator)):
+        key, was, now = live.live_set(cfg, str(body.get("setting", "")))
+        db.x(
+            "INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)",
+            time.time(), "human", 0, "setting", json.dumps({key: [was, now]}),
+        )  # fmt: skip
+        ctl.emit("setting", key=key, was=was, now=now)
+        return {"key": key, "was": was, "now": now}
+
+    @app.post("/api/link")
+    def link(_: str = Depends(operator)):
+        return {"code": links.make()}
+
+    @app.post("/api/exchange")
+    def exchange(body: dict = Body(...)):
+        if not links.take(str(body.get("code", ""))):
+            raise HTTPException(401, "this link was used or has expired")
+        return {"token": db.operator_token()}
 
     @app.get("/api/series")
     def series(_: str = Depends(operator)):

@@ -233,8 +233,17 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const hash = location.hash.match(/token=([^&]+)/);
 if (hash) { localStorage.swarmToken = hash[1]; history.replaceState(null, "", location.pathname); }
-const token = localStorage.swarmToken;
 const base = location.pathname.replace(/\/$/, ""), hubKey = base.startsWith("/r/") ? base.slice(3) : "";  // under `swarm hub` the run lives at /r/<key>
+const code = location.hash.match(/code=([^&]+)/);  // a one-time link (`swarm link`): exchanged for the token, which never shows in the URL
+if (code) {
+  const x = new XMLHttpRequest();
+  x.open("POST", hubKey ? "/api/hub/exchange" : base + "/api/exchange", false);
+  x.setRequestHeader("Content-Type", "application/json");
+  x.send(JSON.stringify({code: code[1]}));
+  if (x.status === 200) localStorage.swarmToken = JSON.parse(x.responseText).token;
+  history.replaceState(null, "", location.pathname);
+}
+const token = localStorage.swarmToken;
 let channel = "general", msgs = [], pinned = [], asks = {open: [], waiting_on_you: []}, boardSig = "", thread = null, seen = {}, state = null, series = null;
 let proj = null, orgData = null;
 let panelHtml = "";  // a mod's tab: the HTML its panel function returned
