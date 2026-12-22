@@ -23,6 +23,10 @@ REAL_ERRORS = {  # what `claude -p` and `codex exec` print when a turn fails, an
         'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}',
         "stream error: exceeded retry limit, last status: 429 Too Many Requests",
         "You've hit your usage limit. Try again in 3 hours 20 minutes.",
+        "getaddrinfo ENOTFOUND api.anthropic.com",
+        "API Error: Unable to connect to API (ECONNREFUSED)",
+        "request failed: read ECONNRESET",
+        "curl: (6) Could not resolve host: api.openai.com",
     ],
     "": ["Error: boom", "API Error: 400 invalid_request_error", "harness exited with code 1"],
 }  # fmt: skip
@@ -89,6 +93,24 @@ def test_a_rate_limit_without_a_reset_time_backs_off_with_growing_waits(make):
         ctl.back_off("a", 1, 0, "429")
         waits.append(round(ctl.next_start - time.time()))
     assert waits == [30, 60, 120]
+
+
+def test_a_network_failure_backs_off_and_does_not_pause(make):
+    cfg, db, ctl = failing_run(make, "getaddrinfo ENOTFOUND api.anthropic.com")
+    with serving(cfg, db, ctl):
+        wait_for(lambda: db.val("SELECT COUNT(*) FROM incidents WHERE rule='rate-limit'") == 1)
+    assert db.agent("a")["hold"] == "" and ctl.failures["a"] == 0 and 25 < ctl.next_start - time.time() <= 30
+
+
+def test_a_run_whose_agents_are_failure_paused_does_not_finish_unverified(make):
+    cfg, db, ctl = failing_run(make, "Invalid API key · Please run /login")
+    with serving(cfg, db, ctl):
+        wait_for(lambda: db.val("SELECT COUNT(*) FROM agents WHERE hold='paused'") == 2)
+        assert ctl.failure_paused_now()
+        ctl.idle_seconds = lambda: 9999.0  # as if the swarm had been quiet for hours
+        assert mods.stop_when.get("verified")(ctl) == ""
+        ctl.failure_paused.clear()  # the same quiet swarm, held by the operator instead, is finished
+        assert mods.stop_when.get("verified")(ctl) == "unverified"
 
 
 def test_other_failures_are_retried_and_pause_after_three(make):
