@@ -382,7 +382,12 @@ def main() -> None:
         except ValueError:
             return
         extra = [d for d in os.environ.get("SWARM_GUARD_DIRS", "").split(os.pathsep) if d]
-        why = guard.verdict(call, Path.cwd(), extra)
+        rules = [r for r in os.environ.get("SWARM_GUARD_RULES", "").split(",") if r] or None
+        root = guard.worktree(Path.cwd())
+        why = guard.verdict(call, Path.cwd(), extra, root, rules)
+        if not why and rules and "SWARM_URL" in os.environ and (mod_rules := guard.unknown(rules)):
+            body = {"call": call, "cwd": str(Path.cwd()), "roots": [str(r) for r in guard.roots(root, extra)]}
+            why = api("POST", "/api/guard/rules", {**body, "rules": mod_rules})["why"]
         if why:
             if "SWARM_URL" in os.environ:
                 api("POST", "/api/guard", {"why": why, "call": call.get("tool_input")})

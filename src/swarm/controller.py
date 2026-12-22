@@ -743,7 +743,8 @@ class Controller:
         env = {
             **os.environ, **more,
             "SWARM_URL": self.url, "SWARM_TOKEN": row["token"], "SWARM_AGENT": name,
-            "SWARM_GUARD_DIRS": os.pathsep.join(dirs),
+            "SWARM_GUARD_DIRS": os.pathsep.join(dirs), "SWARM_GUARD_RULES": ",".join(self.cfg.sandbox.guard_rules),
+            "SWARM_WORKTREE": str(self.cfg.worktree(name)),
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
         }  # fmt: skip
         if sandbox.on(self.cfg):
