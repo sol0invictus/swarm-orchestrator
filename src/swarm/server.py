@@ -338,7 +338,10 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if why:
             raise SwarmError(why)
         if not board.close_task(db, task_id, me, result):
-            raise SwarmError(f"task {task_id} is not yours to close")
+            raise SwarmError(
+                f"task {task_id} is not yours to close (only its owner, whoever assigned it or the operator; "
+                "anyone may close an unowned task once all its subtasks are done or a merged submission names it)"
+            )
         return {"ok": True}
 
     # ---- decisions and auctions --------------------------------------------------------
