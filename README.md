@@ -268,7 +268,10 @@ to workers (`examples/planner-workers.toml`).
 2. your approval in the dashboard, if `require_approval = true`.
 3. the gate: merge into the integration worktree, run `test_command`, and optionally
    `score_command`, which must not go down. On failure the merge is undone and the agent is told
-   why (conflicting files, test output, or the scores).
+   why (conflicting files, test output, or the scores). The merge and the gate run on a candidate
+   commit in a detached worktree: the integration branch, which agents merge from, moves only
+   after every gate step has passed, so it never points at refused work. The queue merges the
+   commit that was submitted (`swarm submit` prints it), not later commits of the branch.
 
 With `batch_size > 1` several submissions are merged and gated together, and retried one by one
 only when the batch fails.
