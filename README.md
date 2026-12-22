@@ -362,12 +362,15 @@ What to do about it is left to them.
 idle agents wait twice that). The test suite sets 0.2, which is most of why it is fast.
 
 **Overlaps.** Conflicts are cheaper to avoid than to merge. About every `limits.overlap_seconds` (15)
-the swarm compares the files each live agent has changed against the integration branch, committed
-or not, and when two agents have changed the same file it tells both, naming the other agent and
-its tasks. Each pair is told once per file. `swarm overlaps` lists the files in play now, an
-`overlap` incident is kept and counted as the `overlaps` metric, and mods get an `overlap` event.
+the swarm compares the files each live agent holding a task has changed against the integration
+branch, committed or not, and when two agents have changed the same files it tells both once, listing
+the files and naming the other agent and its tasks. A pair is told again only when one of them
+holds different tasks. Files matching `limits.overlap_ignore` (globs; default `*.md`, `*.lock`,
+`package-lock.json`) are left out, and so is any agent without a task, such as a reviewer who applied
+a diff to test it. `swarm overlaps` lists the files in play now, the `overlaps` metric counts the
+warnings (they are notices, not incidents), and mods get an `overlap` event.
 `limits.overlap_warnings = false` switches it off, and an empty `overlap` prompt section silences
-the message but not the record.
+the message but not the count.
 
 **What agents are told.** Every instruction the swarm gives its agents is a named section of
 `src/swarm/prompts.md`. Point `run.prompts` at a file of your own with the same `## name` headings:

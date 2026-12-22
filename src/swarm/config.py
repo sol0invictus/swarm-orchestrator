@@ -191,6 +191,9 @@ class Limits:
         True  # tell two agents who change the same file, before the merge queue finds out
     )
     overlap_seconds: float = 15  # how often agents' changes are compared
+    overlap_ignore: list[str] = field(
+        default_factory=lambda: ["*.md", "*.lock", "package-lock.json"]
+    )  # globs of files everyone edits, left out of overlap warnings
     poll_seconds: float = 1  # how often the loops look for work: queue, watch (idle agents wait twice this)
     max_run_usd: float = 0
     turn_timeout_minutes: float = 30

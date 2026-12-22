@@ -8,6 +8,7 @@ remembers between ticks is in `ctl.state`. Each has a setting that switches it o
 
 import threading
 import time
+from fnmatch import fnmatch
 
 from . import board, mods, protocols
 from .mergeq import git
@@ -91,30 +92,36 @@ def overlaps(ctl) -> list[dict]:
 
 
 def scan_overlaps(ctl) -> None:
-    """Look for files two agents are both changing; tell both, once per pair and file."""
+    """Look for files two agents with tasks are both changing; tell both once per pair and tasks."""
     db, told = ctl.db, ctl.state.setdefault("overlap_told", set())
-    names = [r["name"] for r in db.q("SELECT name FROM agents WHERE hold='' ORDER BY name")]
+    held = {
+        r["name"]: r["tasks"]
+        for r in db.q(
+            "SELECT owner AS name, group_concat('#' || id || ' ' || title, '; ') AS tasks "
+            "FROM tasks WHERE status='claimed' AND owner IN (SELECT name FROM agents WHERE hold='') GROUP BY owner"
+        )
+    }
     by_path: dict[str, list[str]] = {}
-    for name in names:
+    for name in sorted(held):
         for path in sorted(changed_files(ctl, name)):
-            by_path.setdefault(path, []).append(name)
+            if not any(fnmatch(path, glob) for glob in ctl.cfg.limits.overlap_ignore):
+                by_path.setdefault(path, []).append(name)
     ctl.state["overlaps"] = [{"path": p, "agents": a} for p, a in sorted(by_path.items()) if len(a) > 1]
-    for path, agents in by_path.items():
+    pairs: dict[tuple[str, str], list[str]] = {}
+    for path, agents in sorted(by_path.items()):
         for i, a in enumerate(agents):
             for b in agents[i + 1 :]:
-                if (a, b, path) in told:
-                    continue
-                told.add((a, b, path))
-                ctl.incident(a, 0, "overlap", f"{path}: {a} and {b}")
-                ctl.emit("overlap", path=path, agents=[a, b])
-                for me, other in ((a, b), (b, a)):
-                    tasks = db.val(
-                        "SELECT group_concat('#' || id || ' ' || title, '; ') FROM tasks WHERE owner=? AND status='claimed'",
-                        other,
-                    )
-                    text = ctl.text("overlap", path=path, other=other, tasks=tasks or "no task")
-                    if text:
-                        board.tell(db, me, text)
+                pairs.setdefault((a, b), []).append(path)
+    for (a, b), paths in pairs.items():
+        if (a, b, held[a], held[b]) in told:
+            continue
+        told.add((a, b, held[a], held[b]))
+        db.set_meta("overlaps", str(int(db.meta("overlaps", "0")) + 1))
+        ctl.emit("overlap", paths=paths, agents=[a, b])
+        for me, other in ((a, b), (b, a)):
+            text = ctl.text("overlap", paths=", ".join(paths), other=other, tasks=held[other])
+            if text:
+                board.tell(db, me, text)
 
 
 @mods.on("tick")
