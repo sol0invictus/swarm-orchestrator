@@ -55,5 +55,5 @@ def test_a_turn_is_stopped_when_it_uses_up_the_agents_budget(make, tmp_path, mon
     with serving(cfg, db, ctl):
         wait_for(lambda: db.agent("a")["turns"] == 1, 30)
     turn = db.one("SELECT * FROM turns")
-    assert turn["error"] == "token budget used" and turn["ended"] - turn["started"] < 5
+    assert turn["error"] == "token budget used" and turn["usd"] == 0  # cut before the final line
     assert ctl.failures["a"] == 0 and db.agent("a")["state"] == "exhausted"
