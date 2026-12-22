@@ -19,6 +19,7 @@ from . import board, mods, org
 from .config import Config
 from .db import DB
 from .mergeq import SwarmError
+from .metrics import scores
 
 
 # A decision rule settles a decision after its last round: fn(decision, the round's ballots, votes per
@@ -241,11 +242,19 @@ class Auction(Claim):
     def refuse(self, cfg: Config, db: DB, me: str, task: dict) -> str:
         return f"tasks are auctioned in this run: swarm bid {task['id']} <turns you expect to need>"
 
-    def winner(self, bids: list[dict], load: dict[str, int]) -> dict:
+    def winner(self, bids: list[dict], load: dict[str, int], score: dict[str, float] | None = None) -> dict:
         """The winning bid: the earliest expected finish; on a tie, the agent holding less work, then
-        the first to bid. `load` is the turns each agent has promised for tasks it still holds."""
+        the first to bid. `load` is the turns each agent has promised for tasks it still holds. With
+        `score` (agents' records), a bid is discounted down to half for a record of 1 and raised by half
+        for a record of 0, and a tie goes to the better record."""
+        score = score or {}
+
+        def finish(b: dict) -> float:
+            return (load.get(b["agent"], 0) + b["turns"]) * (1.5 - score.get(b["agent"], 0.5))
+
         return min(
-            bids, key=lambda b: (load.get(b["agent"], 0) + b["turns"], load.get(b["agent"], 0), b["ts"])
+            bids,
+            key=lambda b: (finish(b), -score.get(b["agent"], 0.5), load.get(b["agent"], 0), b["ts"]),
         )
 
     def tick(self, db: DB, cfg: Config) -> None:
@@ -296,7 +305,7 @@ def _award(db: DB, cfg: Config, winner) -> None:
         eligible = {a["name"] for a in able if not bids[0]["lane"] or a["lane"] == bids[0]["lane"]}
         if eligible - {b["agent"] for b in bids} and now - bids[0]["ts"] < cfg.org.auction_seconds:
             continue  # someone may still bid
-        won = winner(bids, load)
+        won = winner(bids, load, scores(db) if cfg.org.use_records else None)
         if db.x(
             "UPDATE tasks SET status='claimed', owner=?, claimed=?, assigned_by='auction' WHERE id=? AND status='open'",
             won["agent"], now, task,

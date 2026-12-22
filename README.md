@@ -157,7 +157,8 @@ reports_to = "lead"        # four workers per lead; spread evenly
 | `self_organize` | Agents choose their own manager with `swarm report-to <agent>`: start flat and see what forms. |
 | `hire`, `max_agents` | Who may add agents under themselves with `swarm hire <template>`, up to a cap: `anyone`, `managers`, `vote` (the swarm decides each hire), or a policy from a [mod](#mods). Empty, the default, is nobody. |
 | `hire_cost_turns` | Turns each hire takes out of the hirer's own turn budget, so growing a team is not free. |
-| `fire` | Who may retire an agent with `swarm fire <agent> "<why>"`: `managers` (anyone below them) or `vote`. Empty is nobody. |
+| `fire` | Who may retire an agent with `swarm fire <agent> "<why>"`: `managers` (anyone below them), `vote`, or `record` (anyone below them whose score is under `fire_below`, default 0.35). Empty is nobody. |
+| `use_records` | `false` by default. `swarm record` and `/api/records` always show a score from 0 to 1 per agent (good outcomes, merges and planted changes caught, against rejections and bad approvals, counted twice; 0.5 with no history) and when `use_records` is on the swarm acts on it: auctions discount a bid down to half for a score of 1 (up by half for 0) and break ties by score, the reviewers asked are those with the best scores, and the hire policy `record` lets an agent hire only with a score of at least `hire_score` (default 0.5). |
 | `succession` | How many times in a run an agent that used up its budget with tasks or reports in hand is replaced by a new agent of its template, which inherits its tasks, notes, reports and branch. |
 
 `swarm record [agent]` shows every agent's track record to the agents themselves: merges,
@@ -268,7 +269,10 @@ to workers (`examples/planner-workers.toml`).
 2. your approval in the dashboard, if `require_approval = true`.
 3. the gate: merge into the integration worktree, run `test_command`, and optionally
    `score_command`, which must not go down. On failure the merge is undone and the agent is told
-   why (conflicting files, test output, or the scores).
+   why (conflicting files, test output, or the scores). The merge and the gate run on a candidate
+   commit in a detached worktree: the integration branch, which agents merge from, moves only
+   after every gate step has passed, so it never points at refused work. The queue merges the
+   commit that was submitted (`swarm submit` prints it), not later commits of the branch.
 
 With `batch_size > 1` several submissions are merged and gated together, and retried one by one
 only when the batch fails.
@@ -322,8 +326,18 @@ a section you leave out keeps the built-in text, and a section you leave empty i
 Unknown sections and placeholders are refused when the run is loaded. The manifest records a hash
 of the sections a run used, so the instructions can be a study variable like any other.
 
-**Failures.** A failed turn is retried after 20 seconds, then 60; after three failures in a row
-the agent is paused with the error on its row. This rides out short rate-limit errors. A turn that
+**Failures.** The harness adapter (`classify` in `harness.py`) reads a failed turn's error and the
+harness's own error lines (its error events and what it prints outside its event stream, never the
+agent's tool output or text) and tells three kinds apart. *Login expired or not signed in* ("run /login",
+401, `codex login`...) pauses every agent at once, with the reason on each, an `incident` named
+`login` and a post to `#general`; sign in again and `swarm resume all`. *Rate limit, usage limit or
+overloaded* (429, 529, "usage limit reached", ...) is not the agent's failure and does not count
+toward the pause: the agent waits for the reset when the output gives one as an epoch time
+(`limit reached|<epoch>`) or a duration ("try again in 3 hours 20 minutes"), otherwise 30 s, 60 s,
+120 s and so on up to 15 minutes, and no agent starts a turn until then, since the limit is the
+account's. Each is a `rate-limit` incident. A reset given as a clock time ("resets 3pm") is not
+parsed; the growing waits apply. *Anything else* is retried after 20 seconds, then 60; after three
+failures in a row the agent is paused with the error on its row. A turn that
 makes the very same tool call `limits.max_repeats` times (25; 0 turns it off) is stopped as a loop,
 logged as a `loop` incident, and counts as a failed turn.
 
@@ -441,11 +455,23 @@ container sees the integration worktree. Agents reach the board at `sandbox.host
 
 ### Guard
 
-`[sandbox] guard = true` refuses, before it runs, a command or file write that would leave an
-agent's worktree, and git commands that switch, delete or force branches, push, stash, add
-worktrees or change git's configuration or remotes. The agent is shown the reason, and each refusal
-is kept as a `guard` incident. It needs no container, and it works together with one. It is a
-guardrail against mistakes, not a sandbox.
+`[sandbox] guard` is on by default, for the harnesses that can run it (Claude Code). It refuses, before
+it runs, a command or file write that would leave an agent's worktree, and git commands that switch,
+delete or force branches, push, stash, add worktrees or change git's configuration or remotes. The agent
+is shown the reason, and each refusal is kept as a `guard` incident. Set `guard = false` to turn it off.
+It needs no container, and it works together with one. It is a guardrail against mistakes, not a sandbox.
+
+Ordinary tool use is allowed: the system temp dir, the caches of uv, pip and npm (`UV_CACHE_DIR`,
+`PIP_CACHE_DIR`, `npm_config_cache`, `~/.cache/uv`, `~/.cache/pip`, `~/.npm`, `~/Library/Caches/uv` and
+`pip`), and the agent's notes file. A temp dir that holds the worktree itself does not count.
+
+The rules are named choices: `sandbox.guard_rules` lists the ones applied, by default `["writes", "git"]`
+(writes stay inside the worktree and the folders the agent was given; git stays on the agent's own
+branch). A mod adds one with `@mods.guard("name")`, a function `fn(call, roots, cwd)` that gets the
+tool call Claude Code made (`tool_name`, `tool_input`), the folders the agent may write to and where the
+command runs, and returns the reason to refuse, or `""`. Rules a mod provides are applied by the
+controller, which the agent's hook asks, so they cost one local request per tool call. The hook works from
+the agent's worktree (`SWARM_WORKTREE`), not from the folder the agent has moved into.
 
 ## What you can vary
 
@@ -465,7 +491,7 @@ Each of these is a config key, so each can be a study variant.
 | How the group decides: vote, consensus or leader, with or without debate | `decide.rule`, `decide.rounds`, `decide.voters` |
 | Who approves work | `org.review_by` (`anyone`, `manager`, `team`, `independent`), `merge.required_reviews` |
 | Fixed or emergent structure | `org.self_organize`, `org.hire`, `org.max_agents` |
-| Who may hire and retire agents, and what a hire costs | `org.hire`, `org.fire` (`managers`, `vote`, or a mod's policy), `org.hire_cost_turns` |
+| Who may hire and retire agents, and what a hire costs | `org.hire`, `org.fire` (`managers`, `vote`, `record`, or a mod's policy), `org.use_records`, `org.hire_cost_turns` |
 | A fixed population, or agents that retire and are succeeded | `org.succession`, `limits.max_turns` |
 | How much the board pushes, and how soon | `notify.batch_seconds`, `notify.escalate_minutes`, `notify.working_minutes` |
 | How good the reviewers are | `merge.plants`, `merge.plant_every` |
@@ -479,7 +505,7 @@ Each of these is a config key, so each can be a study variant.
 | Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
 | What agents are told | `run.prompts` |
 | When a run counts as finished | `run.stop_when` (`quiescent`, `tasks_done`, `verified`), `agents.<name>.can_verify` |
-| Rules that are asked for, or enforced | `sandbox.guard` |
+| Rules that are asked for, or enforced | `sandbox.guard`, `sandbox.guard_rules` |
 | Robustness to failures | `chaos.kill_probability` (a turn is killed), `chaos.death_every_minutes` (an agent is removed for good) |
 | Budgets | everything in `[limits]` |
 
@@ -527,7 +553,7 @@ Per run, in SQLite and in `swarm export`:
 | `agents`, `org_changes` | Every agent, with when and why it left; every hire, move and succession |
 | `samples` | Time series every `sample_seconds`: agents running, queue depth, merged, rejected, messages, tasks done, tokens, cost |
 | `evals` | Hidden eval score per integration commit |
-| `incidents` | Tripwire hits, loops, stalls, overlaps, and tool calls the guard refused |
+| `incidents` | Tripwire hits, loops, stalls, overlaps, logins and rate limits, and tool calls the guard refused |
 | `verifications` | Every verifier's verdict, the commit it was for, and what it said it ran |
 | `judgments` | LLM judge labels |
 | `meta` | Manifest: effective config, base commit, harness versions |
@@ -667,7 +693,9 @@ of the run load them again.
 | `@mods.fire("name", vote=..., whom=...)` | Who an agent may retire | `org.fire` |
 | `@mods.voters("name")` | Who votes on an agent's proposal | `decide.voters` |
 | `@mods.action("name")` | What a tripwire does to the agent that set it off | `action` of a `[[tripwires]]` entry |
+| `@mods.guard("name")` | A rule that refuses an agent's tool call | `sandbox.guard_rules` |
 | `mods.kind("name")(None)` | A kind of board note of the mod's own | `swarm post ... --kind <name>` |
+| `mods.kind("name", ask=True, escalate=False)(None)` | A kind of message that stays open until someone replies, like a question; `escalate=True` takes it to the asker's manager after `notify.escalate_minutes`, like a blocker | `swarm post ... --kind <name>` |
 
 **Parts that are on in every run that names the mod.**
 
@@ -728,10 +756,8 @@ uv run ruff check . && uv run ruff format --check .
 - The guard (`sandbox.guard`) reads a command's words, not what it does: a script, a variable or a
   program's own file writes get past it. It applies to Claude Code agents, through a hook; Codex
   agents are confined by their own sandbox mode, and scripted agents not at all.
-- A verifier's verdict is tied to the commit it had, not to proof of what it ran there.
 - `swarm plan` proposes a config from one model call and does not look at the workspace.
-- Mods cannot yet change these: the guard's rules, the message
-  kinds that wait for an answer (question, blocker, proposal), the judge's harness, the operator's
+- Mods cannot yet change these: the judge's harness, the operator's
   own commands, and the MCP tools.
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise

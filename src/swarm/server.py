@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, fork, metrics, mods, org, protocols, upkeep
+from . import board, fork, guard, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -81,10 +81,14 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             raise HTTPException(403, "that channel is not open to you in this run")
         limit = max(1, min(limit, 500))
         if after is not None:
-            return db.q(
+            rows = db.q(
                 "SELECT * FROM messages WHERE channel=? AND id>? ORDER BY id LIMIT ?", channel, after, limit
             )
-        return db.q("SELECT * FROM messages WHERE channel=? ORDER BY id DESC LIMIT ?", channel, limit)[::-1]
+        else:
+            rows = db.q("SELECT * FROM messages WHERE channel=? ORDER BY id DESC LIMIT ?", channel, limit)[
+                ::-1
+            ]
+        return board.flagged(db, rows)
 
     def say(me: str, channel: str, text: str, thread: int | None = None, kind: str = "") -> dict:
         cap = 0 if me == "human" else cfg.limits.max_post_chars
@@ -147,19 +151,27 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     @app.get("/api/pins")
     def pins(channel: str = "", me: str = Depends(on_board)):
         every = [r["channel"] for r in db.q("SELECT DISTINCT channel FROM messages WHERE pinned IS NOT NULL")]
-        return board.pins(db, [c for c in ([channel] if channel else every) if readable(me, c)])
+        return board.flagged(
+            db, board.pins(db, [c for c in ([channel] if channel else every) if readable(me, c)])
+        )
 
     @app.get("/api/asks")
     def asks(me: str = Depends(on_board)):
         """Open questions and blockers: all of them for the operator, an agent's own otherwise."""
         if me == "human":
-            return {"waiting_on_you": board.asks(db, of="human"), "open": board.asks(db)}
-        return {"waiting_on_you": board.asks(db, of=me), "asked_by_you": board.asks(db, by=me)}
+            return {
+                "waiting_on_you": board.flagged(db, board.asks(db, of="human")),
+                "open": board.flagged(db, board.asks(db)),
+            }
+        return {
+            "waiting_on_you": board.flagged(db, board.asks(db, of=me)),
+            "asked_by_you": board.flagged(db, board.asks(db, by=me)),
+        }
 
     @app.get("/api/search")
     def search(q: str, me: str = Depends(on_board)):
         rows = db.q("SELECT * FROM messages WHERE body LIKE ? ORDER BY id DESC LIMIT 200", f"%{q}%")
-        return [m for m in rows if readable(me, m["channel"])][:20]
+        return board.flagged(db, [m for m in rows if readable(me, m["channel"])][:20])
 
     @app.get("/api/recall")
     def recall(q: str, me: str = Depends(on_board)):
@@ -185,7 +197,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     def records(_: str = Depends(who)):
         """Every agent's track record, open to the agents: what a manager goes by when it hires,
         retires or hands out work."""
-        return metrics.records(db)
+        return [{**r, "score": metrics.score(r)} for r in metrics.records(db)]
 
     @app.get("/api/overlaps")
     def overlap_list(_: str = Depends(who)):
@@ -448,6 +460,12 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         did = ctl.may("verify", me, ok=bool(body.get("ok")), text=str(body.get("text") or ""))
         ctl.verify(me, did["ok"], did["text"])
         return {"sha": mq.head[:10]}
+
+    @app.post("/api/guard/rules")
+    def guard_rules(body: dict = Body(...), me: str = Depends(who)):
+        """The guard rules that mods provide, applied for an agent's hook (which has not loaded the mods)."""
+        allowed = [Path(r) for r in body.get("roots") or []]
+        return {"why": guard.apply(body["call"], allowed, Path(body["cwd"]), list(body.get("rules") or []))}
 
     @app.post("/api/guard")
     def guarded(body: dict = Body(...), me: str = Depends(who)):

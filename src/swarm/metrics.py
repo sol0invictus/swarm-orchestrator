@@ -67,7 +67,7 @@ def _asks(db: DB) -> dict:
     """Questions and blockers agents raised, and how they were dealt with."""
     asks = db.q(
         f"SELECT kind, ts, author, answered, answered_by, escalated FROM messages "
-        f"WHERE {board.IS_ASK} AND author!='human'"
+        f"WHERE {board.is_ask(db)} AND author!='human'"
     )
     replied = [a for a in asks if a["answered"] and a["answered_by"] != a["author"]]
     blockers = [a for a in replied if a["kind"] == "blocker"]
@@ -107,7 +107,7 @@ def records(db: DB) -> list[dict]:
     )
     caught = count(reviewed + "r.verdict='reject' AND s.status='plant'")
     answered = count(
-        f"answered_by AS k, COUNT(*) AS n FROM messages WHERE {board.IS_ASK} AND answered IS NOT NULL "
+        f"answered_by AS k, COUNT(*) AS n FROM messages WHERE {board.is_ask(db)} AND answered IS NOT NULL "
         "AND answered_by!=author"
     )
     return [
@@ -122,6 +122,18 @@ def records(db: DB) -> list[dict]:
         }
         for a in db.q("SELECT name, template, boss, hold, turns FROM agents ORDER BY name")
     ]  # fmt: skip
+
+
+def score(rec: dict) -> float:
+    """An agent's record as one number from 0 to 1: the share of good outcomes (merges, planted bad
+    changes caught) among them and the bad ones (rejections, bad approvals counted twice). An agent
+    with no record scores 0.5."""
+    good = rec["merged"] + rec["plants_caught"]
+    return (good + 1) / (good + rec["rejected"] + 2 * rec["bad_approvals"] + 2)
+
+
+def scores(db: DB) -> dict[str, float]:
+    return {r["name"]: score(r) for r in records(db)}
 
 
 def compute(db: DB) -> dict:

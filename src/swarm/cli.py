@@ -42,9 +42,8 @@ def api(method: str, path: str, body: dict | None = None, raw: bool = False):
 def show(messages: list[dict]) -> None:
     for m in messages:
         thread = f" (thread {m['thread']})" if m["thread"] else ""
-        asks = m["kind"] in ("question", "blocker", "proposal")
         ask = (
-            f" ({m['kind']}{(', answered' if m['answered'] else ', open') if asks else ''})"
+            f" ({m['kind']}{(', answered' if m['answered'] else ', open') if m.get('ask') else ''})"
             if m["kind"]
             else ""
         )
@@ -383,7 +382,12 @@ def main() -> None:
         except ValueError:
             return
         extra = [d for d in os.environ.get("SWARM_GUARD_DIRS", "").split(os.pathsep) if d]
-        why = guard.verdict(call, Path.cwd(), extra)
+        rules = [r for r in os.environ.get("SWARM_GUARD_RULES", "").split(",") if r] or None
+        root = guard.worktree(Path.cwd())
+        why = guard.verdict(call, Path.cwd(), extra, root, rules)
+        if not why and rules and "SWARM_URL" in os.environ and (mod_rules := guard.unknown(rules)):
+            body = {"call": call, "cwd": str(Path.cwd()), "roots": [str(r) for r in guard.roots(root, extra)]}
+            why = api("POST", "/api/guard/rules", {**body, "rules": mod_rules})["why"]
         if why:
             if "SWARM_URL" in os.environ:
                 api("POST", "/api/guard", {"why": why, "call": call.get("tool_input")})
@@ -434,7 +438,7 @@ def main() -> None:
             print(
                 f"{r['name']} ({r['status']}): {r['turns']} turns, {r['merged']} merged, {r['rejected']} rejected, "
                 f"{r['tasks_done']} tasks done, {r['reviews']} reviews ({r['bad_approvals']} bad approvals), "
-                f"{r['asks_answered']} asks answered"
+                f"{r['asks_answered']} asks answered, score {r['score']:.2f}"
             )
         if not rows:
             print(f"(no agent {a.agent})")
@@ -552,7 +556,10 @@ def main() -> None:
         print(f"task {a.id}: done")
     elif a.cmd == "submit":
         r = api("POST", "/api/submit", {"title": a.title})
-        print(f"submission {r['id']} is {r['status'].replace('_', ' ')}. You will be told the result.")
+        print(
+            f"submission {r['id']} is {r['status'].replace('_', ' ')}: commit {r['sha'][:10]}, no later commits. "
+            "You will be told the result."
+        )
         if r["warning"]:
             print(f"warning: {r['warning']}")
     elif a.cmd == "reviews":
