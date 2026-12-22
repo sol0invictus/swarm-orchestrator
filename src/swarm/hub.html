@@ -119,10 +119,19 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const hash = location.hash.match(/token=([^&]+)/), want = location.hash.match(/p=([^&]+)/);
+const hash = location.hash.match(/token=([^&]+)/), want = location.hash.match(/p=([^&]+)/), code = location.hash.match(/code=([^&]+)/);
 if (hash) localStorage.swarmToken = hash[1];
 if (want) localStorage.swarmProject = want[1];
 if (hash || want) history.replaceState(null, "", location.pathname);
+// a one-time link (`swarm link`): exchanged for the token, which never shows in the URL
+if (code) {
+  const x = new XMLHttpRequest();
+  x.open("POST", "/api/hub/exchange", false);
+  x.setRequestHeader("Content-Type", "application/json");
+  x.send(JSON.stringify({code: code[1]}));
+  if (x.status === 200) localStorage.swarmToken = JSON.parse(x.responseText).token;
+  history.replaceState(null, "", location.pathname);
+}
 const token = localStorage.swarmToken;
 let projects = [], sel = localStorage.swarmProject || "", drawn = "", formFor = "";
 

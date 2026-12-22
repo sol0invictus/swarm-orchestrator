@@ -1,6 +1,7 @@
 """The `swarm` command.
 
-Operator:  plan, go, serve, run, hub, mcp, mods, status, report, export, checkpoints, fork, study, judge
+Operator:  plan, go, serve, run, hub, mcp, wait, set, link, mods, status, report, export, checkpoints, fork,
+           study, judge
 Agents:    read, post, dm, reply, accept, decline, digest, recall, remember, fact, facts, search, agents, record,
            org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, withdraw, reviews, diff,
            approve, reject, verify   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
@@ -177,6 +178,20 @@ def main() -> None:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8700)
     sub.add_parser("mcp", help="the operator's controls as an MCP server, for Claude Code and Codex")
+    p = sub.add_parser(
+        "wait", help="block until something happens in a run (the operator's, through the hub)"
+    )
+    p.add_argument("run", help="the run's name, project/name, or key")
+    p.add_argument(
+        "--until", default="any", choices=["finished", "needs-operator", "paused", "merged", "any"]
+    )
+    p.add_argument("--timeout", type=float, default=30, metavar="MINUTES")
+    p = sub.add_parser("set", help="change a limit of a running run, e.g. limits.max_run_minutes=720")
+    p.add_argument("run")
+    p.add_argument("setting", metavar="KEY=VALUE")
+    sub.add_parser("link", help="a one-time dashboard link (one use, 60 seconds)").add_argument(
+        "run", nargs="?", default=""
+    )
     p = sub.add_parser("mods", help="every extension point and what provides it, with these mods loaded")
     p.add_argument("files", nargs="*", help="mod files or modules, as in `[run] mods`")
     p = sub.add_parser("study", help="run or report a study (variants x repeats)")
@@ -335,6 +350,17 @@ def main() -> None:
             sys.exit(f"swarm: {e}")
         print(f"forked into {new}")
         print(f"next: swarm serve {new}")
+    elif a.cmd in ("wait", "set", "link"):
+        from . import mcp_server
+
+        try:
+            if a.cmd == "wait":
+                r = mcp_server.wait(a.run, a.until, a.timeout)
+                print(f"{r['event']}: {r['why']}")
+            else:
+                print(mcp_server.set_limit(a.run, a.setting) if a.cmd == "set" else mcp_server.link(a.run))
+        except ValueError as e:
+            sys.exit(f"swarm: {e}")
     elif a.cmd == "hub":
         from . import hub
 

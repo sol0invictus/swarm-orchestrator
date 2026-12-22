@@ -214,6 +214,7 @@ def compute(db: DB) -> dict:
     summary = {
         "duration_minutes": (end - started) / 60,
         "finish_reason": db.meta("finish_reason", ""),
+        "code_version": db.meta("code_version", ""),
         "agents": len(agents),
         "turns": len(turns),
         "turn_failure_rate": _share(sum(1 for t in turns if not t["ok"]), len(turns)),
