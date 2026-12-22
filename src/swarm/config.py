@@ -189,6 +189,7 @@ class Limits:
         True  # tell two agents who change the same file, before the merge queue finds out
     )
     overlap_seconds: float = 15  # how often agents' changes are compared
+    poll_seconds: float = 1  # how often the loops look for work: queue, watch (idle agents wait twice this)
     max_run_usd: float = 0
     turn_timeout_minutes: float = 30
     test_timeout_minutes: float = 15

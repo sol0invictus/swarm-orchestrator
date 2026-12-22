@@ -68,7 +68,7 @@ def hub() -> tuple[str, str]:
             [sys.executable, "-m", "swarm.cli", "hub", "--port", str(urllib.parse.urlsplit(url).port)],
             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
         )  # fmt: skip
-    for _ in range(100):
+    for _ in range(300):
         time.sleep(0.2)
         url, token = saved()
         if token and _answers(url, token, "/api/hub/projects"):

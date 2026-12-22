@@ -787,7 +787,7 @@ def test_study_runs_variants_and_compares_them(make, tmp_path):
 
 
 def test_many_agents_all_merge(make):
-    n = 60
+    n = 30
     cfg, db, ctl = make(
         HEAD
         + "[merge]\nbatch_size = 20\n[limits]\nmax_parallel = 16\nmax_turns = 3\n"

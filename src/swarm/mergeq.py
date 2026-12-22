@@ -320,7 +320,7 @@ class MergeQueue:
         while True:
             subs = self.db.q("SELECT * FROM submissions WHERE status='queued' ORDER BY id LIMIT ?", size)
             if not subs:
-                await asyncio.sleep(1)
+                await asyncio.sleep(self.cfg.limits.poll_seconds)
                 continue
             self.busy = True
             try:
