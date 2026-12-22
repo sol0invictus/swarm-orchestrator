@@ -732,7 +732,7 @@ uv run ruff check . && uv run ruff format --check .
 - `swarm plan` proposes a config from one model call and does not look at the workspace.
 - Mods cannot yet change these: the guard's rules, the message
   kinds that wait for an answer (question, blocker, proposal), the judge's harness, the operator's
-  own commands, and the MCP tools. A rule can refuse what an agent does but cannot change it.
+  own commands, and the MCP tools.
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
