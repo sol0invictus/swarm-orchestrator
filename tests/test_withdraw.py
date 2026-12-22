@@ -1,6 +1,5 @@
 import pytest
-from conftest import serving
-from test_swarm import HEAD, WORKERS, commit, drain
+from conftest import HEAD, WORKERS, commit, drain, serving
 
 from swarm.mergeq import SwarmError, git
 

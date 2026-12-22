@@ -1,6 +1,5 @@
-from conftest import serving
+from conftest import HEAD, WORKERS, commit, serving
 from test_failures import wait_for
-from test_swarm import HEAD, WORKERS, commit
 
 from swarm import board
 from swarm.mergeq import git

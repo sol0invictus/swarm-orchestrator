@@ -1,6 +1,6 @@
 """An idle agent that could take an open task is woken once for it, and `status` says when it was not."""
 
-from test_swarm import NEVER
+from conftest import NEVER
 
 TWO = """
 [[agents]]

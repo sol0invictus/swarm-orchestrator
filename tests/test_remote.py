@@ -1,9 +1,8 @@
 import time
 import zlib
 
-from conftest import serving
+from conftest import NEVER, serving
 from test_failures import wait_for
-from test_swarm import NEVER
 
 from swarm.mergeq import git
 

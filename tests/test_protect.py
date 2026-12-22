@@ -1,8 +1,7 @@
 import os
 import stat
 
-from conftest import serving
-from test_swarm import HEAD, WORKERS
+from conftest import HEAD, WORKERS, serving
 
 from swarm import guard
 from swarm.db import DB
