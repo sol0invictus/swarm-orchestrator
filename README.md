@@ -157,6 +157,7 @@ reports_to = "lead"        # four workers per lead; spread evenly
 | `claim` | `open`: agents take tasks themselves. `assigned`: an agent with a manager only works on what it is assigned, and waits until then. |
 | `comms` | `open`: anyone talks to anyone. `team`: manager, reports and teammates, in a channel per team. `chain`: manager and reports only, by DM. |
 | `review_by` | Who reviews a submission: `anyone`, the author's `manager`, the author's `team`, or `independent` (reviewers on another model or harness than the author's, else outside the author's team, else anyone). |
+| `review_overflow` | A reviewer with more than this many submissions waiting (asked and not yet answered) is passed over for the next one, which goes to another eligible reviewer (the fallback of `review_by`: anyone who can review). The one who gets it may review it. 0, the default, is off. |
 | `self_organize` | Agents choose their own manager with `swarm report-to <agent>`: start flat and see what forms. |
 | `hire`, `max_agents` | Who may add agents under themselves with `swarm hire <template>`, up to a cap: `anyone`, `managers`, `vote` (the swarm decides each hire), or a policy from a [mod](#mods). Empty, the default, is nobody. |
 | `hire_cost_turns` | Turns each hire takes out of the hirer's own turn budget, so growing a team is not free. |
@@ -376,6 +377,25 @@ failures in a row the agent is paused with the error on its row. A run does not 
 the cause and `swarm resume`. A turn that
 makes the very same tool call `limits.max_repeats` times (25; 0 turns it off) is stopped as a loop,
 logged as a `loop` incident, and counts as a failed turn.
+
+**Usage while a turn runs.** Cost and tokens are added to an agent's totals as the harness reports
+them, about every 2 seconds, not when the turn ends. Claude reports tokens per call, so tokens (and
+`limits.max_tokens`) are live; it reports cost only in its final line, so cost is added then, and
+Codex adds its usage at the end of the turn. When the agent's own budget or the run's is used up
+mid-turn, the turn is stopped. Agents show when their current turn began (`turn_started`; `status`
+gives `turn_minutes`, the dashboard the longest running turn).
+
+**Turn timeout.** A turn that runs longer than `limits.turn_timeout_minutes` (30; 0 turns it off) is
+stopped, even if it keeps producing output: the harness gets SIGTERM, and SIGKILL 5 seconds later
+if it ignores it. It is logged as a `timeout` incident. This is not a failure: its cost and tokens
+are kept, the session is kept, it does not count toward the three failures, and the agent is run
+again. Turns stopped for a budget are treated the same way.
+
+**Idle agents.** An idle agent that could take an open task (it holds fewer than
+`limits.max_claimed_tasks`, the claim mode shows it the task, and no decision is gating) is woken once
+for each task. A task is only counted as offered when it was shown, so an agent that was busy when
+the task appeared is woken when it is free. `status` lists those still idle as `idle_with_work`, and
+`/api/state` carries the same list.
 
 **Leaving.** An agent can leave the swarm: you retire it in the dashboard, a manager or a vote
 retires it (`org.fire`), chaos removes it, or its budget runs out and a successor takes over
@@ -646,7 +666,9 @@ reply, mention, DM, unanswered and cross-lane shares, questions and blockers rai
 got an answer, how many were left open and the median minutes to an answer and spent blocked,
 blockers escalated, proposals made and declined, facts, pins, agents that left, successions,
 plants and the share caught, bad approvals, review counts, approval rate and whether the
-reviewer looked at the diff, tool-time share, busy share, and first, best and final eval score.
+reviewer looked at the diff, review latency (median minutes to a review, and from submission to its
+last verdict, median and longest), rework (`submissions_per_merge`, 1 means none) and queue wait
+(last review to merge), tool-time share, busy share, and first, best and final eval score.
 
 ### Tripwires
 

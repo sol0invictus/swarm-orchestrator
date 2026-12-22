@@ -197,14 +197,16 @@ def open_dashboard(run: str = "") -> str:
 
 
 def status(run: str) -> dict:
-    """Where a run stands: state, agents, task and submission counts, spend, eval score, and what
-    needs the operator: questions and blockers addressed to them, submissions waiting for their
-    approval, open group decisions and incidents."""
+    """Where a run stands: state, agents (with how long a running turn has lasted), task and submission
+    counts, spend, eval score, and what needs the operator: questions and blockers addressed to them,
+    submissions waiting for their approval, open group decisions, incidents, and idle_with_work, idle
+    agents that could take an open task."""
     base, token, summary = find(run)
     s, asks = http(base, token, "GET", "/api/state"), http(base, token, "GET", "/api/asks")
     agents = [
         {"name": a["name"], "status": a["hold"] or a["state"], "turns": a["turns"], "usd": round(a["usd"], 2)}
         | {k: a[k] for k in ("lane", "boss", "note") if a[k]}
+        | ({"turn_minutes": round((time.time() - a["turn_started"]) / 60, 1)} if a["turn_started"] else {})
         for a in s["agents"]
     ]
     return {
@@ -225,6 +227,7 @@ def status(run: str) -> dict:
             for d in http(base, token, "GET", "/api/decisions") if d["status"] == "open"
         ],
         "incidents": s["incident_count"],
+        "idle_with_work": s["idle_with_work"],
     }  # fmt: skip
 
 

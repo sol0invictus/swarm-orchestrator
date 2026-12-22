@@ -12,6 +12,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+from collections import Counter
 from pathlib import Path
 
 from . import board, judge, mods, org, sandbox
@@ -47,6 +48,20 @@ def kill(proc: asyncio.subprocess.Process) -> None:
         os.killpg(proc.pid, signal.SIGTERM)  # the process and everything it started
     except (ProcessLookupError, PermissionError):  # gone, or (on macOS) exited and not yet reaped
         pass
+
+
+async def stop(proc: asyncio.subprocess.Process, grace: float = 5) -> None:
+    """End a process and what it started. One that ignores the polite signal is killed after `grace` seconds."""
+    if proc.returncode is None:
+        kill(proc)
+        try:
+            await asyncio.wait_for(proc.wait(), grace)
+        except TimeoutError:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            await proc.wait()
 
 
 async def sh(
@@ -156,10 +171,33 @@ class MergeQueue:
         anyone may."""
         specs = {r["name"]: json.loads(r["spec"]) for r in self.db.q("SELECT name, spec FROM agents")}
         models = {n: (s.get("harness"), s.get("model")) for n, s in specs.items()}
-        rows = self.db.q("SELECT name FROM agents WHERE hold='' AND name!=?", author)
-        names = [r["name"] for r in rows if specs[r["name"]].get("can_review", True)]
+        names = self._eligible(author)
         near = mods.review_by.get(self.cfg.org.review_by)(org.tree(self.db), author, names, models)
         return [n for n in names if n in near] or names
+
+    def _eligible(self, author: str) -> list[str]:
+        rows = self.db.q("SELECT name, spec FROM agents WHERE hold='' AND name!=?", author)
+        return [r["name"] for r in rows if json.loads(r["spec"]).get("can_review", True)]
+
+    def _waiting_on(self) -> Counter:
+        """How many submissions each reviewer was asked about and has not yet answered."""
+        load: Counter = Counter()
+        for s in self.db.q(
+            "SELECT id, reviewers FROM submissions WHERE status='in_review' AND reviewers!=''"
+        ):
+            done = {r["reviewer"] for r in self.db.q("SELECT reviewer FROM reviews WHERE sub=?", s["id"])}
+            load.update(set(s["reviewers"].strip(",").split(",")) - done)
+        return load
+
+    def _overflow(self, author: str, picked: list[str]) -> list[str]:
+        """`[org] review_overflow`: reviewers with more than that many submissions waiting are passed
+        over. If all of those picked are, anyone else eligible who is not takes it."""
+        load, limit = self._waiting_on(), self.cfg.org.review_overflow
+        light = [r for r in picked if load[r] <= limit]
+        if light or not limit:
+            return light or picked
+        others = [r for r in self._eligible(author) if load[r] <= limit]
+        return self.rng.sample(others, len(others)) or picked
 
     def _after_review(self) -> str:
         return "awaiting_approval" if self.cfg.merge.require_approval else "queued"
@@ -209,7 +247,10 @@ class MergeQueue:
         if self.cfg.org.use_records:  # the best record first; the shuffle breaks ties
             by = scores(self.db)
             picked.sort(key=lambda n: -by[n])
+        if self.cfg.org.review_overflow:
+            picked = self._overflow(agent, picked)
         picked = picked[: self.cfg.merge.required_reviews]
+        self.db.x("UPDATE submissions SET reviewers=? WHERE id=?", "," + ",".join(picked) + ",", sid)
         board.post(
             self.db, "merge-bot", "reviews",
             f"Submission {sid} from {agent}: {title}. Reviewers: {' '.join('@' + r for r in picked)}. "
@@ -264,7 +305,7 @@ class MergeQueue:
             raise SwarmError(f"submission {sub_id} is not waiting for review")
         if reviewer == sub["agent"]:
             raise SwarmError("you cannot review your own submission")
-        if reviewer not in self._reviewers(sub["agent"]):
+        if reviewer not in self._reviewers(sub["agent"]) and f",{reviewer}," not in sub["reviewers"]:
             raise SwarmError("you are not a reviewer")
         if not comment.strip():
             raise SwarmError("say what you checked, or what is wrong")

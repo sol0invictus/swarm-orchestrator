@@ -45,6 +45,7 @@ class Parsed:
     tool_started: bool = False  # a tool call began (for harnesses that report it only when it ends)
     done: bool = False  # the harness reported a successful end of turn
     error: str = ""
+    running: tuple[str, int, int] | None = None  # (call id, tokens in, tokens out) so far in this turn
 
 
 @dataclass
@@ -103,6 +104,11 @@ def _clip(value, n: int = 1500) -> str:
     return text if len(text) <= n else text[:n] + f" ... [{len(text) - n} more chars]"
 
 
+def _tokens_in(usage: dict) -> int:
+    keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    return sum(usage.get(k, 0) for k in keys)
+
+
 @mods.harness("claude")
 class Claude(Classifies):
     binary, prompt_on_stdin, reports_done, guards = "claude", False, True, True
@@ -139,6 +145,8 @@ class Claude(Classifies):
         kind = ev.get("type")
         p.session_id = ev.get("session_id") or ""
         if kind in ("assistant", "user"):
+            if kind == "assistant" and (u := ev.get("message", {}).get("usage")):
+                p.running = (ev["message"].get("id", ""), _tokens_in(u), u.get("output_tokens", 0))
             content = ev.get("message", {}).get("content", [])
             for block in content if isinstance(content, list) else []:
                 t = block.get("type")
@@ -153,10 +161,7 @@ class Claude(Classifies):
             p.events.append(("output", "context compacted"))
         elif kind == "result":
             u = ev.get("usage") or {}
-            p.tokens_in = sum(
-                u.get(k, 0)
-                for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-            )
+            p.tokens_in = _tokens_in(u)
             p.tokens_out = u.get("output_tokens", 0)
             p.usd = ev.get("total_cost_usd") or 0.0
             if ev.get("is_error"):
