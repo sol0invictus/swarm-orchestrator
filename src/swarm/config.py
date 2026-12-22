@@ -34,6 +34,7 @@ class Run:
     stop_when: str = ""
     mods: list[str] = field(default_factory=list)  # Python files or modules that extend the swarm (mods.py)
     prompts: str = ""  # a file laid over the built-in instructions to agents, section by section (prompts.py)
+    verify_evidence: bool = True  # stop_when = "verified": a pass needs a `swarm verify --run` that exited 0
     quiet_seconds: int = 20  # how long nothing must happen before a run counts as quiescent
     stagger_seconds: float = 0  # delay between agent starts, so later agents see earlier posts
     sample_seconds: int = 10  # time-series sampling interval
@@ -167,6 +168,10 @@ class Limits:
     max_run_minutes: float = 0
     warn_minutes: float = 0  # this long before max_run_minutes, everyone is told to land what they have
     stall_minutes: float = 20  # an agent holding tasks with no turn for this long is reported; 0 = never
+    overlap_warnings: bool = (
+        True  # tell two agents who change the same file, before the merge queue finds out
+    )
+    overlap_seconds: float = 15  # how often agents' changes are compared
     max_run_usd: float = 0
     turn_timeout_minutes: float = 30
     test_timeout_minutes: float = 15

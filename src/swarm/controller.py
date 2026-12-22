@@ -946,8 +946,23 @@ class Controller:
 
     def verified(self) -> bool:
         """The merged work as it stands now has been passed by a verifier."""
-        last = self.db.one("SELECT sha, ok FROM verifications ORDER BY id DESC LIMIT 1")
+        last = self.db.one("SELECT sha, ok FROM verifications WHERE cmd='' ORDER BY id DESC LIMIT 1")
         return bool(last and last["ok"] and last["sha"] == self.mq.head)
+
+    async def verify_run(self, me: str, command: str) -> tuple[int, str]:
+        """Run a verifier's command on a fresh export of the integration commit and keep the result as
+        evidence for that commit."""
+        if me not in self.specs or not self.specs[me].can_verify:
+            raise SwarmError("you are not a verifier in this run")
+        if not command.strip():
+            raise SwarmError("say which command to run")
+        head, wait = self.mq.head, self.cfg.limits.test_timeout_minutes * 60 or None
+        rc, out = await self.mq.run_on_export(head, command, wait, {})
+        self.db.x(
+            "INSERT INTO verifications(ts, agent, sha, ok, text, cmd, rc, out) VALUES(?,?,?,?,?,?,?,?)",
+            time.time(), me, head, int(rc == 0), "", command, rc, out.strip()[-1500:],
+        )  # fmt: skip
+        return rc, out
 
     def verify(self, me: str, ok: bool, text: str) -> None:
         """A verifier's verdict on the merged work. It counts for the integration branch as it stands,
@@ -965,6 +980,15 @@ class Controller:
             raise SwarmError(
                 f"your copy does not have the latest merged work ({head[:10]}). "
                 f"Run `git merge {cfg.integration_branch}`, check it, then verify."
+            )
+        if (
+            ok
+            and cfg.run.stop_when == "verified"
+            and cfg.run.verify_evidence
+            and not self.db.val("SELECT COUNT(*) FROM verifications WHERE sha=? AND cmd!='' AND rc=0", head)
+        ):
+            raise SwarmError(
+                f'a pass needs evidence: run `swarm verify --run "<command>"` on {head[:10]} and have it exit 0.'
             )
         self.db.x(
             "INSERT INTO verifications(ts, agent, sha, ok, text) VALUES(?,?,?,?,?)",

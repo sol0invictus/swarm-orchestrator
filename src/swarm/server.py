@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, fork, metrics, mods, org, protocols
+from . import board, fork, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -185,6 +185,10 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         """Every agent's track record, open to the agents: what a manager goes by when it hires,
         retires or hands out work."""
         return metrics.records(db)
+
+    @app.get("/api/overlaps")
+    def overlap_list(_: str = Depends(who)):
+        return upkeep.overlaps(ctl)
 
     @app.get("/api/agents")
     def agents(_: str = Depends(who)):
@@ -429,7 +433,10 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         return {"result": mq.review(me, sub_id, action == "approve", body.get("reason", ""))}
 
     @app.post("/api/verify")
-    def verify(body: dict = Body(...), me: str = Depends(who)):
+    async def verify(body: dict = Body(...), me: str = Depends(who)):
+        if body.get("run"):
+            rc, out = await ctl.verify_run(me, str(body["run"]))
+            return {"sha": mq.head[:10], "rc": rc, "out": out[-1500:]}
         ctl.may("verify", me, ok=bool(body.get("ok")), text=str(body.get("text") or ""))
         ctl.verify(me, bool(body.get("ok")), str(body.get("text") or ""))
         return {"sha": mq.head[:10]}

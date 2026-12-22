@@ -982,7 +982,10 @@ def test_fork_continues_from_a_checkpoint_under_a_changed_organisation(make):
     assert (new / "notes" / "w1.md").read_text() == "what I did so far"
     assert (cfg2.worktree("w2") / "draft.txt").read_text() == "committed, not submitted\n"
     assert git(cfg2.worktree("w2"), "branch", "--show-current") == "swarm/flat/w2"
-    assert abs(float(db2.meta("started_at")) - float(db.meta("started_at")) - 600) < 5
+    jump = float(db2.meta("started_at")) - float(db.meta("started_at"))
+    assert (
+        600 <= jump <= 600 + time.time() - saved["ts"]
+    )  # the ten minutes, and the time the test itself took
     # The changed organisation is applied: the manager is gone, its task is free, the rest are flat.
     assert bosses(db2) == {"w1": "", "w2": "", "w3": ""}
     assert db2.one("SELECT status, owner FROM tasks WHERE id=1") == {"status": "open", "owner": ""}
@@ -1451,12 +1454,15 @@ def test_votes_can_hire_and_an_exhausted_agent_gets_a_successor(make):
     db.x("INSERT INTO tasks(title, status, owner, created) VALUES('long job', 'claimed', 'w1', 1)")
     (ctl.notes_dir / "w1.md").write_text("half way through the long job\n")
     with serving(cfg, db, ctl) as (call, _):
-        deadline = time.time() + 30
-        while time.time() < deadline and db.agent("w1")["hold"] != "retired":
-            time.sleep(0.2)
+        deadline = time.time() + 60
+        while time.time() < deadline and not (
+            db.agent("w1")["hold"] == "retired" and db.val("SELECT owner FROM tasks WHERE id=1") != "w1"
+        ):
+            time.sleep(0.2)  # w1 is out of turns and retired, and a successor has its task
         asked = call("w2", "POST", "/api/hire", {"template": "w"})[1]["decision"]
         for voter in ("w2", "w3"):
             call(voter, "POST", f"/api/decisions/{asked}/vote", {"choice": 1})
+        deadline = time.time() + 60
         while time.time() < deadline and not (db.agent("w4") and db.agent("w5")):
             time.sleep(0.2)
     # w1 ran its one turn with a task in hand, so a new agent took over its task and notes. The vote hired the other.
@@ -1683,7 +1689,12 @@ CHECK = """
 cat > prompt.txt
 grep -q "Every task is done" prompt.txt || exit 0
 swarm verify --pass "too early" > early.txt 2>&1
-git merge -q swarm/t/main && test -f a.txt && swarm verify --pass "a.txt is there"
+git merge -q swarm/t/main && test -f a.txt || exit 0
+swarm verify --pass "no evidence yet" > refused.txt 2>&1
+swarm verify --run "test -s nothing.txt" > failed-run.txt 2>&1
+swarm verify --pass "still no good run" > refused2.txt 2>&1
+swarm verify --run "test -f a.txt && echo has a" > run.txt 2>&1
+swarm verify --pass "a.txt is there"
 """
 
 
@@ -1702,6 +1713,14 @@ def test_a_run_finishes_only_when_a_verifier_passed_the_merged_work(make):
     )
     # The verifier's copy must hold the merged work before its verdict counts.
     assert "does not have the latest merged work" in (cfg.worktree("checker") / "early.txt").read_text()
+    work = cfg.worktree("checker")
+    assert "a pass needs evidence" in (work / "refused.txt").read_text()
+    assert "a pass needs evidence" in (work / "refused2.txt").read_text()  # a run that failed is no evidence
+    assert "exit 0" in (work / "run.txt").read_text() and "has a" in (work / "run.txt").read_text()
+    runs = compute(db)["verify_evidence"]
+    newest, older = runs[0], runs[1]
+    assert (newest["cmd"], newest["rc"], newest["sha"]) == ("test -f a.txt && echo has a", 0, ctl.mq.head)
+    assert older["rc"] == 1 and "has a" in newest["out"]
     s = compute(db)["summary"]
     assert (s["verified"], s["verifications"], s["verifications_failed"]) == (1, 1, 0)
     ctl.verify("checker", False, "a.txt is empty")

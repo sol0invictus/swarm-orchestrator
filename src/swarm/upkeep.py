@@ -1,13 +1,16 @@
 """What the swarm does on its own while a run is live, about once a second: close decision rounds
 and hand out tasks, take unanswered blockers to a manager, remove an agent for a resilience study,
-warn that time is running out, report stalled agents, and ask for the merged work to be verified.
+warn that time is running out, report stalled agents, warn agents that edit the same file, and ask
+for the merged work to be verified.
 
 Each is a handler of the `tick` event, registered like a mod's and run before them. What a job
 remembers between ticks is in `ctl.state`. Each has a setting that switches it off."""
 
+import threading
 import time
 
 from . import board, mods, protocols
+from .mergeq import git
 
 
 @mods.on("tick")
@@ -71,6 +74,62 @@ def stalls(ctl) -> None:
             board.post(ctl.db, "swarm", "general", text)
 
 
+def changed_files(ctl, name: str) -> set[str]:
+    """Files an agent has changed against the integration branch: committed, edited or new."""
+    wt, integ = ctl.cfg.worktree(name), ctl.cfg.integration_branch
+    out = (
+        git(wt, "diff", "--name-only", f"{integ}...HEAD", check=False),
+        git(wt, "diff", "--name-only", "HEAD", check=False),
+        git(wt, "ls-files", "--others", "--exclude-standard", check=False),
+    )
+    return {path for lines in out for path in lines.splitlines()}
+
+
+def overlaps(ctl) -> list[dict]:
+    """[{path, agents}] for each file that two or more live agents have changed, from the last scan."""
+    return ctl.state.get("overlaps", [])
+
+
+def scan_overlaps(ctl) -> None:
+    """Look for files two agents are both changing; tell both, once per pair and file."""
+    db, told = ctl.db, ctl.state.setdefault("overlap_told", set())
+    names = [r["name"] for r in db.q("SELECT name FROM agents WHERE hold='' ORDER BY name")]
+    by_path: dict[str, list[str]] = {}
+    for name in names:
+        for path in sorted(changed_files(ctl, name)):
+            by_path.setdefault(path, []).append(name)
+    ctl.state["overlaps"] = [{"path": p, "agents": a} for p, a in sorted(by_path.items()) if len(a) > 1]
+    for path, agents in by_path.items():
+        for i, a in enumerate(agents):
+            for b in agents[i + 1 :]:
+                if (a, b, path) in told:
+                    continue
+                told.add((a, b, path))
+                ctl.incident(a, 0, "overlap", f"{path}: {a} and {b}")
+                ctl.emit("overlap", path=path, agents=[a, b])
+                for me, other in ((a, b), (b, a)):
+                    tasks = db.val(
+                        "SELECT group_concat('#' || id || ' ' || title, '; ') FROM tasks WHERE owner=? AND status='claimed'",
+                        other,
+                    )
+                    text = ctl.text("overlap", path=path, other=other, tasks=tasks or "no task")
+                    if text:
+                        board.tell(db, me, text)
+
+
+@mods.on("tick")
+def watch_overlaps(ctl) -> None:
+    """`limits.overlap_warnings`: every `overlap_seconds`, scan in a thread so git never holds up the tick."""
+    now, running = time.time(), ctl.state.get("overlap_thread")
+    if not ctl.cfg.limits.overlap_warnings or (running and running.is_alive()):
+        return
+    if now - ctl.state.get("overlaps_checked", 0) < ctl.cfg.limits.overlap_seconds:
+        return
+    ctl.state["overlaps_checked"] = now
+    ctl.state["overlap_thread"] = threading.Thread(target=scan_overlaps, args=(ctl,), daemon=True)
+    ctl.state["overlap_thread"].start()
+
+
 @mods.on("tick")
 def ask_verifiers(ctl) -> None:
     """Once every task is done and nothing is in the queue, ask the verifiers to check the merged
@@ -78,7 +137,7 @@ def ask_verifiers(ctl) -> None:
     db, head = ctl.db, ctl.mq.head
     if ctl.cfg.run.stop_when != "verified" or db.meta("verify_asked") == head or ctl.mq.busy:
         return
-    if db.val("SELECT COUNT(*) FROM verifications WHERE sha=?", head):
+    if db.val("SELECT COUNT(*) FROM verifications WHERE cmd='' AND sha=?", head):
         return
     tasks = db.one("SELECT COUNT(*) AS n, SUM(status!='done') AS left FROM tasks")
     waiting = db.val("SELECT COUNT(*) FROM submissions WHERE status IN ('in_review', 'queued', 'testing')")

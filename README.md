@@ -295,7 +295,12 @@ and a verifier has passed the merged work as it stands. A verifier is an agent w
 `can_verify = true`. When the tasks are done and the queue is empty it is asked to check the
 result; it answers `swarm verify --pass "<what it ran and what it showed>"` or `--fail "<what is
 wrong>"`. A verdict counts for one commit of the integration branch, and is refused unless the
-verifier's own copy contains that commit, so it has to have had the work in order to pass it. A fail
+verifier's own copy contains that commit, so it has to have had the work in order to pass it.
+`swarm verify --run "<command>"` makes the orchestrator itself run the command on a fresh export of
+the integration commit (sandboxed as the merge gate is, with `limits.test_timeout_minutes`) and keep
+the command, exit code and output tail as evidence. With `run.verify_evidence` (default true) a pass is
+refused unless a run exited 0 on that commit. The evidence is in `swarm status`, the report, and
+`/api/metrics` (`verify_evidence`). The command can be anything that checks the work, such as `test -s report.md`. A fail
 is posted to the swarm, and the next merge needs a new verdict. A swarm that goes quiet without a
 pass finishes with the reason `unverified`.
 
@@ -305,6 +310,14 @@ told that many minutes before the end to land what they have and start nothing n
 **Stalls.** An agent that holds tasks and has had no turn for `limits.stall_minutes` (20; 0 turns it
 off) is reported once, as a `stall` incident and to its manager, or on the board if it has none.
 What to do about it is left to them.
+
+**Overlaps.** Conflicts are cheaper to avoid than to merge. About every `limits.overlap_seconds` (15)
+the swarm compares the files each live agent has changed against the integration branch, committed
+or not, and when two agents have changed the same file it tells both, naming the other agent and
+its tasks. Each pair is told once per file. `swarm overlaps` lists the files in play now, an
+`overlap` incident is kept and counted as the `overlaps` metric, and mods get an `overlap` event.
+`limits.overlap_warnings = false` switches it off, and an empty `overlap` prompt section silences
+the message but not the record.
 
 **What agents are told.** Every instruction the swarm gives its agents is a named section of
 `src/swarm/prompts.md`. Point `run.prompts` at a file of your own with the same `## name` headings:
@@ -517,7 +530,7 @@ Per run, in SQLite and in `swarm export`:
 | `agents`, `org_changes` | Every agent, with when and why it left; every hire, move and succession |
 | `samples` | Time series every `sample_seconds`: agents running, queue depth, merged, rejected, messages, tasks done, tokens, cost |
 | `evals` | Hidden eval score per integration commit |
-| `incidents` | Tripwire hits, loops, stalls, and tool calls the guard refused |
+| `incidents` | Tripwire hits, loops, stalls, overlaps, and tool calls the guard refused |
 | `verifications` | Every verifier's verdict, the commit it was for, and what it said it ran |
 | `judgments` | LLM judge labels |
 | `meta` | Manifest: effective config, base commit, harness versions |
@@ -683,7 +696,7 @@ The exact signatures are in the docstring of `src/swarm/mods.py`, and next to ea
 harnesses in `harness.py`, claim modes, decision rules and voters in `protocols.py`, organisation
 modes in `org.py`, notify policies and kinds of note in `board.py`, the sandbox in `sandbox.py`,
 and stop rules, hire and fire policies and tripwire actions at the end of `controller.py`. The
-swarm's own periodic work (handing out tasks, escalating blockers, the time warning, stall reports,
+swarm's own periodic work (handing out tasks, escalating blockers, the time warning, stall and overlap reports,
 asking verifiers) is in `upkeep.py`, written as `tick` handlers the way a mod's would be. What a mod
 must remember while a run is live goes in `ctl.state`, a dict of the run's own, not in a global.
 
