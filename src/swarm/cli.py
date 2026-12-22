@@ -1,8 +1,8 @@
 """The `swarm` command.
 
-Operator:  plan, serve, run, hub, mcp, mods, status, report, export, checkpoints, fork, study, judge
+Operator:  plan, go, serve, run, hub, mcp, mods, status, report, export, checkpoints, fork, study, judge
 Agents:    read, post, dm, reply, accept, decline, digest, recall, remember, fact, facts, search, agents, record,
-           org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, reviews, diff,
+           org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, withdraw, reviews, diff,
            approve, reject, verify   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
 """
 
@@ -182,16 +182,23 @@ def main() -> None:
     p = sub.add_parser("study", help="run or report a study (variants x repeats)")
     p.add_argument("action", choices=["run", "report"])
     p.add_argument("study")
-    p = sub.add_parser("plan", help="propose a team and tasks for a goal, as a config to read and then start")
-    p.add_argument("goal")
-    p.add_argument("--out", default="swarm.toml", help="where to write the config (default: swarm.toml)")
-    p.add_argument("--repo", default=".", help="the workspace, relative to the config (default: its folder)")
-    p.add_argument(
-        "--harness", default="claude", choices=["claude", "codex"], help="plans, and runs the agents"
-    )
-    p.add_argument("--model", default="")
-    p.add_argument("--agents", type=int, default=6, help="the most agents to propose")
-    p.add_argument("--max-turns", type=int, default=20, help="each agent's turn budget")
+    for name, text in (
+        ("plan", "propose a team and tasks for a goal, as a config to read and then start"),
+        ("go", "plan for a goal, show the team, tasks and limits, and on a yes serve it"),
+    ):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("goal")
+        p.add_argument("--out", default="swarm.toml", help="where to write the config (default: swarm.toml)")
+        p.add_argument(
+            "--repo", default=".", help="the workspace, relative to the config (default: its folder)"
+        )
+        p.add_argument(
+            "--harness", default="claude", choices=["claude", "codex"], help="plans, and runs the agents"
+        )
+        p.add_argument("--model", default="")
+        p.add_argument("--agents", type=int, default=6, help="the most agents to propose")
+        p.add_argument("--max-turns", type=int, default=20, help="each agent's turn budget")
+    sub.choices["go"].add_argument("--yes", action="store_true", help="start without asking")
     p = sub.add_parser("judge", help="label a finished run's traces with an LLM judge")
     p.add_argument("target")
     p.add_argument("--rubric", default="mast", help="mast, approaches, or a path to a rubric TOML")
@@ -275,7 +282,12 @@ def main() -> None:
     p = sub.add_parser("fire", help="retire an agent, where the run lets you")
     p.add_argument("agent")
     p.add_argument("why")
-    sub.add_parser("submit", help="send your branch to the merge queue").add_argument("title")
+    p = sub.add_parser("submit", help="send your branch to the merge queue")
+    p.add_argument("title")
+    p.add_argument("--task", type=int, default=0, help="the task this is for")
+    p.add_argument("--from", dest="ref", default="", help="a branch or commit with only that task's work")
+    sub.add_parser("withdraw", help="take back your submission while it waits").add_argument("id", type=int)
+    sub.add_parser("submissions", help="where your own submissions stand")
     sub.add_parser("reviews", help="submissions waiting for review")
     sub.add_parser("diff", help="show a submission's changes").add_argument("id", type=int)
     for name in ("approve", "reject"):
@@ -363,13 +375,18 @@ def main() -> None:
             run_study(a.study) if a.action == "run" else print(report_study(a.study))
         except ValueError as e:
             sys.exit(f"swarm: {e}")
-    elif a.cmd == "plan":
+    elif a.cmd in ("plan", "go"):
         from .plan import propose
 
         try:
             print(propose(a.goal, Path(a.out), a.repo, a.harness, a.model, a.agents, a.max_turns))
         except (ValueError, OSError) as e:
             sys.exit(f"swarm: {e}")
+        if a.cmd == "go":
+            print(Path(a.out).read_text())
+            if not a.yes and input("Start this? [y/N] ").strip().lower() not in ("y", "yes"):
+                sys.exit(f"swarm: not started. Change {a.out} if you like, then: swarm serve {a.out}")
+            serve(argparse.Namespace(config=a.out, set=None, data_dir=None), headless=False)
     elif a.cmd == "verify":
         if a.run:
             r = api("POST", "/api/verify", {"run": a.run})
@@ -561,13 +578,29 @@ def main() -> None:
         api("POST", f"/api/tasks/{a.id}/done", {"result": a.result})
         print(f"task {a.id}: done")
     elif a.cmd == "submit":
-        r = api("POST", "/api/submit", {"title": a.title})
+        r = api("POST", "/api/submit", {"title": a.title, "task": a.task, "ref": a.ref})
         print(
             f"submission {r['id']} is {r['status'].replace('_', ' ')}: commit {r['sha'][:10]}, no later commits. "
             "You will be told the result."
         )
         if r["warning"]:
             print(f"warning: {r['warning']}")
+    elif a.cmd == "withdraw":
+        api("POST", f"/api/submissions/{a.id}/withdraw")
+        print(f"submission {a.id} withdrawn")
+    elif a.cmd == "submissions":
+        rows = api("GET", f"/api/submissions?agent={os.environ.get('SWARM_AGENT', '')}")
+        for s in rows:
+            votes = ", ".join(f"{v['reviewer']}: {v['verdict']}" for v in s["reviews"])
+            why = s["reason"] or s["detail"]
+            print(
+                f"{s['id']} {s['status'].replace('_', ' ')}: {s['title']}"
+                + (f" (task #{s['task']})" if s["task"] else "")
+                + (f" | reviews {votes}" if votes else "")
+                + (f" | {why}" if why else "")
+            )
+        if not rows:
+            print("(no submissions)")
     elif a.cmd == "reviews":
         rows = api("GET", "/api/submissions?status=in_review")
         for s in rows:

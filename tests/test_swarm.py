@@ -1524,9 +1524,8 @@ def test_planted_bad_changes_measure_the_reviewers(make, tmp_path):
     s = compute(db)["summary"]
     assert (s["plants"], s["plants_caught_share"], s["bad_approvals"], s["submissions"]) == (1, 0, 1, 1)
     assert {r["name"]: r["bad_approvals"] for r in metrics_records(db)}[reviewer] == 1
-    assert (
-        db.q("SELECT 1 FROM messages WHERE author='merge-bot' AND channel LIKE 'dm:%'") == []
-    )  # nobody is told
+    told = db.q("SELECT body FROM messages WHERE author='merge-bot' AND channel LIKE 'dm:%'")
+    assert [m["body"][:12] for m in told] == [f"Submission {real}"]  # nobody is told of the plant
 
 
 def test_old_automatic_checkpoints_are_pruned(make):
