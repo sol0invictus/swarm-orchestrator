@@ -92,7 +92,9 @@ def related(db: DB, body: str) -> set[str]:
     out = {owner(db, "task", t) for t in TASK.findall(body)}
     words = {w for w in PATH.findall(body) if "/" in w or "." in w}
     if words:
-        rows = db.q("SELECT DISTINCT agent, files FROM submissions WHERE status!='rejected' AND plant=0")
+        rows = db.q(
+            "SELECT DISTINCT agent, files FROM submissions WHERE status NOT IN ('rejected', 'withdrawn') AND plant=0"
+        )
         out |= {r["agent"] for r in rows if words & set(r["files"].split())}
     return out - {""}
 
@@ -365,6 +367,29 @@ def digest(db: DB, channels: list[str] | None, working_minutes: float) -> str:
 def tell(db: DB, agent: str, text: str) -> None:
     """A notice from the swarm itself to one agent: an assignment, a finished task, a new manager."""
     post(db, "swarm", dm_channel(agent, "swarm"), text)
+
+
+def close_task(db: DB, task_id: int, me: str, result: str) -> bool:
+    """Mark a task done by `me` (its owner, whoever assigned it, or the operator), and tell whoever asked
+    for it, and the owner of its parent once every subtask is done. False if it is not `me`'s to close."""
+    sql = (
+        "UPDATE tasks SET status='done', done=?, result=? WHERE id=? AND status!='done' "
+        "AND (owner=? OR assigned_by=? OR ?='human')"
+    )
+    if not db.x(sql, time.time(), result, task_id, me, me, me)[1]:
+        return False
+    t = db.one("SELECT * FROM tasks WHERE id=?", task_id)
+    asker = t["assigned_by"] if db.agent(t["assigned_by"]) else t["created_by"]  # not "auction"
+    if asker != me and db.agent(asker):
+        said = f" Result: {result}" if result else ""
+        tell(db, asker, f"Task #{task_id} ({t['title']}) was finished by {me}.{said}")
+    parent = t["parent"] and db.one("SELECT * FROM tasks WHERE id=? AND status!='done'", t["parent"])
+    if parent and not db.val("SELECT COUNT(*) FROM tasks WHERE parent=? AND status!='done'", parent["id"]):
+        lead = parent["owner"] or parent["created_by"]
+        if lead not in (me, asker) and db.agent(lead):
+            tell(db, lead, f"Every subtask of task #{parent['id']} ({parent['title']}) is done.")
+    db.emit("task_done", task=t)
+    return True
 
 
 def inbox(db: DB, agent: str, limit: int = 30) -> list[dict]:

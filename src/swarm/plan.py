@@ -2,7 +2,9 @@
 read, change and then start. Nothing runs until you start it."""
 
 import json
+import subprocess
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 from . import judge
@@ -16,6 +18,9 @@ is files: code, documents, data, research.
 The goal:
 {goal}
 
+The workspace they start from:
+{workspace}
+
 Propose the smallest team that does this well, and the tasks to start from. Rules:
 - 2 to {agents} agents in total. Use one template with a count for agents that do the same kind of work.
 - Names are lowercase letters, digits and dashes. Every prompt is one or two sentences on that
@@ -23,7 +28,8 @@ Propose the smallest team that does this well, and the tasks to start from. Rule
 - Add a manager only if the work needs one; a template reports to it with "reports_to".
 - Exactly one template is the verifier ("can_verify": true): it checks the finished whole against the
   goal by running it, and the run is finished only when it has passed.
-- 3 to 12 tasks, each small enough for one agent, with "deps" listing the 1-based positions of the
+- 3 to 12 tasks, each small enough for one agent; name the real files or folders of the workspace a task
+  works on, where there are any. With "deps" listing the 1-based positions of the
   tasks that must be done first.
 - "test_command" is a shell command that must pass on every merge, or "" if there is no sensible one yet.
 
@@ -31,6 +37,50 @@ Answer with JSON only:
 {{"name": "<short run name>", "test_command": "",
   "agents": [{{"name": "", "count": 1, "prompt": "", "reports_to": "", "can_create_tasks": false, "can_verify": false}}],
   "tasks": [{{"title": "", "body": "", "deps": []}}]}}"""
+
+
+TESTS = (  # a file that shows how the workspace is tested, and the command that follows from it
+    ("pytest.ini", "pytest"),
+    ("tox.ini", "pytest"),
+    ("Cargo.toml", "cargo test"),
+    ("go.mod", "go test ./..."),
+    ("package.json", "npm test"),
+)
+
+
+def _git(repo: Path, *args: str) -> list[str]:
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+    return r.stdout.splitlines() if r.returncode == 0 else []
+
+
+def workspace(repo: Path, files: int = 60, readme_chars: int = 1500, commits: int = 8) -> str:
+    """A bounded summary of a workspace for the planner: files, kinds of file, README head, how it is
+    tested, recent history. Any kind of work, not only code."""
+    names = _git(repo, "ls-files") or [
+        str(p.relative_to(repo)) for p in sorted(repo.rglob("*")) if p.is_file() and ".git" not in p.parts
+    ]
+    if not names:
+        return "(empty: nothing exists yet)"
+    kinds = Counter(Path(n).suffix or "(none)" for n in names)
+    out = [
+        f"{len(names)} files; most common kinds: " + ", ".join(f"{k} x{n}" for k, n in kinds.most_common(5))
+    ]
+    out.append(
+        "files:\n"
+        + "\n".join(names[:files])
+        + (f"\n... and {len(names) - files} more" if len(names) > files else "")
+    )
+    readme = next((n for n in names if n.lower().startswith("readme")), "")
+    if readme:
+        out.append(f"{readme}, start:\n" + (repo / readme).read_text(errors="replace")[:readme_chars])
+    test = next((cmd for f, cmd in TESTS if f in names), "")
+    if "pyproject.toml" in names and "pytest" in (repo / "pyproject.toml").read_text(errors="replace"):
+        test = "pytest"
+    if test:
+        out.append(f"how it seems to be tested: {test}")
+    if log := _git(repo, "log", f"-{commits}", "--format=%h %s"):
+        out.append("recent commits:\n" + "\n".join(log))
+    return "\n\n".join(out)
 
 
 def _toml(value) -> str:
@@ -72,7 +122,11 @@ def propose(goal: str, out: Path, repo: str, harness: str, model: str, agents: i
     """Write the proposed config to `out` and return a few lines on what it would start."""
     if out.exists():
         raise ValueError(f"{out} already exists; pass --out for another file")
-    plan = judge.ask(harness, model, ASK.format(goal=goal.strip(), agents=agents))
+    plan = judge.ask(
+        harness,
+        model,
+        ASK.format(goal=goal.strip(), agents=agents, workspace=workspace((out.parent / repo).resolve())),
+    )
     text = render(goal.strip(), plan, repo, harness, model, max_turns)
     try:
         cfg = build(tomllib.loads(text), out.resolve().parent)

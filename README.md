@@ -194,7 +194,8 @@ metrics, so a study compares them across variants like any other.
 |---|---|
 | `swarm hub [folders]` | One page for all your projects: browse, start, stop and open their runs. |
 | `swarm mcp` | The operator's controls as an MCP server, for Claude Code and Codex. |
-| `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--harness`, `--model`, `--agents`). Nothing starts: read the file, change it, then `swarm serve` it. |
+| `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--repo`, `--harness`, `--model`, `--agents`). The planner is shown a bounded summary of the workspace (file list, kinds of file, README head, how it seems to be tested, recent commits), so tasks name real files. Nothing starts: read the file, change it, then `swarm serve` it. |
+| `swarm go "<goal>"` | `plan`, then print the team, tasks and limits, ask "Start this?" and serve the config (`--yes` skips the question). Same options as `plan`. |
 | `swarm serve <config>` | Run with the dashboard until you stop it. |
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
@@ -290,6 +291,21 @@ to workers (`examples/planner-workers.toml`).
    commit in a detached worktree: the integration branch, which agents merge from, moves only
    after every gate step has passed, so it never points at refused work. The queue merges the
    commit that was submitted (`swarm submit` prints it), not later commits of the branch.
+
+`swarm withdraw <id>` takes back the author's own submission while it waits (in review, awaiting
+approval or queued): its status is `withdrawn`, the reviewers are told in `#reviews`, and it counts
+neither as a rejection nor in a track record. To have several submissions open (up to
+`limits.max_open_submissions`), keep each task's commits on a branch of its own (`git branch <name>
+<sha>` makes one without switching) and run `swarm submit "<title>" --task <id> --from <branch or
+commit>`: the queue merges that commit instead of the agent's branch; it must be on the
+agent's own branch. `--task` must be a task the agent holds.
+
+`swarm submissions` lists the agent's own submissions: status, the reviewers' verdicts, the gate
+step that refused it (`tests`, `judge`, ...) and the reason. Every outcome sends the author exactly one
+notice, a DM from `merge-bot` (the post in `#merges` does not name them). A task submitted with
+`--task` is closed when its submission merges, and stays open and the owner's when it is rejected;
+while its submission is waiting or was rejected, `swarm done` on it is refused with that reason (the
+operator may still close it). Tasks never submitted with `--task` close by hand as before.
 
 With `batch_size > 1` several submissions are merged and gated together, and retried one by one
 only when the batch fails.
@@ -568,7 +584,7 @@ Each of these is a config key, so each can be a study variant.
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
-| Can one agent hoard the work | `limits.max_claimed_tasks` |
+| Can one agent hoard the work | `limits.max_claimed_tasks` (claims and assignments) |
 | One long session or fresh contexts | `session.fresh_every`, `session.notes`, `session.notes_chars` |
 | Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
 | What agents are told | `run.prompts` |
@@ -795,7 +811,7 @@ of the run load them again.
 
 | Decorator | What it does |
 |---|---|
-| `@mods.on("<event>")` | Reacts to something that happened: `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_added`, `task_claimed`, `task_done`, `submitted`, `reviewed`, `merged`, `rejected`, `verified`, `decided`, `agent_joined`, `agent_left`, `incident`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
+| `@mods.on("<event>")` | Reacts to something that happened: `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_added`, `task_claimed`, `task_done`, `submitted`, `withdrawn`, `reviewed`, `merged`, `rejected`, `verified`, `decided`, `agent_joined`, `agent_left`, `incident`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
 | `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given, or changes it by returning a dict of replacement values for its arguments (reroute a post, lower a bid); later rules see the change and it is recorded as a `rule` event: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
 | `@mods.kickoff`, `@mods.each_turn` | Add text to an agent's instructions, or to every turn's prompt |
 | `@mods.prompt` | Rewrites the whole prompt of a turn before it is sent |
@@ -850,7 +866,7 @@ uv run ruff check . && uv run ruff format --check .
 - The guard (`sandbox.guard`) reads a command's words, not what it does: a script, a variable or a
   program's own file writes get past it. It applies to Claude Code and Codex agents, through a hook
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
-- `swarm plan` proposes a config from one model call and does not look at the workspace.
+- `swarm plan` proposes a config from one model call and a bounded summary of the workspace; it does not read the files.
 - Mods cannot yet change these: the operator's
   own commands, and the MCP tools.
 
