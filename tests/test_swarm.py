@@ -982,7 +982,10 @@ def test_fork_continues_from_a_checkpoint_under_a_changed_organisation(make):
     assert (new / "notes" / "w1.md").read_text() == "what I did so far"
     assert (cfg2.worktree("w2") / "draft.txt").read_text() == "committed, not submitted\n"
     assert git(cfg2.worktree("w2"), "branch", "--show-current") == "swarm/flat/w2"
-    assert abs(float(db2.meta("started_at")) - float(db.meta("started_at")) - 600) < 5
+    jump = float(db2.meta("started_at")) - float(db.meta("started_at"))
+    assert (
+        600 <= jump <= 600 + time.time() - saved["ts"]
+    )  # the ten minutes, and the time the test itself took
     # The changed organisation is applied: the manager is gone, its task is free, the rest are flat.
     assert bosses(db2) == {"w1": "", "w2": "", "w3": ""}
     assert db2.one("SELECT status, owner FROM tasks WHERE id=1") == {"status": "open", "owner": ""}
