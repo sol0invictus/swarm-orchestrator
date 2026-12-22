@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, body TEXT, by TEXT, ts RE
 -- Answers to a proposal: each agent it was put to accepts or declines.
 CREATE TABLE IF NOT EXISTS responses(
   msg INTEGER, agent TEXT, accept INTEGER, why TEXT, ts REAL, PRIMARY KEY(msg, agent));
--- A verifier's verdict on the merged work as it stood at one commit of the integration branch.
+-- A verifier's verdict on the merged work as it stood at one commit of the integration branch, or (cmd set)
+-- evidence: a command the orchestrator ran on that commit, with its exit code and output tail.
 CREATE TABLE IF NOT EXISTS verifications(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, agent TEXT, sha TEXT, ok INTEGER, text TEXT);
 CREATE TABLE IF NOT EXISTS judgments(
@@ -92,6 +93,9 @@ ADDED = [
     "agents ADD COLUMN boss TEXT DEFAULT ''",
     "tasks ADD COLUMN assigned_by TEXT DEFAULT ''",
     "tasks ADD COLUMN result TEXT DEFAULT ''",
+    "verifications ADD COLUMN cmd TEXT DEFAULT ''",  # a run of the verifier's command is evidence, not a verdict
+    "verifications ADD COLUMN rc INTEGER",
+    "verifications ADD COLUMN out TEXT DEFAULT ''",
     "messages ADD COLUMN kind TEXT DEFAULT ''",  # see board.ASKS and board.NOTES
     "messages ADD COLUMN sent_to TEXT DEFAULT ''",  # who was told, as ',a,b,'
     "messages ADD COLUMN answered REAL",  # when a question or blocker got its reply, or was withdrawn

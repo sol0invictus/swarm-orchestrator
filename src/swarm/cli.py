@@ -128,6 +128,8 @@ def status(target: str) -> None:
     for key in ("agents", "turns", "tokens_in", "tokens_out", "usd", "submissions", "merged", "rejected",
                 "tasks", "tasks_done", "messages", "eval_first", "eval_final", "incidents"):  # fmt: skip
         print(f"  {key:<14} {s[key]}")
+    for e in compute(db)["verify_evidence"][:5]:
+        print(f"  verify run     exit {e['rc']} on {e['sha'][:10]} by {e['agent']}: {e['cmd']}")
     for r in db.q(
         "SELECT CASE WHEN hold!='' THEN hold ELSE state END AS st, COUNT(*) AS n FROM agents GROUP BY st"
     ):
@@ -281,7 +283,10 @@ def main() -> None:
     verdict = p.add_mutually_exclusive_group(required=True)
     verdict.add_argument("--pass", dest="ok", action="store_true")
     verdict.add_argument("--fail", dest="ok", action="store_false")
-    p.add_argument("text", help="what you ran and what it showed, or what is wrong")
+    verdict.add_argument(
+        "--run", metavar="COMMAND", help="run a command on the merged work and keep the result as evidence"
+    )
+    p.add_argument("text", nargs="?", default="", help="what you ran and what it showed, or what is wrong")
     sub.add_parser("guard", help="(run by an agent's harness) refuse a tool call that leaves the worktree")
     name = sys.argv[1] if sys.argv[1:] else "-"
     if name not in sub.choices and not name.startswith("-") and "SWARM_URL" in os.environ:
@@ -363,6 +368,10 @@ def main() -> None:
         except (ValueError, OSError) as e:
             sys.exit(f"swarm: {e}")
     elif a.cmd == "verify":
+        if a.run:
+            r = api("POST", "/api/verify", {"run": a.run})
+            print(f"exit {r['rc']} on {r['sha']}. Last output:\n{r['out']}")
+            return
         r = api("POST", "/api/verify", {"ok": a.ok, "text": a.text})
         print(f"merged work at {r['sha']}: {'passed' if a.ok else 'failed; the swarm has been told'}")
     elif a.cmd == "guard":
