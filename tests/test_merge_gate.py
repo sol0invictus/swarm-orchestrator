@@ -1,4 +1,4 @@
-from test_swarm import HEAD, WORKERS, commit, drain
+from conftest import HEAD, WORKERS, commit, drain
 
 from swarm.mergeq import git
 

@@ -1,5 +1,5 @@
 import pytest
-from test_swarm import WITH_MODS, WORKERS, commit, drain
+from conftest import WITH_MODS, WORKERS, commit, drain
 
 from swarm.config import ConfigError, load
 

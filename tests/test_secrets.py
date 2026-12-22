@@ -1,5 +1,4 @@
-from conftest import run_to_finish
-from test_swarm import HEAD
+from conftest import HEAD, run_to_finish
 
 from swarm import redact
 from swarm.metrics import export

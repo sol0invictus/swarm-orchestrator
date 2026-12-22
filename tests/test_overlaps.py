@@ -1,7 +1,6 @@
 import subprocess
 
-from conftest import serving
-from test_swarm import NEVER, TEAM
+from conftest import NEVER, TEAM, serving
 
 from swarm import board, upkeep
 from swarm.metrics import compute

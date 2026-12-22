@@ -3,8 +3,7 @@ import os
 import time
 
 import pytest
-from conftest import serving
-from test_swarm import NEVER
+from conftest import NEVER, serving
 
 from swarm import mods
 

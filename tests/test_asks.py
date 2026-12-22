@@ -1,6 +1,5 @@
 import pytest
-from conftest import serving
-from test_swarm import HEAD, WORKERS
+from conftest import HEAD, WORKERS, serving
 
 from swarm import board
 

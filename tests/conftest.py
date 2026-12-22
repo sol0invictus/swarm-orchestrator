@@ -1,6 +1,8 @@
 """Helpers for plumbing tests. Agents are shell scripts (the `command` harness): no model is called."""
 
+import asyncio
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -8,18 +10,24 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 import uvicorn
 
+from swarm import board
 from swarm.config import load
 from swarm.controller import Controller
 from swarm.db import DB
+from swarm.mergeq import git
 from swarm.server import create_app
 
 
 @pytest.fixture(autouse=True)
 def git_identity(monkeypatch):
+    # A suite run by an agent of a swarm must not inherit that agent's identity (SWARM_AGENT, SWARM_TOKEN, ...).
+    for var in [v for v in os.environ if v.startswith("SWARM_")]:
+        monkeypatch.delenv(var)
     for var in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
         monkeypatch.setenv(var, "test")
     for var in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
@@ -94,3 +102,115 @@ def run_to_finish(cfg, db, ctl, timeout: float = 90) -> None:
     with serving(cfg, db, ctl) as (_, thread):
         thread.join(timeout)
     assert db.meta("finished_at"), "the run did not finish in time"
+
+
+HEAD = """
+[run]
+name = "t"
+repo = "repo"
+port = {port}
+stop_when = "quiescent"
+quiet_seconds = 3
+"""
+
+
+def agents(db: DB, **lanes: str) -> None:
+    for name, lane in lanes.items():
+        policy, _, lane = lane.rpartition(":")
+        db.x(
+            "INSERT INTO agents(name, lane, notify, spec) VALUES(?,?,?,'{}')",
+            name,
+            lane,
+            policy or "mentions",
+        )
+
+
+@pytest.fixture
+def db(tmp_path):
+    return DB(tmp_path / "t.db")
+
+
+def inbox(db, agent):
+    return [m["id"] for m in board.inbox(db, agent)]
+
+
+WORKERS = '[[agents]]\nname = "w"\nharness = "command"\ncommand = "true"\ncount = {n}\n'
+
+
+def commit(cfg, agent: str, path: str, text: str) -> None:
+    wt = cfg.worktree(agent)
+    (wt / path).write_text(text)
+    git(wt, "add", path)
+    git(wt, "commit", "-q", "-m", f"{agent} edits {path}")
+
+
+def drain(ctl) -> None:
+    async def go():
+        while subs := ctl.db.q(
+            "SELECT * FROM submissions WHERE status='queued' ORDER BY id LIMIT ?", ctl.cfg.merge.batch_size
+        ):
+            await ctl.mq._process(subs)
+
+    asyncio.run(go())
+
+
+def statuses(db) -> list[str]:
+    return [s["status"] for s in db.q("SELECT status FROM submissions ORDER BY id")]
+
+
+ORG = """
+[org]
+claim = "assigned"
+comms = "team"
+review_by = "manager"
+[[agents]]
+name = "w"
+harness = "command"
+command = "true"
+count = 4
+reports_to = "lead"
+[[agents]]
+name = "lead"
+harness = "command"
+command = "true"
+count = 2
+reports_to = "director"
+[[agents]]
+name = "director"
+harness = "command"
+command = "true"
+"""
+
+
+NEVER = HEAD.replace('stop_when = "quiescent"', 'stop_when = "never"')
+
+
+def bosses(db) -> dict:
+    return {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents WHERE hold!='retired'")}
+
+
+SOLO = """
+cat > /dev/null
+[ -f mine.txt ] && exit 0
+set -e
+echo "$SWARM_AGENT" > "$SWARM_AGENT.txt" && cp "$SWARM_AGENT.txt" mine.txt
+git add "$SWARM_AGENT.txt" && git commit -qm "$SWARM_AGENT" && swarm submit "file from $SWARM_AGENT"
+"""
+
+
+TEAM = """
+[[agents]]
+name = "boss"
+harness = "command"
+command = "true"
+[[agents]]
+name = "w"
+harness = "command"
+command = "true"
+count = 3
+reports_to = "boss"
+"""
+
+
+MODS = Path(__file__).parent.parent / "examples" / "mods"
+WITH_MODS = HEAD.replace("[run]", f'[run]\nmods = ["{MODS}/standup.py", "{MODS}/rules.py"]')
