@@ -318,9 +318,52 @@ def report(run: str) -> dict:
     return _run(run, "GET", "/api/metrics")["summary"]
 
 
+def verification(run: str) -> dict:
+    """Whether the merged work has been verified: each verifier's verdicts, and the evidence
+    (command, exit code, output tail) from `swarm verify --run`, newest first."""
+    verdicts = _run(run, "GET", "/api/metrics")
+    return {
+        "verdicts": verdicts["summary"]["verifications"], "failed": verdicts["summary"]["verifications_failed"],
+        "evidence": verdicts["verify_evidence"],
+    }  # fmt: skip
+
+
+def plan(goal: str, folder: str, out: str = "swarm.toml", agents: int = 3, max_turns: int = 40) -> str:
+    """Write a config for a goal into a project folder, from one model call. Nothing starts: read the
+    file, tell the user what it would run, and `start_run` only when they say so."""
+    from .plan import propose
+
+    path = Path(folder).expanduser().resolve()
+    return propose(goal, path / out, str(path / "workspace"), "claude", "", agents, max_turns)
+
+
+def hire(run: str, template: str, count: int = 1) -> dict:
+    """Add agents from one of the run's templates (see `status`). They use tokens at once."""
+    return _run(run, "POST", "/api/scale", {"template": template, "count": count})
+
+
+def fire(run: str, agent: str) -> str:
+    """Retire an agent for good: its turn is cut off. Needs the user's say-so."""
+    _run(run, "POST", f"/api/agents/{urllib.parse.quote(agent)}/retire", {})
+    return f"{agent}: retired"
+
+
+def mods(run: str) -> str:
+    """Every extension point of the run and what provides each: policies, gate steps, commands, hooks."""
+    return _run(run, "GET", "/api/mods")["text"]
+
+
+def incidents(run: str, rule: str = "") -> list[dict]:
+    """What went wrong in the run, newest first: guard refusals, loops, tripwires, stalls (rule
+    "stall": an agent holding tasks with no turn for a long time). `rule` filters."""
+    rows = _run(run, "GET", "/api/state")["incidents"]
+    return [r for r in rows if not rule or r["rule"] == rule]
+
+
 TOOLS = (
     projects, start_run, control_run, fork_run, open_dashboard, status, read_board, open_asks, say, tasks,
     add_task, submissions, diff, review, decide, agent_log, control_agent, report,
+    verification, plan, hire, fire, mods, incidents,
 )  # fmt: skip
 
 

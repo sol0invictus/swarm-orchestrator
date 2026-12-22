@@ -71,13 +71,31 @@ class Controller:
             except Exception:
                 log.exception("mod handler for %s", event)
 
-    def may(self, action: str, me: str, **what) -> None:
+    def may(self, action: str, me: str, **what) -> dict:
         """Ask the run's rules whether an agent may do this (mods.ACTIONS); the first to object
-        refuses it. The operator may do anything."""
-        for fn in mods.rules(action, self.cfg.mods) if me != "human" else []:
+        refuses it. A rule may instead return replacement values for the action's arguments: later
+        rules see them, a change goes in the event log, and the caller gets the values to use.
+        The operator may do anything."""
+        if me == "human":
+            return what
+        was = what
+        for fn in mods.rules(action, self.cfg.mods):
             why = fn(self, me, **what)
-            if why:
+            if isinstance(why, dict):
+                if set(why) - set(what):
+                    raise SwarmError(
+                        f"a rule changed {', '.join(sorted(set(why) - set(what)))}; {action} has no such value"
+                    )
+                what = {**what, **why}
+            elif why:
                 raise SwarmError(str(why))
+        if what != was:
+            changed = {k: [was[k], v] for k, v in what.items() if v != was[k]}
+            self.db.x(
+                "INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)",
+                time.time(), me, self.db.agent(me)["turns"], "rule", json.dumps({action: changed}, default=str),
+            )  # fmt: skip
+        return what
 
     def incident(self, agent: str, turn: int, rule: str, excerpt: str) -> None:
         """Keep something worth the operator's attention with the run's incidents."""
@@ -605,7 +623,16 @@ class Controller:
             "intro", in_lane=f' in lane "{spec.lane}"' if spec.lane else "", fresh="\n" + again if again else "",
             role="\n\n".join(p for p in (cfg.lanes.get(spec.lane, ""), spec.prompt) if p),
         )  # fmt: skip
-        return "\n".join([*([intro] if intro else []), *rules])
+        return "\n".join(x for x in (intro, self._resume(spec), *rules) if x)
+
+    def _resume(self, spec: AgentSpec) -> str:
+        """The agent's own notes, for a fresh session or a successor: the last `notes_chars` of them."""
+        notes, cap = self.notes_dir / f"{spec.name}.md", self.cfg.session.notes_chars
+        text = notes.read_text(errors="replace").strip() if self.cfg.session.notes and notes.exists() else ""
+        if not text:
+            return ""
+        cut = f", the first {len(text) - cap} characters left out" if cap and len(text) > cap else ""
+        return self.text("resume", name=spec.name, notes=notes, text=text[-cap:] if cap else text, cut=cut)
 
     def _guarded(self, spec: AgentSpec) -> bool:
         """The guard is on and this agent's harness can run it (guard.py)."""

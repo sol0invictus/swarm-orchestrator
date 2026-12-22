@@ -28,7 +28,7 @@ TIMES = {
     "agents": ["created", "retired"], "messages": ["ts", "answered", "pinned", "escalated"], "tasks": ["created", "claimed", "done"],
     "submissions": ["ts", "finished"], "reviews": ["ts"], "turns": ["started", "ended"], "events": ["ts"],
     "samples": ["ts"], "evals": ["ts"], "incidents": ["ts"], "org_changes": ["ts"], "judgments": ["ts"],
-    "decisions": ["ts", "round_started", "closed"], "ballots": ["ts"], "bids": ["ts"], "facts": ["ts"], "responses": ["ts"], "verifications": ["ts"],
+    "decisions": ["ts", "round_started", "closed"], "ballots": ["ts"], "bids": ["ts"], "facts": ["ts"], "lessons": ["ts"], "responses": ["ts"], "verifications": ["ts"],
 }  # fmt: skip
 
 
