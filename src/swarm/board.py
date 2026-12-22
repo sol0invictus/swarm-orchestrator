@@ -364,37 +364,6 @@ def digest(db: DB, channels: list[str] | None, working_minutes: float) -> str:
     return "\n".join(f"{title}:\n" + "\n".join(f"    {x}" for x in lines) for title, lines in parts if lines)
 
 
-def recall(db: DB, query: str, readable, limit: int = 12) -> list[dict]:
-    """What the swarm already knows about something: facts, task results, merged work and board
-    posts, ranked by how many of the query's words they contain, the newest first among equals."""
-    words = {w for w in re.findall(r"[\w./-]{3,}", query.lower())}
-    if not words:
-        raise BoardError("search for words of 3 or more letters")
-    found = [
-        {"what": "fact", "ref": f["key"], "by": f["by"], "ts": f["ts"], "text": f"{f['key']}: {f['body']}"}
-        for f in facts(db)
-    ]
-    found += [
-        {"what": "task", "ref": f"#{t['id']}", "by": t["owner"], "ts": t["done"] or t["created"],
-         "text": " | ".join(x for x in (t["title"], t["body"], t["result"]) if x)}
-        for t in db.q("SELECT * FROM tasks")
-    ]  # fmt: skip
-    found += [
-        {"what": "merged", "ref": f"submission {s['id']}", "by": s["agent"], "ts": s["finished"],
-         "text": f"{s['title']} ({' '.join(s['files'].split())})"}
-        for s in db.q("SELECT * FROM submissions WHERE status='merged'")
-    ]  # fmt: skip
-    found += [
-        {"what": f"#{m['channel']}", "ref": f"msg {m['id']}", "by": m["author"], "ts": m["ts"], "text": m["body"]}
-        for m in db.q("SELECT * FROM messages WHERE author NOT IN ('merge-bot', 'swarm') AND channel!='facts'")
-        if readable(m["channel"])
-    ]  # fmt: skip
-    for f in found:
-        f["hits"] = sum(1 for w in words if w in f["text"].lower())
-    found = [f for f in found if f["hits"]]
-    return sorted(found, key=lambda f: (-f["hits"], -(f["ts"] or 0)))[:limit]
-
-
 def tell(db: DB, agent: str, text: str) -> None:
     """A notice from the swarm itself to one agent: an assignment, a finished task, a new manager."""
     post(db, "swarm", dm_channel(agent, "swarm"), text)

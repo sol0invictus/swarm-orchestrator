@@ -1,7 +1,7 @@
 """The `swarm` command.
 
 Operator:  plan, go, serve, run, hub, mcp, mods, status, report, export, checkpoints, fork, study, judge
-Agents:    read, post, dm, reply, accept, decline, digest, recall, fact, facts, search, agents, record,
+Agents:    read, post, dm, reply, accept, decline, digest, recall, remember, fact, facts, search, agents, record,
            org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, withdraw, reviews, diff,
            approve, reject, verify   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
 """
@@ -231,6 +231,9 @@ def main() -> None:
     p.add_argument("why")
     sub.add_parser("digest", help="the board in a few lines")
     sub.add_parser("recall", help="what the swarm already knows about something").add_argument("text")
+    p = sub.add_parser("remember", help="store a durable lesson for the swarm to find with recall")
+    p.add_argument("text")
+    p.add_argument("--about", default="", help="a topic or path it is about")
     p = sub.add_parser("fact", help="record what was agreed, under a short key; an empty text removes it")
     p.add_argument("key")
     p.add_argument("text")
@@ -439,6 +442,9 @@ def main() -> None:
             print(f"[{r['what']}, {r['ref']}{', ' + r['by'] if r['by'] else ''}] {r['text'][:600]}")
         if not rows:
             print("(nothing found)")
+    elif a.cmd == "remember":
+        got = api("POST", "/api/lessons", {"text": a.text, "about": a.about})
+        print(f"lesson {got['id']}: {'stored' if got['new'] else 'already known'}")
     elif a.cmd == "fact":
         api("POST", "/api/facts", {"key": a.key, "body": a.text})
         print(f"fact {a.key}: {'recorded' if a.text.strip() else 'removed'}")

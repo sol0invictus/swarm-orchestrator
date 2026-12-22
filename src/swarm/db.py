@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS bids(
   task INTEGER, agent TEXT, turns INTEGER, why TEXT, ts REAL, PRIMARY KEY(task, agent));
 -- Agreed, durable facts, one per key; setting a key again replaces it (see board.set_fact).
 CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, body TEXT, by TEXT, ts REAL);
+-- Durable lessons agents stored on purpose (see memory.remember); `used` counts the times recall returned one.
+CREATE TABLE IF NOT EXISTS lessons(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, about TEXT DEFAULT '', by TEXT, ts REAL, used INTEGER DEFAULT 0);
 -- Answers to a proposal: each agent it was put to accepts or declines.
 CREATE TABLE IF NOT EXISTS responses(
   msg INTEGER, agent TEXT, accept INTEGER, why TEXT, ts REAL, PRIMARY KEY(msg, agent));

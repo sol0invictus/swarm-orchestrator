@@ -16,6 +16,7 @@ Named choices, picked in the config by name:
     @mods.review_by("senior")         fn(tree, author, reviewers, models) -> list  org.review_by
     @mods.notify("digest")            fn(agent, author, channel, direct) -> bool   notify.policy
     @mods.sandbox("bwrap")            fn like sandbox.docker                  sandbox.kind
+    @mods.recall("embed", how="...")  fn(query, docs) -> the matching docs, best first   session.recall
     @mods.guard("no-secrets")         fn(call, roots, cwd) -> why refused, or ""   sandbox.guard_rules
     @mods.gate("lint")                async fn(mq, start, subs) -> why or ""  merge.checks, merge.steps
     @mods.hire("seniors", vote=False) fn(ctl, me) -> why me may not hire, or ""   org.hire
@@ -69,6 +70,7 @@ BUILT_IN = (
     "guard",
     "controller",
     "upkeep",
+    "memory",
     "mergeq",
 )  # modules that register parts
 EVENTS = {
@@ -183,6 +185,7 @@ notify = Registry("notify policy")
 sandbox = Registry("[sandbox] kind")
 guard = Registry("[sandbox] guard_rules")
 gate = Registry("[merge] steps")
+recall = Registry("[session] recall")
 hire = Registry("[org] hire")
 fire = Registry("[org] fire")
 voters = Registry("[decide] voters")

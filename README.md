@@ -260,8 +260,22 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
 - **Digest.** `swarm digest` is the board in a few lines: the facts, the pins, who is on what, what
   is waiting for an answer, recent findings and handoffs, and how busy each channel is. An agent
   starting with a cleared memory, in a fresh session or a fork, is given it instead of the history.
-- **Recall.** `swarm recall "<words>"` searches what the swarm already knows, across facts, task
-  results, merged work and posts, ranked by how many of the words each contains.
+- **Recall.** `swarm recall "<words>"` searches what the swarm already knows: lessons, facts, task
+  results, merged work, review comments and posts (handoffs included), ranked with SQLite FTS5
+  bm25, the best few with where each came from (the plain word-count match is used where SQLite
+  has no FTS5). `session.recall` picks the ranking by name (`bm25`, `keyword`, or a mod's
+  `@mods.recall`: `fn(query, docs) -> the matching docs, best first`, so a mod can rank by embeddings).
+- **Lessons.** `swarm remember "<lesson>" [--about <topic or path>]` stores something a later agent
+  should know. A lesson already stored is not stored twice, `limits.max_lessons` caps them (60), and
+  recall lists lessons before anything else.
+- **What a task brings up.** When an agent holds a task, its next prompt says what recall finds for
+  the task's title and body (`session.recall_hits`, default 3; the `memory` prompt section, which is
+  switched off by leaving it empty). Once per agent and task.
+- **Notes.** A fresh session or a successor is given the end of its notes file in its first prompt,
+  up to `session.notes_chars` characters (default 4000, 0 for all), and told how much was cut. Its
+  open tasks and unanswered asks come in the same prompt, as in every turn.
+- Memory is in the run's database, so it carries over to forks and resumes. `swarm export` writes
+  `lessons.jsonl`, and the metrics count `recalls`, `recall_hits`, `lessons` and `lessons_reused`.
 
 **Tasks.** `swarm tasks|claim|done`. A task can depend on others and cannot be claimed until they
 are done. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
@@ -513,7 +527,7 @@ Each of these is a config key, so each can be a study variant.
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
 | Can one agent hoard the work | `limits.max_claimed_tasks` (claims and assignments) |
-| One long session or fresh contexts | `session.fresh_every`, `session.notes` |
+| One long session or fresh contexts | `session.fresh_every`, `session.notes`, `session.notes_chars` |
 | Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
 | What agents are told | `run.prompts` |
 | When a run counts as finished | `run.stop_when` (`quiescent`, `tasks_done`, `verified`), `agents.<name>.can_verify` |
@@ -700,6 +714,7 @@ of the run load them again.
 | `@mods.review_by("name")` | Who reviews a submission | `org.review_by` |
 | `@mods.notify("name")` | Which messages are pushed to an agent | `notify.policy` |
 | `@mods.sandbox("name")` | How a turn's command is isolated | `sandbox.kind` |
+| `@mods.recall("name", how=...)` | How recall ranks what the swarm knows: `fn(query, docs) -> docs` | `session.recall` |
 | `@mods.gate("name")` | A step of the merge gate. Built in: `tests`, `judge`, `score` | `merge.checks` (added after the tests), `merge.steps` (the whole order) |
 | `@mods.hire("name", vote=...)` | Who may add agents under themselves | `org.hire` |
 | `@mods.fire("name", vote=..., whom=...)` | Who an agent may retire | `org.fire` |

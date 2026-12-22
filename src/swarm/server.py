@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, fork, guard, metrics, mods, org, protocols, upkeep
+from . import board, fork, guard, memory, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -175,7 +175,16 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     @app.get("/api/recall")
     def recall(q: str, me: str = Depends(on_board)):
-        return board.recall(db, q, lambda channel: readable(me, channel))
+        return memory.recall(db, q, lambda channel: readable(me, channel), cfg.session.recall)
+
+    @app.post("/api/lessons")
+    def remember(body: dict = Body(...), me: str = Depends(on_board)):
+        cap = 0 if me == "human" else cfg.limits.max_post_chars
+        text = str(body.get("text") or "")
+        if cap and len(text) > cap:
+            raise memory.RecallError(f"a lesson is at most {cap} chars; this one is {len(text)}")
+        lesson, new = memory.remember(db, me, text, str(body.get("about") or ""), cfg.limits.max_lessons)
+        return {"id": lesson, "new": new}
 
     @app.get("/api/digest", response_class=PlainTextResponse)
     def digest(me: str = Depends(on_board)):
