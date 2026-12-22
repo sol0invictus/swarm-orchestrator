@@ -674,7 +674,7 @@ of the run load them again.
 | Decorator | What it does |
 |---|---|
 | `@mods.on("<event>")` | Reacts to something that happened: `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_added`, `task_claimed`, `task_done`, `submitted`, `reviewed`, `merged`, `rejected`, `verified`, `decided`, `agent_joined`, `agent_left`, `incident`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
-| `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
+| `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given, or changes it by returning a dict of replacement values for its arguments (reroute a post, lower a bid); later rules see the change and it is recorded as a `rule` event: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
 | `@mods.kickoff`, `@mods.each_turn` | Add text to an agent's instructions, or to every turn's prompt |
 | `@mods.prompt` | Rewrites the whole prompt of a turn before it is sent |
 | `mods.section("name", text)` | An instruction of the mod's own, filled in with `ctl.text("name", ...)`. A run's `[run] prompts` file can reword it or switch it off, like the built-in ones. |

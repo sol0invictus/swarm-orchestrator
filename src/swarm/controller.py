@@ -68,13 +68,31 @@ class Controller:
             except Exception:
                 log.exception("mod handler for %s", event)
 
-    def may(self, action: str, me: str, **what) -> None:
+    def may(self, action: str, me: str, **what) -> dict:
         """Ask the run's rules whether an agent may do this (mods.ACTIONS); the first to object
-        refuses it. The operator may do anything."""
-        for fn in mods.rules(action, self.cfg.mods) if me != "human" else []:
+        refuses it. A rule may instead return replacement values for the action's arguments: later
+        rules see them, a change goes in the event log, and the caller gets the values to use.
+        The operator may do anything."""
+        if me == "human":
+            return what
+        was = what
+        for fn in mods.rules(action, self.cfg.mods):
             why = fn(self, me, **what)
-            if why:
+            if isinstance(why, dict):
+                if set(why) - set(what):
+                    raise SwarmError(
+                        f"a rule changed {', '.join(sorted(set(why) - set(what)))}; {action} has no such value"
+                    )
+                what = {**what, **why}
+            elif why:
                 raise SwarmError(str(why))
+        if what != was:
+            changed = {k: [was[k], v] for k, v in what.items() if v != was[k]}
+            self.db.x(
+                "INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)",
+                time.time(), me, self.db.agent(me)["turns"], "rule", json.dumps({action: changed}, default=str),
+            )  # fmt: skip
+        return what
 
     def incident(self, agent: str, turn: int, rule: str, excerpt: str) -> None:
         """Keep something worth the operator's attention with the run's incidents."""
