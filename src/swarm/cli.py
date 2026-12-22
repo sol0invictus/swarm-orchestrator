@@ -237,6 +237,7 @@ def main() -> None:
     sub.add_parser("pins", help="pinned messages").add_argument("channel", nargs="?", default="")
     sub.add_parser("search", help="search the board").add_argument("text")
     sub.add_parser("agents", help="who is in the swarm")
+    sub.add_parser("overlaps", help="files that more than one agent has changed")
     sub.add_parser("tasks", help="list tasks")
     p = sub.add_parser("task-add", help="add a task (if you are allowed to)")
     p.add_argument("title")
@@ -459,6 +460,12 @@ def main() -> None:
                 + (f"  lane {r['lane']}" if r["lane"] else "")
                 + (f"  reports to {r['boss']}" if r["boss"] else "")
             )
+    elif a.cmd == "overlaps":
+        found = api("GET", "/api/overlaps")
+        for o in found:
+            print(f"{o['path']}  {', '.join(o['agents'])}")
+        if not found:
+            print("no file is being changed by two agents")
     elif a.cmd == "org":
         rows = api("GET", "/api/agents")
 

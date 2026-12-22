@@ -154,6 +154,10 @@ Whoever owns the part that is wrong: fix it and submit again. Add a task for it 
 
 @all {{minutes}} minutes of this run are left. Finish what you can land in that time: commit, `swarm submit`, close your task with a result, and write what is unfinished in your notes. Start nothing new.
 
+## overlap
+
+You and {{other}} ({{tasks}}) have both changed {{path}}. Agree who does what there before you submit, so the merge does not conflict: `swarm dm {{other}} "..."`.
+
 ## stall
 
 {{name}} has held {{tasks}} for {{minutes}} minutes without a turn. Find out what it is waiting for, or take the work back and hand it on.

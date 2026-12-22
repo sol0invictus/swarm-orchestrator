@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, fork, metrics, mods, org, protocols
+from . import board, fork, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -185,6 +185,10 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         """Every agent's track record, open to the agents: what a manager goes by when it hires,
         retires or hands out work."""
         return metrics.records(db)
+
+    @app.get("/api/overlaps")
+    def overlap_list(_: str = Depends(who)):
+        return upkeep.overlaps(ctl)
 
     @app.get("/api/agents")
     def agents(_: str = Depends(who)):
