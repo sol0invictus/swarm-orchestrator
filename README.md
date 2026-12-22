@@ -654,6 +654,7 @@ of the run load them again.
 | `@mods.voters("name")` | Who votes on an agent's proposal | `decide.voters` |
 | `@mods.action("name")` | What a tripwire does to the agent that set it off | `action` of a `[[tripwires]]` entry |
 | `mods.kind("name")(None)` | A kind of board note of the mod's own | `swarm post ... --kind <name>` |
+| `mods.kind("name", ask=True, escalate=False)(None)` | A kind of message that stays open until someone replies, like a question; `escalate=True` takes it to the asker's manager after `notify.escalate_minutes`, like a blocker | `swarm post ... --kind <name>` |
 
 **Parts that are on in every run that names the mod.**
 
@@ -716,8 +717,7 @@ uv run ruff check . && uv run ruff format --check .
   agents are confined by their own sandbox mode, and scripted agents not at all.
 - A verifier's verdict is tied to the commit it had, not to proof of what it ran there.
 - `swarm plan` proposes a config from one model call and does not look at the workspace.
-- Mods cannot yet change these: the merge queue's order of checks, the guard's rules, the message
-  kinds that wait for an answer (question, blocker, proposal), the judge's harness, the operator's
+- Mods cannot yet change these: the merge queue's order of checks, the guard's rules, the judge's harness, the operator's
   own commands, and the MCP tools. A rule can refuse what an agent does but cannot change it.
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise

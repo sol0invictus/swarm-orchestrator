@@ -1946,3 +1946,29 @@ def test_independent_review_falls_back_to_outside_the_authors_team(make):
     db.x("UPDATE agents SET boss='lead' WHERE name IN ('a', 'b')")  # c is outside the team of a and b
     assert ctl.mq._reviewers("a") == ["c"]
     assert ctl.mq._reviewers("c") == ["a", "b"]
+
+
+def test_a_mod_can_register_a_kind_that_waits_for_an_answer(make):
+    mod = "from swarm import mods\n\nmods.kind('approval', ask=True, escalate=True)(None)\nmods.kind('note')(None)\n"
+    _, db, _ = make(
+        HEAD.replace("[run]", '[run]\nmods = ["{dir}/asks.py"]') + WORKERS.format(n=2), {"asks.py": mod}
+    )
+    assert "approval" in board.ask_kinds(db) and "note" not in board.ask_kinds(db)
+    with pytest.raises(board.BoardError, match="needs someone to answer"):
+        board.post(db, "w1", "general", "may I?", kind="approval")
+    one = board.post(db, "w1", "general", "@w2 may I drop the table?", kind="approval")
+    two = board.post(db, "w1", "general", "@w2 may I drop the index?", kind="approval")
+    board.post(db, "w1", "general", "@w2 fyi", kind="note")
+    assert f"approval: answer with `swarm reply {one}`" in board.render(board.inbox(db, "w2")[0])
+    assert [m["id"] for m in board.asks(db, of="w2")] == [one, two]
+    assert "may I drop the table" in board.digest(db, None, 60).split("Waiting for an answer")[1]
+    board.post(db, "w2", "general", "yes", thread=one)  # a reply answers it
+    assert db.one("SELECT answered_by FROM messages WHERE id=?", one) == {"answered_by": "w2"}
+    board.resolve(db, "w1", two)  # the asker withdraws it
+    assert board.asks(db) == []
+    third = board.post(db, "w1", "general", "@w2 and the view?", kind="approval")
+    db.x("UPDATE messages SET ts=ts-1000 WHERE id=?", third)
+    board.escalate(db, 15)  # escalated like a blocker
+    assert db.val("SELECT escalated IS NOT NULL FROM messages WHERE id=?", third)
+    with pytest.raises(board.BoardError, match="is not an ask"):
+        board.resolve(db, "w1", board.post(db, "w1", "general", "hi", kind="note"))

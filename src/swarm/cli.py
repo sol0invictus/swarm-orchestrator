@@ -42,7 +42,7 @@ def api(method: str, path: str, body: dict | None = None, raw: bool = False):
 def show(messages: list[dict]) -> None:
     for m in messages:
         thread = f" (thread {m['thread']})" if m["thread"] else ""
-        asks = m["kind"] in ("question", "blocker", "proposal")
+        asks = m["kind"] in ("question", "blocker", "proposal") or m["answered"] is not None
         ask = (
             f" ({m['kind']}{(', answered' if m['answered'] else ', open') if asks else ''})"
             if m["kind"]

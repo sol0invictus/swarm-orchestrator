@@ -12,8 +12,6 @@ TASK = re.compile(r"(?<![\w&#])#(\d+)\b")
 PATH = re.compile(r"[\w./-]*\w")
 CHANNEL = re.compile(r"^[a-z][a-z0-9-]*$")
 SYSTEM = {"human", "merge-bot", "swarm"}
-ASKS = {"question", "blocker", "proposal"}  # messages that stay open until they are answered
-IS_ASK = "kind IN ('question', 'blocker', 'proposal')"
 FYI = 3  # the inbox rank of a post that is only related to an agent's work: it never wakes the agent
 
 
@@ -21,9 +19,26 @@ class BoardError(ValueError):
     pass
 
 
-# Kinds of message that say what news they carry. A mod adds its own with mods.kind("<name>")(None).
+# Kinds of message. An ask stays open until it is answered; the others say what news they carry. A mod adds
+# its own with mods.kind("<name>")(None), or mods.kind("<name>", ask=True)(None) for an ask.
 for _note in ("finding", "working", "handoff"):
     mods.kind(_note)(None)
+mods.kind("question", ask=True)(None)
+mods.kind("blocker", ask=True, escalate=True)(None)
+mods.kind("proposal", ask=True)(None)
+
+
+def ask_kinds(db: DB) -> list[str]:
+    """The kinds that wait for an answer."""
+    return [k for k in mods.kind.names(db.mods or ()) if mods.kind.about(k).get("ask")]
+
+
+def in_kinds(kinds: list[str]) -> str:
+    return "kind IN (" + ", ".join("'" + k.replace("'", "''") + "'" for k in kinds) + ")"
+
+
+def is_ask(db: DB) -> str:
+    return in_kinds(ask_kinds(db))
 
 
 def dm_channel(a: str, b: str) -> str:
@@ -124,8 +139,8 @@ def post(
     reach: set[str] | None = None, kind: str = "",
 ) -> int:  # fmt: skip
     """`reach`, when given, is the set of agents the author is allowed to address. A `kind` says what
-    the message is: one of ASKS stays open until it is answered, the others are kinds of news."""
-    kinds = ASKS | set(mods.kind.names(db.mods or ()))
+    the message is: an ask stays open until it is answered, the others are kinds of news."""
+    kinds = set(mods.kind.names(db.mods or ()))
     if kind and kind not in kinds:
         raise BoardError(f"a message is one of: {', '.join(sorted(kinds))}, or has no kind")
     body = body.strip()
@@ -149,7 +164,7 @@ def post(
     asked = to | (
         {"human"} if author != "human" and "human" in [*(m or []), *MENTION.findall(body)] else set()
     )
-    if kind in ASKS and not asked:
+    if kind in ask_kinds(db) and not asked:
         raise BoardError(f"a {kind} needs someone to answer it: @mention them, or send it as a DM")
     now = time.time()
     msg = db.x(
@@ -159,12 +174,15 @@ def post(
     boss = {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents")} if to else {}
     db.many(
         "INSERT OR IGNORE INTO inbox(agent, msg, rank) VALUES(?,?,?)",
-        [(a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind in ASKS else 2) for a in to]
+        [
+            (a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind in ask_kinds(db) else 2)
+            for a in to
+        ]
         + [(a, msg, FYI) for a in fyi],
     )
-    if thread:  # a reply from anyone but the asker answers a question or a blocker
+    if thread:  # a reply from anyone but the asker answers an ask, except a proposal (see respond)
         db.x(
-            "UPDATE messages SET answered=?, answered_by=? WHERE id=? AND kind IN ('question', 'blocker') "
+            f"UPDATE messages SET answered=?, answered_by=? WHERE id=? AND {in_kinds([k for k in ask_kinds(db) if k != 'proposal'])} "
             "AND answered IS NULL AND author!=?",
             now, author, thread, author,
         )  # fmt: skip
@@ -173,10 +191,10 @@ def post(
 
 
 def resolve(db: DB, who: str, msg: int) -> None:
-    """The asker, or the operator, withdraws a question, blocker or proposal that needs no reply now."""
+    """The asker, or the operator, withdraws an ask that needs no reply now."""
     m = db.one("SELECT author, kind, answered FROM messages WHERE id=?", msg)
-    if not m or m["kind"] not in ASKS:
-        raise BoardError(f"message {msg} is not a question, a blocker or a proposal")
+    if not m or m["kind"] not in ask_kinds(db):
+        raise BoardError(f"message {msg} is not an ask: one of {', '.join(ask_kinds(db))}")
     if who not in (m["author"], "human"):
         raise BoardError("only whoever asked can withdraw it; to answer it use `swarm reply`")
     if m["answered"] is None:
@@ -221,17 +239,22 @@ def asks(db: DB, of: str | None = None, by: str | None = None) -> list[dict]:
         args = [f"%,{of},%", of]
     if by is not None:
         where, args = where + " AND author=?", [*args, by]
-    return db.q(f"SELECT * FROM messages WHERE {IS_ASK} AND answered IS NULL{where} ORDER BY id", *args)
+    return db.q(f"SELECT * FROM messages WHERE {is_ask(db)} AND answered IS NULL{where} ORDER BY id", *args)
+
+
+def escalating(db: DB) -> list[str]:
+    return [k for k in ask_kinds(db) if mods.kind.about(k).get("escalate")]
 
 
 def escalate(db: DB, minutes: float) -> None:
-    """A blocker with no reply after `minutes` goes to the nearest manager of the asker who has not
+    """A blocker (or an ask kind that says `escalate=True`) with no reply after `minutes` goes to the nearest manager of the asker who has not
     been asked yet. Once per blocker."""
     if not minutes:
         return
     now = time.time()
     for m in db.q(
-        "SELECT * FROM messages WHERE kind='blocker' AND answered IS NULL AND escalated IS NULL AND ts<?",
+        f"SELECT * FROM messages WHERE {in_kinds(escalating(db))} AND answered IS NULL AND escalated IS NULL "
+        "AND ts<?",
         now - minutes * 60,
     ):
         db.x("UPDATE messages SET escalated=? WHERE id=?", now, m["id"])
@@ -321,7 +344,7 @@ def digest(db: DB, channels: list[str] | None, working_minutes: float) -> str:
         ("Agreed facts", [f"{f['key']}: {f['body']}" for f in facts(db)]),
         ("Pinned", [render(m) for m in rows("pinned IS NOT NULL")[::-1]]),
         ("Who is on what", [f"{m['author']}: {m['body']} ({ago(m['ts'])})" for m in working.values()]),
-        ("Waiting for an answer", [render(m) for m in rows(f"{IS_ASK} AND answered IS NULL")[:10][::-1]]),
+        ("Waiting for an answer", [render(m) for m in rows(f"{is_ask(db)} AND answered IS NULL")[:10][::-1]]),
         ("Recent findings", [render(m) for m in rows("kind='finding'")[:8][::-1]]),
         ("Recent handoffs", [render(m) for m in rows("kind='handoff'")[:3][::-1]]),
         ("Channels", [
@@ -402,7 +425,7 @@ def render(m: dict) -> str:
     ask = ""
     if m["kind"] == "proposal" and m["answered"] is None:
         ask = f', proposal: `swarm accept {m["id"]}` or `swarm decline {m["id"]} "<why>"`'
-    elif m["kind"] in ASKS and m["answered"] is None:
+    elif mods.kind.items.get(m["kind"], (0, 0, {}))[2].get("ask") and m["answered"] is None:
         ask = f", {m['kind']}: answer with `swarm reply {m['id']}`"
     elif m["kind"]:
         ask = f", {m['kind']}"
