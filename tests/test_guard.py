@@ -19,11 +19,11 @@ def test_the_guard_is_on_by_default_and_its_rules_are_chosen(make, tmp_path, mon
         "    return 'secrets are off limits' if 'secret' in str(call.get('tool_input')) else ''\n"
     )
     cfg, db, ctl = make(
-        HEAD.replace("[run]", '[run]\nmods = ["{dir}/rules.py"]')
+        HEAD.replace("[run]", '[run]\nmods = ["{dir}/guardmod.py"]')
         + '[sandbox]\nguard_rules = ["git", "no-secrets"]\n'
         + '[[agents]]\nname = "w"\nharness = "claude"\n'
         + WORKERS.replace('name = "w"', 'name = "c"').format(n=1),
-        {"rules.py": mod},
+        {"guardmod.py": mod},
     )
     assert cfg.sandbox.guard and ctl._guarded(ctl.specs["w"])  # on, for a harness that can run it
     assert not ctl._guarded(ctl.specs["c"])  # scripted agents have no hook
