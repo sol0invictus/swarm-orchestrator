@@ -473,6 +473,38 @@ container sees the integration worktree. Agents reach the board at `sandbox.host
   not `/tmp`.
 - `runtime = "podman"` or another docker-compatible command works the same way.
 
+### Agents on other machines
+
+`kind = "ssh"` runs each agent's turns on another machine. The merge gate and the eval stay here.
+
+```toml
+[run]
+host = "0.0.0.0"               # so the hosts can reach the board; tokens guard it, but it is on the network
+[sandbox]
+kind = "ssh"
+hosts = ["me@h1", "h2"]        # agents are spread over them; an agent keeps its host
+host = "controller.example"    # the name by which a host reaches this machine
+ssh = "ssh -o BatchMode=yes -o ConnectTimeout=10"   # the command that reaches a host (the default)
+remote_dir = "swarm"           # the folder on a host, relative to its home
+```
+
+Around each turn the controller pushes the agent's branch and the integration branch to a bare
+repository on the host, the turn runs in a worktree there, and the agent's branch is fetched back,
+fast-forward only (a branch that cannot be taken is an incident `diverged`, never forced). The agent's
+notes file travels the same way. The agent's token is passed on stdin, not on a command line.
+
+- Each host needs git, the swarm command and the agent's harness (`claude`, `codex`), logged in, and
+  must be reachable by key without a prompt. A host missing one fails with an incident `host-down`
+  naming it. The host must also be able to create the notes folder at the same path as here.
+- A host that fails is skipped for five minutes and the agent moves to the next one. Uncommitted work
+  left on the failed host is stranded there, not copied; the incident says so. With every host down the
+  turn waits a minute and tries again.
+- The overlap scan and `swarm submit` read this machine's copy of an agent's branch, so remote agents
+  show only work that is committed and has been fetched back at the end of a turn.
+- A turn killed on timeout stops the local `ssh`; the remote process may run on until it ends.
+- Tried only with a stand-in `ssh` script that runs the command in a local folder (tests/test_remote.py).
+  Never tried on a real host, with a real harness or over a real network.
+
 ### Guard
 
 `[sandbox] guard` is on by default, for the harnesses that can run it (Claude Code and Codex). It refuses, before
@@ -510,7 +542,7 @@ Each of these is a config key, so each can be a study variant.
 
 | Question | Keys |
 |---|---|
-| Agents on this machine or in containers, and their CPU and memory | `sandbox.kind`, `sandbox.cpus`, `sandbox.memory` |
+| Agents on this machine, in containers or on other machines, and their CPU and memory | `sandbox.kind`, `sandbox.hosts`, `sandbox.cpus`, `sandbox.memory` |
 | Anything a mod adds: a new way to allocate tasks, decide, stop, review, or its own settings | `run.mods`, the keys in [Mods](#mods), `mod.<name>.<key>` |
 | How many agents, which models, which harness | `agents.<name>.count`, `.model`, `.harness` |
 | Does communication help | `run.board`, `notify.policy` (`mentions`, `lane`, `none`) |
@@ -808,8 +840,8 @@ uv run ruff check . && uv run ruff format --check .
 - A vote waits for every voter who can still act. If a voter leaves or runs out of budget during
   a round, the round only closes when its time is up.
 - Recall ranks by matching words, not by meaning.
-- One machine. Containers isolate agents from each other and from you, but there is no multi-machine
-  backend: every container mounts folders of this machine.
+- Containers isolate agents from each other and from you, but every container mounts folders of this
+  machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's
   branches. Network access is not restricted unless you pass `--network` in `sandbox.args`.
 - `max_usd_per_turn` is passed to Claude Code as `--max-budget-usd`. Claude Code reports cost as a

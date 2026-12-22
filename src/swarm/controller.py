@@ -24,6 +24,7 @@ from .db import DB
 from .harness import Failure, Parsed, TurnContext
 from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill
 from .metrics import scores
+from .remote import Hosts
 
 log = logging.getLogger(__name__)
 MAX_FAILURES = 3
@@ -56,6 +57,7 @@ class Controller:
         self.tripwires = [(t.name, re.compile(t.pattern), t.on, t.action) for t in cfg.tripwires]
         self.git_dir = git(cfg.run.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         self.notes_dir = cfg.data_dir / "notes"
+        self.hosts = Hosts(self)
         self.finished = False
         self.quiet_since: float | None = None
         self.next_start = 0.0
@@ -826,6 +828,21 @@ class Controller:
                 self.cfg, f"{name}-{turn}", argv, self.cfg.worktree(name), mounts, inside,
                 {"SWARM_TOKEN": token},
             )  # fmt: skip
+        host = ""
+        if sandbox.remote(self.cfg):
+            host = await self.hosts.reach(name, turn, argv[0])
+            if not host:
+                self.retry.add(name)
+                self.not_before[name] = time.time() + 60
+                self.db.x("UPDATE agents SET state='idle', note='no host is up' WHERE name=?", name)
+                return
+            inside = {
+                k: v
+                for k, v in env.items()
+                if k.startswith("SWARM_") and k not in ("SWARM_TOKEN", "SWARM_WORKTREE")
+            }
+            inside["SWARM_URL"] = sandbox.url(self.cfg, self.url)
+            argv = self.hosts.wrap(host, name, argv, {**more, **inside})
         self.db.x("UPDATE agents SET state='running', note='' WHERE name=?", name)
         started = time.time()
         events: list[tuple] = [(started, name, turn, "prompt", prompt)]
@@ -835,16 +852,20 @@ class Controller:
         repeats: Counter = Counter()
         tools, tool_seconds, tool_started = 0, 0.0, None
         scripted = adapter.prompt_on_stdin
+        piped = scripted or bool(host)
         self.emit("turn_start", agent=name, turn=turn, prompt=prompt)
         proc = await asyncio.create_subprocess_exec(
             *argv, cwd=str(self.cfg.worktree(name)), env=env,
-            stdin=asyncio.subprocess.PIPE if scripted else asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE if piped else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             limit=2**24, start_new_session=True,
         )  # fmt: skip
         self.procs[name] = proc
-        if scripted:
-            proc.stdin.write(prompt.encode())
+        if piped:
+            if host:
+                proc.stdin.write(f"{row['token']}\n".encode())
+            if scripted:
+                proc.stdin.write(prompt.encode())
             proc.stdin.close()
 
         def flush() -> None:
@@ -914,6 +935,8 @@ class Controller:
                 kill(proc)
                 await proc.wait()
             self.procs.pop(name, None)
+        if host:
+            await self.hosts.collect(host, name, turn)
 
         ok = proc.returncode == 0 and not timed_out and (total.done or not adapter.reports_done)
         now_row = self.db.agent(name)

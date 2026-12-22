@@ -113,7 +113,9 @@ class Org:
 class Sandbox:
     """Where agent turns and the merge gate's commands run."""
 
-    kind: str = "none"  # none: on this machine | docker: each in a container of its own
+    kind: str = (
+        "none"  # none: on this machine | docker: each in a container of its own | ssh: on other machines
+    )
     # Refuse, before they run, commands and file writes that leave an agent's worktree or move
     # branches that are not its own (guard.py). Claude Code agents only; a guardrail, not a sandbox.
     guard: bool = True
@@ -128,6 +130,9 @@ class Sandbox:
     env: list[str] = field(default_factory=list)  # names of variables to pass in, e.g. ANTHROPIC_API_KEY
     mounts: list[str] = field(default_factory=list)  # extra volumes, e.g. "/data/checks:/data/checks:ro"
     args: list[str] = field(default_factory=list)  # extra arguments to `run`, e.g. --network or --cap-drop
+    hosts: list[str] = field(default_factory=list)  # kind ssh: where turns run, e.g. ["me@h1", "h2"]
+    ssh: str = "ssh -o BatchMode=yes -o ConnectTimeout=10"  # kind ssh: the command that reaches a host
+    remote_dir: str = "swarm"  # kind ssh: the folder on a host, relative to its home, for repositories
 
 
 @dataclass
@@ -425,6 +430,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.voters, decide.voters)
     choice(mods.sandbox, built["sandbox"].kind)
     choice(mods.recall, built["session"].recall, "[session] ")
+    if built["sandbox"].kind == "ssh" and not built["sandbox"].hosts:
+        raise ConfigError('[sandbox] kind = "ssh" needs hosts')
     for rule in built["sandbox"].guard_rules:
         choice(mods.guard, rule)
     for check in built["merge"].checks:

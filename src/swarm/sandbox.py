@@ -18,10 +18,16 @@ IDENTITY = ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_CO
 
 
 mods.sandbox("none")(None)
+mods.sandbox("ssh")(None)  # turns run through remote.py; the gate and the eval stay on this machine
 
 
 def on(cfg: Config) -> bool:
-    return cfg.sandbox.kind != "none"
+    """Commands run in containers."""
+    return cfg.sandbox.kind not in ("none", "ssh")
+
+
+def remote(cfg: Config) -> bool:
+    return cfg.sandbox.kind == "ssh"
 
 
 def url(cfg: Config, here: str) -> str:
