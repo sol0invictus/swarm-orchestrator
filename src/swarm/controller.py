@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from . import board, mods, org, prompts, protocols, sandbox
+from . import board, mods, org, prompts, protocols, redact, sandbox
 from .config import AgentSpec, Config
 from .db import DB
 from .harness import Failure, Parsed, TurnContext
@@ -41,6 +41,7 @@ class Controller:
         self.mq = MergeQueue(cfg, db, self.rng)
         self.mq.ctl = self
         self.specs: dict[str, AgentSpec] = {}
+        self.operator = ""  # the operator's token, read when first needed by mask
         self.tokens: dict[str, str] = {}  # agents' raw tokens, by name: see token()
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.loops: dict[str, asyncio.Task] = {}
@@ -95,13 +96,19 @@ class Controller:
             changed = {k: [was[k], v] for k, v in what.items() if v != was[k]}
             self.db.x(
                 "INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)",
-                time.time(), me, self.db.agent(me)["turns"], "rule", json.dumps({action: changed}, default=str),
+                time.time(), me, self.db.agent(me)["turns"], "rule",
+                self.mask(json.dumps({action: changed}, default=str)),
             )  # fmt: skip
         return what
 
+    def mask(self, text: str) -> str:
+        """The text with every secret hidden: what is stored or logged goes through here."""
+        self.operator = self.operator or self.db.operator_token()
+        return redact.mask(text, mods.secrets(self.cfg.mods), [self.operator, *self.tokens.values()])
+
     def incident(self, agent: str, turn: int, rule: str, excerpt: str) -> None:
         """Keep something worth the operator's attention with the run's incidents."""
-        excerpt = excerpt[:400]
+        excerpt = self.mask(excerpt)[:400]
         self.db.x(
             "INSERT INTO incidents(ts, agent, turn, rule, excerpt) VALUES(?,?,?,?,?)",
             time.time(), agent, turn, rule, excerpt,
@@ -847,7 +854,10 @@ class Controller:
             proc.stdin.close()
 
         def flush() -> None:
-            self.db.many("INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)", events)
+            self.db.many(
+                "INSERT INTO events(ts, agent, turn, kind, data) VALUES(?,?,?,?,?)",
+                [(*e[:4], self.mask(e[4])) for e in events],
+            )
             events.clear()
 
         async def pump() -> None:
@@ -860,7 +870,7 @@ class Controller:
                         continue
                     if not line:
                         break
-                    raw.write(line)
+                    raw.write(self.mask(line.decode(errors="replace")).encode())
                     now = time.time()
                     p = adapter.parse(line.decode(errors="replace").strip())
                     if p.tool_started:

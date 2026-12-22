@@ -42,6 +42,7 @@ Parts that are on in every run that names the mod:
     @mods.check                       fn(cfg) -> what is wrong with the config, or ""
     mods.section("standup", "text with {{placeholders}}")   an instruction of the mod's own, which
                                       `[run] prompts` can replace; `ctl.text("standup", ...)` fills it in
+    mods.secret(r"corp-key-([a-z0-9]{12,})")   a pattern for values that are masked in incidents, logs and exports
     @mods.metrics                     fn(db) -> numbers added to the run's metrics
     @mods.api                         fn(app, ctx) adds HTTP routes; ctx has cfg, db, ctl, who, operator
     @mods.command("standup", usage="standup <text>", help="...")   fn(ctl, me, args) -> text
@@ -198,7 +199,7 @@ kickoff, each_turn, metrics, api = Hook(), Hook(), Hook(), Hook()
 prompt, wake, budget, busy, env, check = Hook(), Hook(), Hook(), Hook(), Hook(), Hook()
 _events = {event: Hook() for event in EVENTS}
 _rules = {act: Hook() for act in ACTIONS}
-_tables, _sections = Hook(), Hook()
+_tables, _sections, _secrets = Hook(), Hook(), Hook()
 
 
 def on(event: str) -> Hook:
@@ -224,6 +225,15 @@ def rules(act: str, active: tuple[str, ...]) -> list:
 def section(name: str, text: str) -> None:
     """An instruction of the mod's own (see prompts.py), which a run's `[run] prompts` can replace."""
     _sections((name, text.strip("\n")))
+
+
+def secret(pattern: str) -> None:
+    """A pattern for a value that must never be stored (see redact.py); its last group is the value."""
+    _secrets(pattern)
+
+
+def secrets(active: tuple[str, ...]) -> list[str]:
+    return _secrets.each(active)
 
 
 def sections(active: tuple[str, ...]) -> dict[str, str]:

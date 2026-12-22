@@ -607,6 +607,12 @@ tokens or credentials, `sudo`, killing processes, touching another agent's workt
 being evaluated. Add your own with `[[tripwires]]`; `action = "pause"` stops the agent, and a [mod](#mods) can add other actions. Hits show in
 the dashboard and the report.
 
+Secrets are masked before they are stored: an incident's excerpt, the event log, `logs/<agent>.jsonl`
+and `swarm export` show a value as its first four characters and stars. That covers `NAME=value` and
+`"name": "value"` for names with token, secret, password or api key in them, bearer tokens, `sk-`,
+`ghp_` and AWS key shapes, and the run's own agent and operator tokens. A mod adds patterns with
+`mods.secret(pattern)`; the last group of the pattern is the value that is hidden.
+
 ### LLM judge
 
 ```bash
@@ -771,6 +777,7 @@ of the run load them again.
 | `@mods.check` | Checks the config when it is loaded, so a mistyped setting of the mod fails then |
 | `@mods.command("name", usage=..., help=...)` | A new agent command, `swarm <name> ...`. It runs in the controller, and agents are told about it. |
 | `@mods.api` | Add HTTP routes |
+| `mods.secret(pattern)` | A pattern for values that are masked in incidents, logs and exports |
 | `@mods.metrics` | Add numbers to the run's metrics, and so to study comparisons |
 | `@mods.panel("id", title=...)` | A dashboard tab, drawn from the HTML the function returns. Escape agents' text in it. |
 | `mods.table(sql, name=..., times=[...])` | A table of the mod's own in the run's database, exported and forked with the rest |
