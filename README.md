@@ -905,9 +905,13 @@ Only use mods and configs you trust.
 ## Development
 
 ```bash
-uv run pytest -q        # scripted agents only; no model calls; runs on 4 workers (pytest-xdist), `-n 0` for one
-uv run ruff check . && uv run ruff format --check .
+scripts/check           # ruff check, ruff format --check, pytest: the one command for people, CI and the gate
+uv run pytest -q        # tests only; scripted agents, no model calls; 4 workers (pytest-xdist), `-n 0` for one
 ```
+
+`scripts/check` takes pytest arguments (`scripts/check -k accounting`). GitHub Actions
+(`.github/workflows/check.yml`) runs it on push and pull request, on Linux and macOS with uv. To gate
+a run on it, set `merge.test_command = "scripts/check"` in this repository's config.
 
 ## Known gaps
 
