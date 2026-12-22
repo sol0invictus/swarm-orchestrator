@@ -286,7 +286,7 @@ def compute(db: DB) -> dict:
         "eval_best": max(e["score"] for e in evals) if evals else None,
         "eval_final": evals[-1]["score"] if evals else None,
         "incidents": db.val("SELECT COUNT(*) FROM incidents"),
-        "overlaps": db.val("SELECT COUNT(*) FROM incidents WHERE rule='overlap'"),
+        "overlaps": int(db.meta("overlaps", "0")),
     }
     for fn in mods.metrics.each(mods.of(db)):
         summary.update(fn(db))

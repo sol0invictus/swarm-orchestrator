@@ -1,8 +1,7 @@
 import time
 
-from conftest import serving
+from conftest import NEVER, serving
 from test_failures import fake_claude, wait_for
-from test_swarm import NEVER
 
 STUBBORN = """
 [limits]

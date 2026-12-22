@@ -1,4 +1,4 @@
-from test_swarm import HEAD, WORKERS, commit, drain
+from conftest import HEAD, WORKERS, commit, drain
 
 
 def test_a_gate_ended_by_a_signal_is_gated_again_once_then_rejected_as_interrupted(make, tmp_path):

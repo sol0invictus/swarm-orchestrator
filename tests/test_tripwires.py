@@ -1,4 +1,4 @@
-from test_swarm import HEAD, WORKERS
+from conftest import HEAD, WORKERS
 
 from swarm import guard
 

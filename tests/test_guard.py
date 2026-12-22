@@ -5,8 +5,7 @@ import sys
 import tempfile
 
 import pytest
-from conftest import serving
-from test_swarm import HEAD, WORKERS
+from conftest import HEAD, WORKERS, serving
 
 from swarm import guard, mods
 from swarm.config import AgentSpec, ConfigError, Limits, load
