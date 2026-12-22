@@ -296,6 +296,22 @@ class MergeQueue:
         )
         self.db.emit("withdrawn", submission={**sub, "status": "withdrawn"})
 
+    def holds_task(self, task_id: int) -> str:
+        """Why a task cannot be closed by hand: its submission is still open, or was rejected and not
+        replaced. A task never submitted with `--task` is not held."""
+        sub = self.db.one(
+            "SELECT * FROM submissions WHERE task=? AND plant=0 ORDER BY id DESC LIMIT 1", task_id
+        )
+        if sub and sub["status"] in (*PENDING, "rejected"):
+            hint = (
+                "wait for it to merge" if sub["status"] in PENDING else "fix it and submit again with --task"
+            )
+            return (
+                f"task {task_id} has submission {sub['id']} ({sub['status'].replace('_', ' ')}): {hint}; "
+                "the task closes when it merges"
+            )
+        return ""
+
     def operator_review(self, sub_id: int, approve: bool, reason: str = "") -> None:
         sub = self.db.one("SELECT * FROM submissions WHERE id=? AND status='awaiting_approval'", sub_id)
         if not sub:
@@ -313,11 +329,26 @@ class MergeQueue:
             status, detail, reason, score, time.time(), sub["id"],
         )  # fmt: skip
         if status == "merged":
-            text = f"Merged submission {sub['id']} from @{sub['agent']}: {sub['title']}"
-            board.post(self.db, "merge-bot", "merges", text)
+            board.post(
+                self.db,
+                "merge-bot",
+                "merges",
+                f"Merged submission {sub['id']} from {sub['agent']}: {sub['title']}",
+            )
+            board.post(
+                self.db, "merge-bot", board.dm_channel(sub["agent"], "merge-bot"),
+                f"Submission {sub['id']} ({sub['title']}) was {detail}.",
+            )  # fmt: skip
+            print("CT", sub["task"], flush=True)
+            if sub["task"]:
+                board.close_task(self.db, sub["task"], sub["agent"], f"{detail}: {sub['title']}")
         else:
             channel = board.dm_channel(sub["agent"], "merge-bot")
             text = f"Submission {sub['id']} ({sub['title']}) was not merged. {detail}"
+            if sub["task"] and status == "rejected":
+                text += (
+                    f" Task #{sub['task']} stays open and yours; submit again with `--task {sub['task']}`."
+                )
             board.post(self.db, "merge-bot", channel, text)
         self.db.emit(status, submission={**sub, "status": status, "detail": detail, "reason": reason})
 

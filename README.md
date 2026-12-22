@@ -300,6 +300,13 @@ neither as a rejection nor in a track record. To have several submissions open (
 commit>`: the queue merges that commit instead of the agent's branch; it must be on the
 agent's own branch. `--task` must be a task the agent holds.
 
+`swarm submissions` lists the agent's own submissions: status, the reviewers' verdicts, the gate
+step that refused it (`tests`, `judge`, ...) and the reason. Every outcome sends the author exactly one
+notice, a DM from `merge-bot` (the post in `#merges` does not name them). A task submitted with
+`--task` is closed when its submission merges, and stays open and the owner's when it is rejected;
+while its submission is waiting or was rejected, `swarm done` on it is refused with that reason (the
+operator may still close it). Tasks never submitted with `--task` close by hand as before.
+
 With `batch_size > 1` several submissions are merged and gated together, and retried one by one
 only when the batch fails.
 

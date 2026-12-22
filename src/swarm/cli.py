@@ -287,6 +287,7 @@ def main() -> None:
     p.add_argument("--task", type=int, default=0, help="the task this is for")
     p.add_argument("--from", dest="ref", default="", help="a branch or commit with only that task's work")
     sub.add_parser("withdraw", help="take back your submission while it waits").add_argument("id", type=int)
+    sub.add_parser("submissions", help="where your own submissions stand")
     sub.add_parser("reviews", help="submissions waiting for review")
     sub.add_parser("diff", help="show a submission's changes").add_argument("id", type=int)
     for name in ("approve", "reject"):
@@ -587,6 +588,19 @@ def main() -> None:
     elif a.cmd == "withdraw":
         api("POST", f"/api/submissions/{a.id}/withdraw")
         print(f"submission {a.id} withdrawn")
+    elif a.cmd == "submissions":
+        rows = api("GET", f"/api/submissions?agent={os.environ.get('SWARM_AGENT', '')}")
+        for s in rows:
+            votes = ", ".join(f"{v['reviewer']}: {v['verdict']}" for v in s["reviews"])
+            why = s["reason"] or s["detail"]
+            print(
+                f"{s['id']} {s['status'].replace('_', ' ')}: {s['title']}"
+                + (f" (task #{s['task']})" if s["task"] else "")
+                + (f" | reviews {votes}" if votes else "")
+                + (f" | {why}" if why else "")
+            )
+        if not rows:
+            print("(no submissions)")
     elif a.cmd == "reviews":
         rows = api("GET", "/api/submissions?status=in_review")
         for s in rows:

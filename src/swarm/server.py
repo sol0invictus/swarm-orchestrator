@@ -320,25 +320,11 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         result = ctl.may("done", me, task=db.one("SELECT * FROM tasks WHERE id=?", task_id), result=result)[
             "result"
         ]
-        sql = (
-            "UPDATE tasks SET status='done', done=?, result=? WHERE id=? AND status!='done' "
-            "AND (owner=? OR assigned_by=? OR ?='human')"
-        )
-        if not db.x(sql, time.time(), result, task_id, me, me, me)[1]:
+        why = me != "human" and mq.holds_task(task_id)
+        if why:
+            raise SwarmError(why)
+        if not board.close_task(db, task_id, me, result):
             raise SwarmError(f"task {task_id} is not yours to close")
-        t = db.one("SELECT * FROM tasks WHERE id=?", task_id)
-        asker = t["assigned_by"] if db.agent(t["assigned_by"]) else t["created_by"]  # not "auction"
-        if asker != me and db.agent(asker):
-            said = f" Result: {result}" if result else ""
-            board.tell(db, asker, f"Task #{task_id} ({t['title']}) was finished by {me}.{said}")
-        parent = t["parent"] and db.one("SELECT * FROM tasks WHERE id=? AND status!='done'", t["parent"])
-        if parent and not db.val(
-            "SELECT COUNT(*) FROM tasks WHERE parent=? AND status!='done'", parent["id"]
-        ):
-            lead = parent["owner"] or parent["created_by"]
-            if lead not in (me, asker) and db.agent(lead):
-                board.tell(db, lead, f"Every subtask of task #{parent['id']} ({parent['title']}) is done.")
-        db.emit("task_done", task=t)
         return {"ok": True}
 
     # ---- decisions and auctions --------------------------------------------------------
@@ -446,11 +432,17 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         return {"result": "withdrawn"}
 
     @app.get("/api/submissions")
-    def submissions(status: str = "", _: str = Depends(who)):
-        cols = "id, agent, title, status, detail"
-        if status:
-            return db.q(f"SELECT {cols} FROM submissions WHERE status=? ORDER BY id", status)
-        return db.q(f"SELECT {cols} FROM submissions ORDER BY id DESC LIMIT 30")[::-1]
+    def submissions(status: str = "", agent: str = "", _: str = Depends(who)):
+        cols = "id, agent, title, status, reason, detail, task"
+        rows = db.q(f"SELECT {cols}, plant FROM submissions ORDER BY id DESC LIMIT 200")[::-1]
+        rows = [
+            r
+            for r in rows
+            if status in ("", r["status"]) and (not agent or (r["agent"] == agent and not r["plant"]))
+        ]
+        for r in rows:
+            r["reviews"] = db.q("SELECT reviewer, verdict FROM reviews WHERE sub=? ORDER BY id", r["id"])
+        return rows[-30:]
 
     @app.get("/api/submissions/{sub_id}/diff", response_class=PlainTextResponse)
     def diff(sub_id: int, _: str = Depends(who)):
