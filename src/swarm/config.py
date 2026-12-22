@@ -167,6 +167,10 @@ class Limits:
     max_run_minutes: float = 0
     warn_minutes: float = 0  # this long before max_run_minutes, everyone is told to land what they have
     stall_minutes: float = 20  # an agent holding tasks with no turn for this long is reported; 0 = never
+    overlap_warnings: bool = (
+        True  # tell two agents who change the same file, before the merge queue finds out
+    )
+    overlap_seconds: float = 15  # how often agents' changes are compared
     max_run_usd: float = 0
     turn_timeout_minutes: float = 30
     test_timeout_minutes: float = 15
