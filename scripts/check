@@ -1,0 +1,7 @@
+#!/bin/sh
+# The one check for people, CI and the merge gate: lint, format, tests.
+set -e
+cd "$(dirname "$0")/.."
+uv run --quiet ruff check .
+uv run --quiet ruff format --check .
+uv run --quiet pytest -q -x "$@"
