@@ -29,7 +29,8 @@ Named choices, picked in the config by name:
 Parts that are on in every run that names the mod:
 
     @mods.on("turn_end")              fn(ctl, **what happened); see EVENTS
-    @mods.rule("post")                fn(ctl, me, **the action) -> why the agent may not, or ""; see ACTIONS
+    @mods.rule("post")                fn(ctl, me, **the action) -> why the agent may not, or "", or a dict of
+                                      replacement values for the action's arguments; see ACTIONS
     @mods.kickoff                     fn(ctl, spec) -> text added to an agent's instructions
     @mods.each_turn                   fn(ctl, spec, row) -> text added to every turn's prompt
     @mods.prompt                      fn(ctl, spec, prompt, cause) -> the prompt to send instead
@@ -93,7 +94,7 @@ EVENTS = {
     "incident": "ctl, agent, rule, excerpt; a tripwire, a loop, a stall, a refused tool call",
     "overlap": "ctl, path, agents; two agents have changed the same file, told once per pair and file",
 }
-# What an agent can do that a rule may refuse, with what the rule is told about it. Rules are not
+# What an agent can do that a rule may refuse or change, with what the rule is told about it. Rules are not
 # asked about the operator.
 ACTIONS = {
     "post": "channel, body, kind, thread; DMs and replies too",

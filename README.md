@@ -75,7 +75,7 @@ or open a run's dashboard. Inside a dashboard, the header switches between proje
 
 A run that the hub did not start is opened for viewing only: the hub writes nothing to it and starts
 none of its agents, so you can look at a run that `swarm serve` or a study is driving. "Resume" takes
-over a stopped run; "Reopen" lets a finished one continue. Agents of a run started from the hub reach
+over a stopped run; "Reopen" lets a finished one continue, also one the hub itself ran to the end (the MCP `control_run` with `resume` does the same). Agents of a run started from the hub reach
 the board at `/r/<key>` on the hub's port, so one port serves every run.
 
 ## From Claude Code and Codex
@@ -97,6 +97,9 @@ agents stuck on", "tell the writers to use H2 headings", "approve submission 4".
 | `status`, `report`, `agent_log` | Where a run stands and what is waiting on you; its numbers; what one agent did last. |
 | `read_board`, `open_asks`, `say` | Read and search the board; list unanswered questions and blockers; post, send a DM or reply as the operator. |
 | `tasks`, `add_task`, `submissions`, `diff`, `review`, `decide`, `control_agent` | The task list and the merge queue; approve or reject work; put a question to a vote; pause, resume or stop agents. |
+| `verification`, `incidents`, `mods` | Whether the merged work was verified and the evidence (command, exit code, output); what went wrong, including stalls (`rule` "stall"); the run's extension points and who provides them (`swarm mods`). |
+| `hire`, `fire` | Add agents from a template; retire one. |
+| `plan` | Write a config for a goal into a project folder (`swarm plan`). Nothing starts. |
 
 - The server is a client of the hub. If no hub is running it starts one in the background (its output
   goes to `~/.swarm/hub.log`), and runs you start this way keep going after your session ends.
@@ -469,7 +472,7 @@ container sees the integration worktree. Agents reach the board at `sandbox.host
 
 ### Guard
 
-`[sandbox] guard` is on by default, for the harnesses that can run it (Claude Code). It refuses, before
+`[sandbox] guard` is on by default, for the harnesses that can run it (Claude Code and Codex). It refuses, before
 it runs, a command or file write that would leave an agent's worktree, and git commands that switch,
 delete or force branches, push, stash, add worktrees or change git's configuration or remotes. The agent
 is shown the reason, and each refusal is kept as a `guard` incident. Set `guard = false` to turn it off.
@@ -486,6 +489,14 @@ tool call Claude Code made (`tool_name`, `tool_input`), the folders the agent ma
 command runs, and returns the reason to refuse, or `""`. Rules a mod provides are applied by the
 controller, which the agent's hook asks, so they cost one local request per tool call. The hook works from
 the agent's worktree (`SWARM_WORKTREE`), not from the folder the agent has moved into.
+
+Codex agents get the same rules as a `PreToolUse` hook (`-c hooks.PreToolUse=...`), next to Codex's own
+sandbox mode, which still applies. Shell calls and `apply_patch` file paths are judged; MCP and other
+tools are not. Codex asks to trust a hook before running it, which a run without a person cannot answer,
+so the agent is started with `--dangerously-bypass-hook-trust`; that also lets hooks from the agent's own
+Codex config run unreviewed. The hook protocol comes from Codex 0.153's schemas; the tool names the
+guard accepts (`Bash`, `shell`, `shell_command`, `exec_command`, `local_shell`, `apply_patch`) were not
+all seen in a live run, so check a refusal in the incidents of your Codex version.
 
 ## What you can vary
 
@@ -717,7 +728,7 @@ of the run load them again.
 | Decorator | What it does |
 |---|---|
 | `@mods.on("<event>")` | Reacts to something that happened: `run_start`, `run_end`, `tick`, `turn_start`, `turn_end`, `message`, `task_added`, `task_claimed`, `task_done`, `submitted`, `reviewed`, `merged`, `rejected`, `verified`, `decided`, `agent_joined`, `agent_left`, `incident`. Handlers get the controller and must be quick; one that fails is logged, not passed on. |
-| `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
+| `@mods.rule("<action>")` | Refuses something an agent is about to do, with a reason the agent is given, or changes it by returning a dict of replacement values for its arguments (reroute a post, lower a bid); later rules see the change and it is recorded as a `rule` event: `post`, `task_add`, `claim`, `assign`, `done`, `bid`, `propose`, `vote`, `report_to`, `hire`, `fire`, `submit`, `review`, `verify`. The operator is never refused. |
 | `@mods.kickoff`, `@mods.each_turn` | Add text to an agent's instructions, or to every turn's prompt |
 | `@mods.prompt` | Rewrites the whole prompt of a turn before it is sent |
 | `mods.section("name", text)` | An instruction of the mod's own, filled in with `ctl.text("name", ...)`. A run's `[run] prompts` file can reword it or switch it off, like the built-in ones. |
@@ -769,11 +780,11 @@ uv run ruff check . && uv run ruff format --check .
 ## Known gaps
 
 - The guard (`sandbox.guard`) reads a command's words, not what it does: a script, a variable or a
-  program's own file writes get past it. It applies to Claude Code agents, through a hook; Codex
-  agents are confined by their own sandbox mode, and scripted agents not at all.
+  program's own file writes get past it. It applies to Claude Code and Codex agents, through a hook
+  (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - `swarm plan` proposes a config from one model call and does not look at the workspace.
 - Mods cannot yet change these: the judge's harness, the operator's
-  own commands, and the MCP tools. A rule can refuse what an agent does but cannot change it.
+  own commands, and the MCP tools.
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest

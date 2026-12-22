@@ -3,11 +3,12 @@ worktree or move branches that are not its own.
 
 It reads a command's words, not what they do when run, so a script, a variable or a program's own
 file writes are not caught. It stops an agent's mistakes; it is not a sandbox (see sandbox.py).
-Claude Code agents get it as a PreToolUse hook that runs `swarm guard`. Codex confines writes with
+Claude Code and Codex agents get it as a PreToolUse hook that runs `swarm guard`; Codex also keeps
 its own sandbox mode."""
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -87,6 +88,11 @@ def _git(words: list[str], here: Path, allowed: list[Path]) -> str:
     return ""
 
 
+def _runs_string(flag: str) -> bool:
+    """`-c`, or a bundle of short options that ends in it, like Codex's `-lc`."""
+    return flag.startswith("-") and not flag.startswith("--") and flag.endswith("c")
+
+
 def check(command: str, cwd: Path, allowed: list[Path], rule: str = "") -> str:
     """Why this shell command is refused, or '' if it may run. `rule` limits it to the built-in rule
     "writes" or "git"."""
@@ -117,8 +123,11 @@ def check(command: str, cwd: Path, allowed: list[Path], rule: str = "") -> str:
             why = _git(words, here, allowed) if rule in ("", "git") else ""
             if why:
                 return why
-        elif name in ("bash", "sh", "zsh") and "-c" in args and args.index("-c") + 1 < len(args):
-            why = check(args[args.index("-c") + 1], here, allowed, rule)
+        elif (
+            name in ("bash", "sh", "zsh")
+            and (at := next((i for i, a in enumerate(args) if _runs_string(a)), -1)) >= 0
+        ):
+            why = check("".join(args[at + 1 : at + 2]), here, allowed, rule)
             if why:
                 return why
         elif (
@@ -140,26 +149,42 @@ def worktree(cwd: Path) -> Path:
     return Path(os.environ.get("SWARM_WORKTREE") or top.stdout.strip() or cwd)
 
 
+SHELLS = {"Bash", "shell", "shell_command", "exec_command", "local_shell"}  # Claude Code's and Codex's names
+PATCH_FILES = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
+
+
+def command_of(call: dict) -> str | None:
+    """The shell command a tool call runs, or None if it is not a shell call."""
+    if call.get("tool_name") not in SHELLS:
+        return None
+    args = call.get("tool_input") or {}
+    command = args.get("command") or args.get("cmd") or ""
+    return shlex.join(map(str, command)) if isinstance(command, list) else str(command)
+
+
+def written_files(call: dict) -> list[str]:
+    """The files a file tool call writes: Claude Code's edit tools, or the files in a Codex patch."""
+    args = call.get("tool_input") or {}
+    if call.get("tool_name") == "apply_patch":
+        return PATCH_FILES.findall(str(args.get("command") or args.get("input") or args.get("patch") or ""))
+    return [str(p) for p in (args.get("file_path") or args.get("notebook_path"),) if p]
+
+
 @mods.guard("writes")
 def writes(call: dict, allowed: list[Path], cwd: Path) -> str:
     """Nothing is written outside the worktree and the folders the agent was given."""
-    args = call.get("tool_input") or {}
-    if call.get("tool_name") == "Bash":
-        return check(str(args.get("command") or ""), cwd, allowed, "writes")
-    path = args.get("file_path") or args.get("notebook_path")
-    return (
-        "that file is outside your worktree: work inside it"
-        if path and not inside(str(path), cwd, allowed)
-        else ""
-    )
+    if (command := command_of(call)) is not None:
+        return check(command, cwd, allowed, "writes")
+    if any(not inside(path.strip(), cwd, allowed) for path in written_files(call)):
+        return "that file is outside your worktree: work inside it"
+    return ""
 
 
 @mods.guard("git")
 def git(call: dict, allowed: list[Path], cwd: Path) -> str:
     """Git stays on the agent's own branch and worktree."""
-    if call.get("tool_name") != "Bash":
-        return ""
-    return check(str((call.get("tool_input") or {}).get("command") or ""), cwd, allowed, "git")
+    command = command_of(call)
+    return "" if command is None else check(command, cwd, allowed, "git")
 
 
 def apply(call: dict, allowed: list[Path], cwd: Path, rules: list[str]) -> str:
@@ -189,3 +214,10 @@ def settings() -> str:
     hook = {"type": "command", "command": "swarm guard"}
     watch = {"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [hook]}
     return json.dumps({"hooks": {"PreToolUse": [watch]}})
+
+
+def codex_args() -> list[str]:
+    """Codex options that run the guard before every command and patch. Codex asks to trust a hook
+    before it runs one, which a run without a person cannot answer, so the trust check is skipped."""
+    hook = 'hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="swarm guard"}]}]'
+    return ["--dangerously-bypass-hook-trust", "-c", hook]

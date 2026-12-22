@@ -1139,6 +1139,14 @@ def test_hub_lists_projects_and_starts_views_and_resumes_runs(tmp_path):
         assert {m["body"] for m in posts} == {"hello from w1", "hello from w2"}
         assert call("GET", f"/r/{key}/api/state", token="wrong")[0] == 401
         assert call("GET", "/r/nope/api/state", token=hub.token)[0] == 404
+        # A finished run the hub still holds can be reopened without a restart.
+        assert call("POST", f"/api/hub/runs/{key}/resume", {}, hub.token)[0] == 200
+        assert run_named(hub, "first")["state"] == "running"
+        assert call("POST", f"/api/hub/runs/{key}/resume", {}, hub.token)[0] == 400
+        deadline = time.time() + 60
+        while run_named(hub, "first")["state"] != "finished":
+            assert time.time() < deadline, "the reopened run did not finish"
+            time.sleep(0.3)
     finally:
         server.should_exit = True
         thread.join()
