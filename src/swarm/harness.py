@@ -166,7 +166,7 @@ class Claude(Classifies):
 
 @mods.harness("codex")
 class Codex(Classifies):
-    binary, prompt_on_stdin, reports_done = "codex", False, True
+    binary, prompt_on_stdin, reports_done, guards = "codex", False, True, True
     running_totals = frozenset({"tokens_in", "tokens_out"})  # usage covers the whole resumed thread
 
     def new_session(self) -> str:
@@ -186,6 +186,8 @@ class Codex(Classifies):
             + ["--json", "--skip-git-repo-check"]
             + cfg
         )
+        if ctx.guard:
+            a += guard.codex_args()
         if spec.model:
             a += ["-m", spec.model]
         return a + spec.extra_args + [prompt]
