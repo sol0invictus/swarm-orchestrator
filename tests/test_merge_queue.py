@@ -1,7 +1,7 @@
 import time
 
 import pytest
-from conftest import HEAD, WORKERS, commit, drain, serving, statuses
+from conftest import HEAD, NEVER, WORKERS, commit, drain, serving, statuses
 
 from swarm import board
 from swarm.mergeq import git, parse_score
@@ -109,7 +109,9 @@ def test_peer_review_gates_the_queue(make):
 
 
 def test_replay_links_agents_by_reviews_and_messages(make):
-    cfg, db, ctl = make(HEAD + "[merge]\nrequired_reviews = 1\n" + WORKERS.format(n=3))
+    cfg, db, ctl = make(
+        NEVER + "[merge]\nrequired_reviews = 1\n" + WORKERS.format(n=3)
+    )  # not quiescent: the server stays up
     commit(cfg, "w1", "a.txt", "x\n")
     sub = ctl.mq.submit("w1", "add a")
     ctl.mq.review("w2", sub["id"], True, "read the diff, one new file")

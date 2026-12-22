@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -24,6 +25,9 @@ from swarm.server import create_app
 
 @pytest.fixture(autouse=True)
 def git_identity(monkeypatch):
+    # A suite run by an agent of a swarm must not inherit that agent's identity (SWARM_AGENT, SWARM_TOKEN, ...).
+    for var in [v for v in os.environ if v.startswith("SWARM_")]:
+        monkeypatch.delenv(var)
     for var in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
         monkeypatch.setenv(var, "test")
     for var in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
