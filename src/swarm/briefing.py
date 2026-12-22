@@ -115,6 +115,7 @@ class Briefing:
         extra = [
             f"    swarm {mods.command.about(c).get('usage', c):<32}{mods.command.about(c).get('help', '')}"
             for c in mods.command.names(cfg.mods)
+            if not mods.command.about(c).get("operator")
         ]
         if extra:
             rule("commands", commands="\n".join(extra))

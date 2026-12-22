@@ -60,7 +60,10 @@ def test_a_task_never_submitted_closes_by_hand(make):
 
 
 def test_submissions_list_own_status_reviews_and_reason(make):
-    cfg, db, ctl = make(GATE.replace("[merge]", "[merge]\nrequired_reviews = 1"))
+    # never finish by itself: on a loaded machine the run would end, and the server with it, before the GET
+    cfg, db, ctl = make(
+        GATE.replace("[merge]", "[merge]\nrequired_reviews = 1").replace('"quiescent"', '"never"')
+    )
     commit(cfg, "w1", "FAIL", "x\n")
     commit(cfg, "w2", "b.txt", "b\n")
     with serving(cfg, db, ctl) as (call, _):

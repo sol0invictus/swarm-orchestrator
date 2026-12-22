@@ -214,6 +214,16 @@ def set_limit(run: str, setting: str) -> str:
     return f"{r['key']}: {r['was']} -> {r['now']}"
 
 
+def operator_commands(run: str) -> list[dict]:
+    """The commands the run's mods provide, with their usage; those marked `operator` are the operator's alone."""
+    return _run(run, "GET", "/api/commands")
+
+
+def run_command(run: str, name: str, args: list[str] | None = None) -> str:
+    """Run one of the run's mod commands (see operator_commands) as the operator; returns its text."""
+    return _run(run, "POST", f"/api/commands/{urllib.parse.quote(name)}", {"args": args or []})["text"]
+
+
 # ---- tools: one run --------------------------------------------------------------------
 
 
@@ -457,7 +467,7 @@ def incidents(run: str, rule: str = "") -> list[dict]:
 
 TOOLS = (
     projects, start_run, control_run, fork_run, open_dashboard, link, set_limit, wait, status, read_board, open_asks, say, tasks,
-    add_task, submissions, diff, review, decide, agent_log, control_agent, report,
+    add_task, operator_commands, run_command, submissions, diff, review, decide, agent_log, control_agent, report,
     verification, plan, hire, fire, mods, incidents,
 )  # fmt: skip
 
