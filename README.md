@@ -75,7 +75,7 @@ or open a run's dashboard. Inside a dashboard, the header switches between proje
 
 A run that the hub did not start is opened for viewing only: the hub writes nothing to it and starts
 none of its agents, so you can look at a run that `swarm serve` or a study is driving. "Resume" takes
-over a stopped run; "Reopen" lets a finished one continue. Agents of a run started from the hub reach
+over a stopped run; "Reopen" lets a finished one continue, also one the hub itself ran to the end (the MCP `control_run` with `resume` does the same). Agents of a run started from the hub reach
 the board at `/r/<key>` on the hub's port, so one port serves every run.
 
 ## From Claude Code and Codex

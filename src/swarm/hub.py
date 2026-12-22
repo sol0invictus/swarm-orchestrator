@@ -249,11 +249,12 @@ class Hub:
         run = data_dir and self._run(data_dir, "")
         if not run:
             raise ValueError("no such run")
-        if run["here"]:
+        if run["here"] and run["state"] != "finished":
             raise ValueError("this run is already running here")
         if run["state"] == "external":
             raise ValueError("another process is driving this run: stop it there first")
         if old := self.live.pop(key, None):
+            await old.ctl.stop()
             old.db.close()
         cfg, db = await asyncio.to_thread(fork.reload, data_dir)
         await self._drive(key, cfg, db, reopen=bool(run["finished_at"]))
