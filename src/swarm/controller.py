@@ -332,7 +332,7 @@ class Controller:
                 name,
             )
         db.x(
-            f"UPDATE messages SET answered=?, answered_by='swarm' WHERE author=? AND {board.IS_ASK} "
+            f"UPDATE messages SET answered=?, answered_by='swarm' WHERE author=? AND {board.is_ask(db)} "
             "AND answered IS NULL",
             now, name,
         )  # fmt: skip
