@@ -138,12 +138,11 @@ def compute(db: DB) -> dict:
     )
     samples = db.q("SELECT * FROM samples ORDER BY ts")
     evals = db.q("SELECT * FROM evals WHERE score IS NOT NULL ORDER BY id")
-    reviews = db.q("SELECT r.*, s.ts AS submitted FROM reviews r JOIN submissions s ON s.id=r.sub")
+    reviews = db.q(
+        "SELECT r.*, s.ts AS submitted, s.agent AS author FROM reviews r JOIN submissions s ON s.id=r.sub"
+    )
     models = {a["name"]: tuple(json.loads(a["spec"]).get(k) for k in ("harness", "model")) for a in agents}
-    by_other = sum(
-        1 for r in reviews
-        if models[r["reviewer"]] != models[db.val("SELECT agent FROM submissions WHERE id=?", r["sub"])]
-    )  # fmt: skip
+    by_other = sum(1 for r in reviews if models[r["reviewer"]] != models[r["author"]])
     end = finished or max([started] + [t["ended"] for t in turns] + [s["ts"] for s in samples])
     hours = max((end - started) / 3600, 1e-9)
 

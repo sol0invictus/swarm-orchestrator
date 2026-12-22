@@ -1939,3 +1939,10 @@ def test_independent_review_prefers_another_model_and_measures_it(make):
     for who in ("b", "c"):
         db.x("INSERT INTO reviews(ts, sub, reviewer, verdict, comment) VALUES(2,1,?,'approve','ok')", who)
     assert compute(db)["summary"]["review_other_model_share"] == 0.5
+
+
+def test_independent_review_falls_back_to_outside_the_authors_team(make):
+    _, db, ctl = make(NEVER + INDEPENDENT.replace('model = "m2"', 'model = "m1"'))
+    db.x("UPDATE agents SET boss='lead' WHERE name IN ('a', 'b')")  # c is outside the team of a and b
+    assert ctl.mq._reviewers("a") == ["c"]
+    assert ctl.mq._reviewers("c") == ["a", "b"]
