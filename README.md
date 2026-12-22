@@ -316,6 +316,9 @@ notice, a DM from `merge-bot` (the post in `#merges` does not name them). A task
 `--task` is closed when its submission merges, and stays open and the owner's when it is rejected;
 while its submission is waiting or was rejected, `swarm done` on it is refused with that reason (the
 operator may still close it). Tasks never submitted with `--task` close by hand as before.
+An unowned task (nobody claimed it, for example a parent made by the operator) may be closed with a
+result by anyone but its creator once all its subtasks are done or a merged submission names it;
+otherwise `swarm done` says why it is refused.
 
 With `batch_size > 1` several submissions are merged and gated together, and retried one by one
 only when the batch fails.
