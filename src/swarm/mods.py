@@ -47,6 +47,7 @@ Parts that are on in every run that names the mod:
     @mods.api                         fn(app, ctx) adds HTTP routes; ctx has cfg, db, ctl, who, operator
     @mods.command("standup", usage="standup <text>", help="...")   fn(ctl, me, args) -> text
                                       agents run it as `swarm standup ...`
+                                      (operator=True: only the operator may run it; `swarm command`)
     @mods.panel("standups", title="Standups")   fn(ctl) -> HTML for a dashboard tab
     mods.table("CREATE TABLE IF NOT EXISTS ...", name="standups", times=["ts"])
 

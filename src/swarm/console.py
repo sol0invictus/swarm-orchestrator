@@ -283,9 +283,24 @@ def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
     @app.post("/api/commands/{name}")
     def command(name: str, body: dict = Body(default={}), me: str = Depends(who)):
         """An agent command that a mod provides: `swarm <name> <args>`."""
-        if name not in mods.command.names(cfg.mods):
+        if name not in mods.command.names(cfg.mods) or (
+            mods.command.about(name).get("operator") and me != "human"
+        ):
             raise SwarmError(f"there is no `swarm {name}` in this run; `swarm --help` lists the commands")
         return {"text": str(mods.command.get(name)(ctl, me, [str(a) for a in body.get("args", [])]) or "")}
+
+    @app.get("/api/commands")
+    def commands(_: str = Depends(operator)):
+        return [
+            {
+                "name": n,
+                "usage": a.get("usage", n),
+                "help": a.get("help", ""),
+                "operator": bool(a.get("operator")),
+            }
+            for n in mods.command.names(cfg.mods)
+            for a in [mods.command.about(n)]
+        ]
 
     @app.get("/api/panels")
     def panels(_: str = Depends(operator)):

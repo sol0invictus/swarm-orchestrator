@@ -215,6 +215,7 @@ metrics, so a study compares them across variants like any other.
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
 | `swarm judge <run>` | Label a finished run with an LLM judge (failure modes, or approaches). |
+| `swarm command <run> [name] [args]` | Runs a command a mod gives the operator (`@mods.command(..., operator=True)`) in a run that is being served; without a name it lists the run's mod commands. The same commands are in the API (`/api/commands`) and the MCP tools `operator_commands` and `run_command`. |
 | `swarm mods [files]` | Every extension point, and what provides it with these [mods](#mods) loaded. |
 
 `serve` and `run` accept `--set key=value` to override any config key (`--set limits.max_turns=5`,
@@ -865,7 +866,7 @@ of the run load them again.
 | `@mods.busy` | Keeps a run from counting as quiet while the mod has work going |
 | `@mods.env` | Adds variables to the environment an agent's turn runs in |
 | `@mods.check` | Checks the config when it is loaded, so a mistyped setting of the mod fails then |
-| `@mods.command("name", usage=..., help=...)` | A new agent command, `swarm <name> ...`. It runs in the controller, and agents are told about it. |
+| `@mods.command("name", usage=..., help=..., operator=False)` | A new command, `swarm <name> ...`. It runs in the controller with the arguments as strings. Agents are told about it, unless `operator=True`: then only the operator may run it, through `swarm command`, the API or the MCP server. |
 | `@mods.api` | Add HTTP routes |
 | `mods.secret(pattern)` | A pattern for values that are masked in incidents, logs and exports |
 | `@mods.metrics` | Add numbers to the run's metrics, and so to study comparisons |

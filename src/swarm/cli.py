@@ -1,6 +1,6 @@
 """The `swarm` command.
 
-Operator:  plan, go, serve, run, hub, mcp, wait, set, link, mods, status, report, export, checkpoints, fork,
+Operator:  plan, go, serve, run, hub, mcp, wait, set, link, command, mods, status, report, export, checkpoints, fork,
            study, judge
 Agents:    read, post, dm, reply, accept, decline, digest, recall, remember, fact, facts, search, agents, record,
            org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, withdraw, reviews, diff,
@@ -73,6 +73,10 @@ def main() -> None:
     sub.add_parser("link", help="a one-time dashboard link (one use, 60 seconds)").add_argument(
         "run", nargs="?", default=""
     )
+    p = sub.add_parser("command", help="run a command a mod gives the operator, or list the run's commands")
+    p.add_argument("run", help="the run's name, project/name, or key")
+    p.add_argument("name", nargs="?", default="", help="the command; leave out to list them")
+    p.add_argument("args", nargs="*")
     p = sub.add_parser("mods", help="every extension point and what provides it, with these mods loaded")
     p.add_argument("files", nargs="*", help="mod files or modules, as in `[run] mods`")
     p = sub.add_parser("study", help="run or report a study (variants x repeats)")
@@ -231,6 +235,16 @@ def main() -> None:
             sys.exit(f"swarm: {e}")
         print(f"forked into {new}")
         print(f"next: swarm serve {new}")
+    elif a.cmd == "command":
+        from . import mcp_server
+
+        try:
+            if a.name:
+                print(mcp_server.run_command(a.run, a.name, a.args))
+            for c in [] if a.name else mcp_server.operator_commands(a.run):
+                print(f"  {c['usage']:<32}{c['help']}{'' if c['operator'] else ' (agents too)'}")
+        except ValueError as e:
+            sys.exit(f"swarm: {e}")
     elif a.cmd in ("wait", "set", "link"):
         from . import mcp_server
 
