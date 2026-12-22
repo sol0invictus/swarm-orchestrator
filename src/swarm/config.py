@@ -87,6 +87,11 @@ class Org:
     claim: str = "open"
     auction_seconds: float = 120  # an auction closes this long after its first bid, or when all have bid
     comms: str = "open"  # open | team (manager, reports, teammates) | chain (manager and reports only)
+    # Let `swarm record` act (metrics.score, 0 to 1): auctions discount bids by it and break ties with it,
+    # reviewers with the best record are asked first, and the hire and fire policies "record" use it
+    use_records: bool = False
+    hire_score: float = 0.5  # hire = "record": the hirer's score must be at least this
+    fire_below: float = 0.35  # fire = "record": a manager may retire an agent below this score
     review_by: str = "anyone"  # who reviews a submission: anyone | manager | team | independent
     self_organize: bool = False  # agents may choose their own manager with `swarm report-to`
     # Who may add agents under themselves with `swarm hire`: "" nobody | anyone | managers | vote

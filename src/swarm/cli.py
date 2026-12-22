@@ -433,7 +433,7 @@ def main() -> None:
             print(
                 f"{r['name']} ({r['status']}): {r['turns']} turns, {r['merged']} merged, {r['rejected']} rejected, "
                 f"{r['tasks_done']} tasks done, {r['reviews']} reviews ({r['bad_approvals']} bad approvals), "
-                f"{r['asks_answered']} asks answered"
+                f"{r['asks_answered']} asks answered, score {r['score']:.2f}"
             )
         if not rows:
             print(f"(no agent {a.agent})")
