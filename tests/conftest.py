@@ -70,17 +70,20 @@ def serving(cfg, db, ctl):
         time.sleep(0.05)
 
     def call(agent: str, method: str, path: str, body: dict | None = None):
-        token = db.operator_token() if agent == "human" else db.issue_token(agent)
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{cfg.run.port}{path}", method=method,
-            data=None if body is None else json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        )  # fmt: skip
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return r.status, json.load(r)
-        except urllib.error.HTTPError as e:
-            return e.code, json.load(e)
+        for _ in range(5):  # a turn of the agent itself may take its token away: ask again with a new one
+            token = db.operator_token() if agent == "human" else db.issue_token(agent)
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{cfg.run.port}{path}", method=method,
+                data=None if body is None else json.dumps(body).encode(),
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            )  # fmt: skip
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.status, json.load(r)
+            except urllib.error.HTTPError as e:
+                if e.code != 401 or agent == "human":
+                    return e.code, json.load(e)
+        return e.code, json.load(e)
 
     try:
         yield call, thread
