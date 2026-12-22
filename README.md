@@ -531,6 +531,7 @@ Each of these is a config key, so each can be a study variant.
 | How strict should the gate be | `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
 | Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`) |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
+| A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
 | Can one agent hoard the work | `limits.max_claimed_tasks` |
 | One long session or fresh contexts | `session.fresh_every`, `session.notes`, `session.notes_chars` |
