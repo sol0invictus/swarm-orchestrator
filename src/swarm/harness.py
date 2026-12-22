@@ -51,7 +51,7 @@ class Parsed:
 class Failure:
     """Why a turn failed, as far as the harness's own words say. kind is "login" (not signed in or the
     login expired: nothing will work until the operator signs in), "rate" (rate limit, usage limit or
-    overloaded: try again later; `wait` is seconds until the reset when the output names one), or ""
+    overloaded, or the API cannot be reached: try again later; `wait` is seconds until the reset when the output names one), or ""
     for any other failure."""
 
     kind: str = ""
@@ -64,7 +64,9 @@ LOGIN = re.compile(
     re.IGNORECASE,
 )
 RATE = re.compile(
-    r"rate.?limit|usage limit|limit reached|too many requests|overloaded|\b429\b|\b529\b|\b503\b|try again (?:in|at)",
+    r"rate.?limit|usage limit|limit reached|too many requests|overloaded|\b429\b|\b529\b|\b503\b|try again (?:in|at)"
+    r"|enotfound|econnrefused|econnreset|etimedout|eai_again|getaddrinfo|connection (?:refused|reset|error)"
+    r"|could not resolve host|name or service not known|network is unreachable|unable to connect|fetch failed",
     re.IGNORECASE,
 )
 UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}

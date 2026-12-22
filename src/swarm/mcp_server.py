@@ -94,12 +94,13 @@ def find(ref: str) -> tuple[str, str, dict]:
         try:
             con = sqlite3.connect((Path(run["path"]) / "swarm.db").as_uri() + "?mode=ro", uri=True)
             try:
-                meta = dict(con.execute("SELECT key, value FROM meta WHERE key IN ('url', 'operator_token')"))
+                meta = dict(con.execute("SELECT key, value FROM meta WHERE key = 'url'"))
             finally:
                 con.close()
-            if _answers(meta["url"], meta["operator_token"], "/api/agents"):
-                return meta["url"], meta["operator_token"], run
-        except (sqlite3.Error, KeyError):
+            operator = (Path(run["path"]) / "operator.token").read_text().strip()
+            if _answers(meta["url"], operator, "/api/agents"):
+                return meta["url"], operator, run
+        except (sqlite3.Error, KeyError, OSError):
             pass
     return f"{url}/r/{run['key']}", token, run
 

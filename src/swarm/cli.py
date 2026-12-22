@@ -106,7 +106,7 @@ def serve(a, headless: bool) -> None:
     print(f"run:       {cfg.run.name} ({len(ctl.specs)} agents)")
     print(f"data:      {cfg.data_dir}")
     print(f"merges to: {cfg.integration_branch} in {cfg.run.repo}")
-    print(f"dashboard: {ctl.url}/#token={db.meta('operator_token')}", flush=True)
+    print(f"dashboard: {ctl.url}/#token={db.operator_token()}", flush=True)
     server.run()
     if headless:
         s = write_report(db, cfg.data_dir)["summary"]

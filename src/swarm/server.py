@@ -15,6 +15,7 @@ from . import board, fork, guard, memory, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
+from .db import digest as hashed
 from .mergeq import SwarmError, git
 
 UI = Path(__file__).with_name("ui.html")
@@ -39,12 +40,11 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     def who(authorization: str = Header("")) -> str:
         token = authorization.removeprefix("Bearer ").strip()
-        if token and secrets.compare_digest(token, db.meta("operator_token")):
+        if token and secrets.compare_digest(hashed(token), db.meta("operator_hash")):
             return "human"
-        row = db.one("SELECT name FROM agents WHERE token=? AND hold!='retired'", token) if token else None
-        if not row:
+        if not (name := db.whose(token)):
             raise HTTPException(401, "missing or invalid token")
-        return row["name"]
+        return name
 
     def operator(me: str = Depends(who)) -> str:
         if me != "human":
@@ -432,13 +432,15 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         return {"result": "withdrawn"}
 
     @app.get("/api/submissions")
-    def submissions(status: str = "", agent: str = "", _: str = Depends(who)):
+    def submissions(status: str = "", agent: str = "", me: str = Depends(who)):
         cols = "id, agent, title, status, reason, detail, task"
         rows = db.q(f"SELECT {cols}, plant FROM submissions ORDER BY id DESC LIMIT 200")[::-1]
         rows = [
             r
             for r in rows
-            if status in ("", r["status"]) and (not agent or (r["agent"] == agent and not r["plant"]))
+            if status in ("", r["status"])
+            and (not agent or (r["agent"] == agent and not r["plant"]))
+            and (me == "human" or r["status"] != "plant")  # a finished plant must not give itself away
         ]
         for r in rows:
             r["reviews"] = db.q("SELECT reviewer, verdict FROM reviews WHERE sub=? ORDER BY id", r["id"])

@@ -138,6 +138,9 @@ Your notes from before ({{notes}}){{cut}}:
 
 {{text}}
 
+Still open for you:
+{{open}}
+
 ## memory
 
 The swarm already knows this about {{task}} (`swarm recall "<words>"` finds more):
