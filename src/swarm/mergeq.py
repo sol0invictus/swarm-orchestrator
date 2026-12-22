@@ -85,25 +85,30 @@ async def tests_step(mq: "MergeQueue", start: str, subs: list[dict]) -> str:
     return f"`{command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}" if rc else ""
 
 
+@mods.judge("model", how="one headless model call (merge.judge_harness, merge.judge_model) reads the change")
+def model_judge(ctl, diff: str, criteria: str, subs: list[dict]) -> tuple[bool, str]:
+    m = ctl.cfg.merge
+    prompt = (
+        "You are the acceptance gate of a project. Decide whether the change below may be merged.\n\n"
+        f"The project's goal:\n{ctl.cfg.run.goal}\n\nAcceptance criteria:\n{criteria}\n\n"
+        f"The change: {'; '.join(s['title'] for s in subs)}\n\n{diff[:30000]}\n\n"
+        'Answer with JSON only: {"accept": true or false, "feedback": "<one or two sentences>"}'
+    )
+    try:
+        verdict = judge.ask(m.judge_harness, m.judge_model, prompt)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+        return False, f"the judge could not be run ({e}); submit again"
+    return verdict.get("accept") is True, verdict.get("feedback", "")
+
+
 @mods.gate("judge")
 async def judge_step(mq: "MergeQueue", start: str, subs: list[dict]) -> str:
     m = mq.cfg.merge
     if not m.judge:
         return ""
-    prompt = (
-        "You are the acceptance gate of a project. Decide whether the change below may be merged.\n\n"
-        f"The project's goal:\n{mq.cfg.run.goal}\n\nAcceptance criteria:\n{m.judge}\n\n"
-        f"The change: {'; '.join(s['title'] for s in subs)}\n\n"
-        f"{git(mq.wt, 'diff', start, 'HEAD', check=False)[:30000]}\n\n"
-        'Answer with JSON only: {"accept": true or false, "feedback": "<one or two sentences>"}'
-    )
-    try:
-        verdict = await asyncio.to_thread(judge.ask, m.judge_harness, m.judge_model, prompt)
-    except (ValueError, OSError, subprocess.TimeoutExpired) as e:
-        verdict = {"feedback": f"the judge could not be run ({e}); submit again"}
-    if verdict.get("accept") is True:
-        return ""
-    return f"The change did not meet the acceptance criteria. {verdict.get('feedback', '')}"
+    diff = git(mq.wt, "diff", start, "HEAD", check=False)
+    accept, why = await asyncio.to_thread(mods.judge.get(m.judge_kind), mq.ctl, diff, m.judge, subs)
+    return "" if accept else f"The change did not meet the acceptance criteria. {why}"
 
 
 @mods.gate("score")
@@ -126,6 +131,7 @@ async def score_step(mq: "MergeQueue", start: str, subs: list[dict]) -> str:
 class MergeQueue:
     def __init__(self, cfg: Config, db: DB, rng: random.Random):
         self.cfg, self.db, self.rng = cfg, db, rng
+        self.ctl = None  # the controller, set by it; judges and mods that gate get it
         self.busy = False  # a merge is in progress
         self.evaluating = False
         self.score: float | None = None  # what the score step measured on the batch being gated

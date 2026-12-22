@@ -272,7 +272,7 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   switched off by leaving it empty). Once per agent and task.
 - **Notes.** A fresh session or a successor is given the end of its notes file in its first prompt,
   up to `session.notes_chars` characters (default 4000, 0 for all), and told how much was cut. Its
-  open tasks and unanswered asks come in the same prompt, as in every turn.
+  claimed tasks and the asks waiting on it or asked by it come with them (the `resume` prompt section).
 - Memory is in the run's database, so it carries over to forks and resumes. `swarm export` writes
   `lessons.jsonl`, and the metrics count `recalls`, `recall_hits`, `lessons` and `lessons_reused`.
 
@@ -529,6 +529,7 @@ Each of these is a config key, so each can be a study variant.
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
 | How strict should the gate be | `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
+| Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`) |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
 | Can one agent hoard the work | `limits.max_claimed_tasks` |
@@ -724,6 +725,7 @@ of the run load them again.
 | `@mods.review_by("name")` | Who reviews a submission | `org.review_by` |
 | `@mods.notify("name")` | Which messages are pushed to an agent | `notify.policy` |
 | `@mods.sandbox("name")` | How a turn's command is isolated | `sandbox.kind` |
+| `@mods.judge("name", how=...)` | Who reads a change against the acceptance criteria: `fn(ctl, diff, criteria, subs) -> (accept, why)`; built in: `model` | `merge.judge_kind` |
 | `@mods.recall("name", how=...)` | How recall ranks what the swarm knows: `fn(query, docs) -> docs` | `session.recall` |
 | `@mods.gate("name")` | A step of the merge gate. Built in: `tests`, `judge`, `score` | `merge.checks` (added after the tests), `merge.steps` (the whole order) |
 | `@mods.hire("name", vote=...)` | Who may add agents under themselves | `org.hire` |
@@ -794,7 +796,7 @@ uv run ruff check . && uv run ruff format --check .
   program's own file writes get past it. It applies to Claude Code and Codex agents, through a hook
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - `swarm plan` proposes a config from one model call and does not look at the workspace.
-- Mods cannot yet change these: the judge's harness, the operator's
+- Mods cannot yet change these: the operator's
   own commands, and the MCP tools.
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
