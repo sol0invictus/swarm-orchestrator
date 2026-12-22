@@ -705,6 +705,10 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     # ---- mods --------------------------------------------------------------------------
 
+    @app.get("/api/mods")
+    def mods_of_run(_: str = Depends(operator)):
+        return {"text": mods.describe(cfg.mods)}
+
     @app.post("/api/commands/{name}")
     def command(name: str, body: dict = Body(default={}), me: str = Depends(who)):
         """An agent command that a mod provides: `swarm <name> <args>`."""
