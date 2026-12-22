@@ -431,7 +431,8 @@ A reporting line is one way to coordinate. Two others work in any shape of swarm
 **Group decisions.** A question with fixed options is put to a set of voters. Each picks an option and
 gives a reason. With `rounds` above 1 it becomes a debate: when a round is split, everyone is shown the
 others' choices and reasons and votes again. A unanimous round settles it at once; otherwise the rule
-decides after the last round.
+decides after the last round. A round also closes as soon as every voter who can still vote has voted: one
+who retires or runs out of turns meanwhile is not waited for.
 
 ```toml
 [decide]

@@ -97,6 +97,13 @@ def serving(cfg, db, ctl):
         thread.join()
 
 
+def wait_for(condition, timeout: float = 240) -> None:
+    """Return when the event has happened. The timeout only ends a hang; a loaded machine is slow, not wrong."""
+    deadline = time.time() + timeout
+    while not condition() and time.time() < deadline:
+        time.sleep(0.2)
+
+
 def run_to_finish(cfg, db, ctl, timeout: float = 90) -> None:
     """Serve until the run reports itself finished (the server then exits on its own)."""
     with serving(cfg, db, ctl) as (_, thread):
