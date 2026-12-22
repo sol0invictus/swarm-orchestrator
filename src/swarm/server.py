@@ -529,6 +529,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             },
             "incidents": db.q("SELECT * FROM incidents ORDER BY id DESC LIMIT 100"),
             "incident_count": db.val("SELECT COUNT(*) FROM incidents"),
+            "idle_with_work": ctl.idle_with_work(),
             "eval": db.one(
                 "SELECT score, sha, ts FROM evals WHERE score IS NOT NULL ORDER BY id DESC LIMIT 1"
             ),
