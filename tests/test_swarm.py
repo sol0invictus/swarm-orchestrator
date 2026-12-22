@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from conftest import run_to_finish, serving
 
-from swarm import board, guard, mods, plan, upkeep
+from swarm import board, guard, memory, mods, plan, upkeep
 from swarm.config import AgentSpec, ConfigError, Limits, load, parse_override
 from swarm.controller import Controller
 from swarm.db import DB
@@ -1353,10 +1353,10 @@ def test_facts_digest_and_recall(db):
     db.x(
         "INSERT INTO tasks(title, status, owner, result, created) VALUES('tokenizer', 'done', 'bob', 'tabs kept', 1)"
     )
-    found = board.recall(db, "tokenizer tabs", lambda channel: not channel.startswith("dm:"))
+    found = memory.recall(db, "tokenizer tabs", lambda channel: not channel.startswith("dm:"), "keyword")
     assert [f["what"] for f in found[:2]] == ["#general", "task"] and found[1]["hits"] == 2  # newest first
     assert not any(
-        "private" in f["text"] for f in board.recall(db, "private aside", lambda c: c == "general")
+        "private" in f["text"] for f in memory.recall(db, "private aside", lambda c: c == "general")
     )
     board.set_fact(db, "ada", "api-style", "")
     assert board.facts(db) == []
