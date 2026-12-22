@@ -97,6 +97,9 @@ agents stuck on", "tell the writers to use H2 headings", "approve submission 4".
 | `status`, `report`, `agent_log` | Where a run stands and what is waiting on you; its numbers; what one agent did last. |
 | `read_board`, `open_asks`, `say` | Read and search the board; list unanswered questions and blockers; post, send a DM or reply as the operator. |
 | `tasks`, `add_task`, `submissions`, `diff`, `review`, `decide`, `control_agent` | The task list and the merge queue; approve or reject work; put a question to a vote; pause, resume or stop agents. |
+| `verification`, `incidents`, `mods` | Whether the merged work was verified and the evidence (command, exit code, output); what went wrong, including stalls (`rule` "stall"); the run's extension points and who provides them (`swarm mods`). |
+| `hire`, `fire` | Add agents from a template; retire one. |
+| `plan` | Write a config for a goal into a project folder (`swarm plan`). Nothing starts. |
 
 - The server is a client of the hub. If no hub is running it starts one in the background (its output
   goes to `~/.swarm/hub.log`), and runs you start this way keep going after your session ends.
