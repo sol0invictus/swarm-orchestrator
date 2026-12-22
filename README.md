@@ -297,8 +297,8 @@ approval or queued): its status is `withdrawn`, the reviewers are told in `#revi
 neither as a rejection nor in a track record. To have several submissions open (up to
 `limits.max_open_submissions`), keep each task's commits on a branch of its own (`git branch <name>
 <sha>` makes one without switching) and run `swarm submit "<title>" --task <id> --from <branch or
-commit>`: the queue merges that commit instead of the agent's branch. `--task` must be a task the
-agent holds.
+commit>`: the queue merges that commit instead of the agent's branch; it must be on the
+agent's own branch. `--task` must be a task the agent holds.
 
 With `batch_size > 1` several submissions are merged and gated together, and retried one by one
 only when the batch fails.
