@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, fork, metrics, mods, org, protocols, upkeep
+from . import board, fork, guard, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -452,6 +452,12 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         ctl.may("verify", me, ok=bool(body.get("ok")), text=str(body.get("text") or ""))
         ctl.verify(me, bool(body.get("ok")), str(body.get("text") or ""))
         return {"sha": mq.head[:10]}
+
+    @app.post("/api/guard/rules")
+    def guard_rules(body: dict = Body(...), me: str = Depends(who)):
+        """The guard rules that mods provide, applied for an agent's hook (which has not loaded the mods)."""
+        allowed = [Path(r) for r in body.get("roots") or []]
+        return {"why": guard.apply(body["call"], allowed, Path(body["cwd"]), list(body.get("rules") or []))}
 
     @app.post("/api/guard")
     def guarded(body: dict = Body(...), me: str = Depends(who)):

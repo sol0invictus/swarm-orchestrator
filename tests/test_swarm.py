@@ -1656,6 +1656,19 @@ def test_the_guard_refuses_what_leaves_the_worktree(make, tmp_path):
         env=env,
     )
     assert r.returncode == 2 and "swarm guard: `git push` is not allowed" in r.stderr
+    (wt / "sub").mkdir()  # an agent that moved into a subfolder still has its whole worktree
+    for command, code in (("cd .. && touch b.txt", 0), ("cd ../.. && touch b.txt", 2)):
+        call = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+        r = subprocess.run(
+            [sys.executable, "-m", "swarm.cli", "guard"],
+            input=call,
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=wt / "sub",
+            env=env,
+        )
+        assert r.returncode == code, (command, r.stderr)
     assert "refused before they run" not in ctl._kickoff(
         ctl.specs["w1"], False
     )  # scripted agents have no hook

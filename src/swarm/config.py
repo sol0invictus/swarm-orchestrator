@@ -115,7 +115,8 @@ class Sandbox:
     kind: str = "none"  # none: on this machine | docker: each in a container of its own
     # Refuse, before they run, commands and file writes that leave an agent's worktree or move
     # branches that are not its own (guard.py). Claude Code agents only; a guardrail, not a sandbox.
-    guard: bool = False
+    guard: bool = True
+    guard_rules: list[str] = field(default_factory=lambda: ["writes", "git"])  # by name; mods add more
     image: str = "agent-swarm"  # build it with the Dockerfile in this repository
     runtime: str = "docker"  # the container command: docker, podman, nerdctl
     host: str = "host.docker.internal"  # the name by which a container reaches this machine
@@ -414,6 +415,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.decision_rule, decide.rule, "[decide] ")
     choice(mods.voters, decide.voters)
     choice(mods.sandbox, built["sandbox"].kind)
+    for rule in built["sandbox"].guard_rules:
+        choice(mods.guard, rule)
     for check in built["merge"].checks:
         choice(mods.gate, check)
     for step in built["merge"].steps:
