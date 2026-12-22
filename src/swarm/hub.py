@@ -362,7 +362,7 @@ def create_hub(hub: Hub):
                 scope, receive, send, "This run is open for viewing only: resume it to change it.", 409
             )
         # The hub's operator is the operator of every run it serves.
-        mine, run = f"Bearer {hub.token}".encode(), f"Bearer {live.db.meta('operator_token')}".encode()
+        mine, run = f"Bearer {hub.token}".encode(), f"Bearer {live.db.operator_token()}".encode()
         headers = [(k, run if k == b"authorization" and v == mine else v) for k, v in scope["headers"]]
         path = "/" + rest
         await live.app({**scope, "path": path, "raw_path": path.encode(), "headers": headers}, receive, send)
