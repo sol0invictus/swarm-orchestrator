@@ -8,8 +8,9 @@ import pytest
 from conftest import serving
 from test_swarm import HEAD, WORKERS
 
-from swarm import guard
-from swarm.config import ConfigError, load
+from swarm import guard, mods
+from swarm.config import AgentSpec, ConfigError, Limits, load
+from swarm.harness import TurnContext
 
 
 def test_the_guard_is_on_by_default_and_its_rules_are_chosen(make, tmp_path, monkeypatch):
@@ -56,3 +57,24 @@ def test_the_guard_is_on_by_default_and_its_rules_are_chosen(make, tmp_path, mon
                 check=False, cwd=wt, env=env,
             )  # fmt: skip
             assert r.returncode == code, (command, r.stderr)
+
+
+def test_codex_agents_run_the_guard_as_a_hook_and_its_calls_are_judged(make):
+    cfg, _, _ = make(HEAD + WORKERS.format(n=1))
+    wt = cfg.worktree("w1")
+    codex = mods.harness.get("codex")
+    spec = AgentSpec("a", "codex")
+    off = codex.argv(spec, "go", "", False, TurnContext("/repo/.git", [], Limits(), False))
+    on = codex.argv(spec, "go", "", False, TurnContext("/repo/.git", [], Limits(), True))
+    assert not any("hooks.PreToolUse" in a for a in off)
+    hook = next(a for a in on if a.startswith("hooks.PreToolUse="))
+    assert 'command="swarm guard"' in hook and "--dangerously-bypass-hook-trust" in on and on[-1] == "go"
+    shell = {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD"}}
+    assert "not allowed" in guard.verdict(shell, wt, [])
+    listed = {"tool_name": "shell", "tool_input": {"command": ["bash", "-lc", "echo hi > /etc/x"]}}
+    assert "outside your worktree" in guard.verdict(listed, wt, [])
+    patch = "*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch\n"
+    inside = {"tool_name": "apply_patch", "tool_input": {"command": patch.format("src/a.txt")}}
+    outside = {"tool_name": "apply_patch", "tool_input": {"command": patch.format("/etc/hosts")}}
+    assert guard.verdict(inside, wt, []) == ""
+    assert "outside your worktree" in guard.verdict(outside, wt, [])
