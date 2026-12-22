@@ -35,6 +35,13 @@ def git(cwd: str | Path, *args: str, check: bool = True) -> str:
     return r.stdout.strip()
 
 
+SIGNALLED = (-15, -9, 143, 137)  # a command ended by SIGTERM or SIGKILL, directly or as the shell reports it
+
+
+class Interrupted(Exception):
+    """A gate command was ended from outside (a signal), so it says nothing about the change."""
+
+
 def kill(proc: asyncio.subprocess.Process) -> None:
     try:
         os.killpg(proc.pid, signal.SIGTERM)  # the process and everything it started
@@ -133,6 +140,9 @@ class MergeQueue:
         self.cfg, self.db, self.rng = cfg, db, rng
         self.ctl = None  # the controller, set by it; judges and mods that gate get it
         self.busy = False  # a merge is in progress
+        self.interrupted: set[int] = (
+            set()
+        )  # submissions whose gate was interrupted once; the next time they are rejected
         self.evaluating = False
         self.score: float | None = None  # what the score step measured on the batch being gated
         self.wt = cfg.worktree(INTEGRATION)
@@ -382,13 +392,24 @@ class MergeQueue:
                 self._finish(s, "merged", f"merged as {head[:10]}", score=score)
             return
         self.discard()
+        if reason == "interrupted":  # not the change's fault: gate it again once
+            for s in subs:
+                if s["id"] in self.interrupted:
+                    self._finish(s, "rejected", why, reason)
+                else:
+                    self.interrupted.add(s["id"])
+                    self.db.x("UPDATE submissions SET status='queued' WHERE id=?", s["id"])
+            return
         if len(subs) == 1:
             return self._finish(subs[0], "rejected", why, reason)
         for s in subs:
             await self._process([s])
 
     async def _run(self, command: str) -> tuple[int, str]:
-        return await self._sh(command, self.wt, self.cfg.limits.test_timeout_minutes * 60 or None, {})
+        rc, out = await self._sh(command, self.wt, self.cfg.limits.test_timeout_minutes * 60 or None, {})
+        if rc in SIGNALLED:
+            raise Interrupted(f"`{command}` was ended by a signal (exit {rc}). Last lines:\n{tail(out)}")
+        return rc, out
 
     async def _sh(
         self, command: str, cwd: Path, timeout: float | None, env: dict[str, str]
@@ -405,7 +426,10 @@ class MergeQueue:
         m = self.cfg.merge
         self.score = None
         for name in m.steps or ["tests", *m.checks, "judge", "score"]:
-            why = await mods.gate.get(name)(self, start, subs)
+            try:
+                why = await mods.gate.get(name)(self, start, subs)
+            except Interrupted as e:
+                return False, str(e), "interrupted", self.score
             if why:
                 return False, why, name, self.score
         return True, "", "", self.score
