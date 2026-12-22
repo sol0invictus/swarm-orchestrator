@@ -15,6 +15,8 @@ def test_merge_steps_are_named_and_ordered(make, tmp_path):
     ctl.mq.submit("w1", "half done")
     drain(ctl)
     # The check ran before the tests, which would also have failed.
-    assert [(s["status"], s["reason"]) for s in db.q("SELECT * FROM submissions")] == [("rejected", "no-todo")]
+    assert [(s["status"], s["reason"]) for s in db.q("SELECT * FROM submissions")] == [
+        ("rejected", "no-todo")
+    ]
     with pytest.raises(ConfigError, match=r"\[merge\] steps must be one of: .*tests"):
         load(tmp_path / "swarm.toml", {"merge.steps": ["tests", "nope"]})
