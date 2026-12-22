@@ -49,6 +49,9 @@ def test_a_submission_can_take_one_tasks_commits(make):
     ctl.mq.submit("w1", "the rest")  # the branch head: independent of the first
     with pytest.raises(SwarmError, match="no such|Needed a single revision|not a valid"):
         ctl.mq.submit("w1", "x", ref="nope")
+    commit(cfg, "w2", "c.txt", "c\n")
+    with pytest.raises(SwarmError, match="not on your own branch"):
+        ctl.mq.submit("w1", "theirs", ref=cfg.branch("w2"))
     first = ctl.mq.diff(r["id"])
     assert "a.txt" in first and "b.txt" not in first
 

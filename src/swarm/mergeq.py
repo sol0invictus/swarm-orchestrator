@@ -153,6 +153,9 @@ class MergeQueue:
         cfg, m = self.cfg, self.cfg.merge
         branch, integ = ref or cfg.branch(agent), cfg.integration_branch
         sha = git(cfg.run.repo, "rev-parse", "--verify", f"{branch}^{{commit}}")
+        own = cfg.branch(agent)
+        if ref and git(cfg.run.repo, "merge-base", sha, own, check=False) != sha:
+            raise SwarmError(f"{ref} is not on your own branch {own}")
         if task and not self.db.one("SELECT 1 FROM tasks WHERE id=? AND owner=?", task, agent):
             raise SwarmError(f"task {task} is not yours")
         if git(cfg.run.repo, "rev-list", "--count", f"{integ}..{branch}") == "0":
