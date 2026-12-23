@@ -291,7 +291,11 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
 are done. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
 to workers (`examples/planner-workers.toml`).
 
-**Merge queue.** `swarm submit "<title>"` sends the agent's branch head through:
+**Merge queue.** `swarm submit "<title>"` first tries the merge onto the integration branch (nothing
+is published) and runs `merge.preflight`, a quick command such as a linter, on the merged result in
+a fresh export (sandboxed like the gate). A conflict or a failing preflight refuses the submit with
+the files or the output; nothing is recorded or sent to a reviewer, and the refusal counts in
+`preflight_refused` in the metrics, apart from rejections. Then it sends the agent's branch head through:
 1. peer review, if `required_reviews > 0`: reviewers are picked and told; they use `swarm diff`,
    then `swarm approve` or `swarm reject` with a comment. Authors cannot review their own work.
 2. your approval in the dashboard, if `require_approval = true`.
@@ -619,7 +623,7 @@ Each of these is a config key, so each can be a study variant.
 | How good the reviewers are | `merge.plants`, `merge.plant_every` |
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
-| How strict should the gate be | `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
+| How strict should the gate be | `merge.preflight` (refuses a submit before review), `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
 | Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`) |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
@@ -690,7 +694,7 @@ got an answer, how many were left open and the median minutes to an answer and s
 blockers escalated, proposals made and declined, facts, pins, agents that left, successions,
 plants and the share caught, bad approvals, review counts, approval rate and whether the
 reviewer looked at the diff, review latency (median minutes to a review, and from submission to its
-last verdict, median and longest), rework (`submissions_per_merge`, 1 means none) and queue wait
+last verdict, median and longest), rework (`submissions_per_merge` and `submissions_per_merged_task`, 1 means none) and queue wait
 (last review to merge), tool-time share, busy share, and first, best and final eval score.
 
 ### Tripwires
