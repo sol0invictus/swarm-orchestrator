@@ -125,8 +125,8 @@ def test_a_turn_is_stopped_by_its_own_spend_from_live_usage(make, tmp_path, monk
     )
     cfg, db, ctl = make(toml)
     with serving(cfg, db, ctl):
-        wait_for(lambda: db.agent("a")["turns"] == 1, 90)
-    turn = db.one("SELECT * FROM turns")
+        wait_for(lambda: db.agent("a")["turns"] >= 1, 90)  # turns end fast: more may pass between two looks
+    turn = db.one("SELECT * FROM turns ORDER BY id")
     assert turn["error"] == "turn cost cap reached ($5)" and turn["usd"] == pytest.approx(10)
     assert ctl.failures["a"] == 0 and db.agent("a")["estimated"] == 1  # no cost came from Claude Code
 
