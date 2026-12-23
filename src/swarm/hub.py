@@ -24,12 +24,14 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from . import fork
 from .config import NAME, Config, load, parse_override
 from .controller import Controller
-from .db import DB, TOTALS
+from .db import DB, OPERATOR_FILE, TOTALS, check_version
 from .live import Links
 from .mergeq import git
+from .runproc import Children, forward
 from .server import create_app
 
 PAGE = Path(__file__).with_name("hub.html")
+TOUCH_GRACE = 1  # seconds after our own last write to a run before a write counts as another process's
 ACTIVE_SECONDS = 20  # a run whose database changed this recently is being driven by some process
 
 
@@ -43,12 +45,12 @@ class Live:
     db: DB
     ctl: Controller
     app: FastAPI
-    active: bool  # False: opened for viewing only
 
 
 def _summary(data_dir: Path) -> dict:
     con = sqlite3.connect(data_dir / "swarm.db", timeout=5)
     try:
+        check_version(con.execute("PRAGMA user_version").fetchone()[0])
 
         def val(sql: str):
             row = con.execute(sql).fetchone()
@@ -94,9 +96,9 @@ class Hub:
         saved = json.loads(self.file.read_text()) if self.file.exists() else {}
         self.token: str = saved.get("token") or secrets.token_urlsafe(24)
         self.folders: list[str] = saved.get("projects", [])
-        self.live: dict[str, Live] = {}
+        self.live: dict[str, Live] = {}  # runs opened for viewing
+        self.children = Children()  # runs this hub drives, each in a process of its own
         self._cache: dict[str, tuple[float, dict]] = {}
-        self._starting: set[str] = set()  # runs being set up here: worktrees take a few seconds
         self._touched: dict[str, float] = {}  # when this server last wrote to a run it is not driving
         self._lock = threading.Lock()
         self._save()
@@ -141,16 +143,19 @@ class Hub:
             try:
                 cached = self._cache[key] = (changed, _summary(data_dir))
             except (sqlite3.Error, ValueError):
-                return None  # not a run database, or one from a version too old to read
-        run, live = {**cached[1], "key": key, "study": study, "path": str(data_dir)}, self.live.get(key)
+                return None  # not a run database, or one that a newer agent-swarm wrote
+        run = {**cached[1], "key": key, "study": study, "path": str(data_dir)}
+        here = self.children.alive(key)
         if run["finished_at"]:
             run["state"] = "finished"
-        elif key in self._starting or (live and live.active):
+        elif here:
             run["state"] = "running"
         else:  # not ours: either another process is driving it, or nothing is
-            theirs = changed > self._touched.get(key, 0) and time.time() - changed < ACTIVE_SECONDS
+            theirs = (
+                changed > self._touched.get(key, 0) + TOUCH_GRACE and time.time() - changed < ACTIVE_SECONDS
+            )
             run["state"] = "external" if theirs else "stopped"
-        run["here"] = key in self._starting or bool(live and live.active)
+        run["here"] = here
         run["checkpoints"] = [
             {k: c[k] for k in ("id", "minute", "label", "merged", "tasks_done")}
             for c in fork.checkpoints(data_dir)
@@ -206,6 +211,16 @@ class Hub:
                     return data_dir
         return None
 
+    def driving(self, key: str) -> bool:
+        data_dir = self._find(key)
+        run = data_dir and self._run(data_dir, "")
+        return bool(run and run["here"])
+
+    def run_token(self, key: str) -> str:
+        """The operator's token of a run this hub drives, once the run has made one."""
+        file = (self._find(key) or Path()) / OPERATOR_FILE
+        return file.read_text().strip() if file.is_file() else ""
+
     def view(self, key: str) -> Live | None:
         """Open a run for viewing: no setup and no agents, so nothing in the run changes."""
         with self._lock:
@@ -217,23 +232,15 @@ class Hub:
             cfg, db = fork.reload(data_dir)
             ctl = Controller(cfg, db)
             ctl.mq.head = git(cfg.run.repo, "rev-parse", cfg.integration_branch, check=False)
-            self.live[key] = Live(cfg, db, ctl, create_app(cfg, db, ctl), active=False)
+            self.live[key] = Live(cfg, db, ctl, create_app(cfg, db, ctl))
             self._touched[key] = time.time()  # opening the database can touch the file
             return self.live[key]
 
-    async def _drive(self, key: str, cfg: Config, db: DB, reopen: bool = False) -> None:
-        cfg.run.stop_when = cfg.run.stop_when or "quiescent"
-        ctl = Controller(cfg, db)
-        ctl.url = f"{self.url}/r/{key}"  # where this run's agents reach the board
-        self._starting.add(key)
-        try:
-            await asyncio.to_thread(ctl.setup)
-        finally:
-            self._starting.discard(key)
-        if reopen:
-            ctl.reopen()
-        self.live[key] = Live(cfg, db, ctl, create_app(cfg, db, ctl), active=True)
-        await ctl.start()
+    async def _drive(self, key: str, data_dir: Path, *args: str) -> None:
+        if view := self.live.pop(key, None):
+            view.db.close()
+        self.children.spawn(key, data_dir, *args)
+        await self.children.ready(key)
 
     async def start(self, project: str, config: str, name: str) -> str:
         folder = self._folder(project)
@@ -245,25 +252,32 @@ class Hub:
                 f"this project already has a run named {cfg.run.name}: give this one another name"
             )
         cfg.data_dir.mkdir(parents=True)
+        DB(cfg.data_dir / "swarm.db").close()  # the run exists from now on: its name is taken
         key = key_of(cfg.data_dir)
-        await self._drive(key, cfg, DB(cfg.data_dir / "swarm.db"))
+        await self._drive(key, cfg.data_dir, str(folder / config), "--set", f"run.name={cfg.run.name}")
         return key
 
-    async def resume(self, key: str) -> None:
-        """Take over a stopped run and carry on, or reopen a finished one."""
+    async def resume(self, key: str, restart: bool = False, reopen: bool = False) -> None:
+        """Take over a stopped run and carry on, or reopen a finished one. A restart first stops
+        the run if it is running here: either way it continues on the code installed now."""
         data_dir = self._find(key)
-        run = data_dir and self._run(data_dir, "")
-        if not run:
+        if not data_dir:
             raise ValueError("no such run")
-        if run["here"] and run["state"] != "finished":
-            raise ValueError("this run is already running here")
+        if not (run := self._run(data_dir, "")):
+            DB(data_dir / "swarm.db").close()  # raises when a newer agent-swarm wrote it
+            raise ValueError("no such run")
         if run["state"] == "external":
             raise ValueError("another process is driving this run: stop it there first")
-        if old := self.live.pop(key, None):
-            await old.ctl.stop()
-            old.db.close()
-        cfg, db = await asyncio.to_thread(fork.reload, data_dir)
-        await self._drive(key, cfg, db, reopen=bool(run["finished_at"]))
+        if restart and run["finished_at"] and not reopen:
+            raise ValueError("this run is finished: restart it with reopen to let it continue")
+        if run["here"] and not (restart or run["finished_at"]):
+            raise ValueError("this run is already running here")
+        await self.stop(key, quiet=True)
+        if run["finished_at"]:
+            db = DB(data_dir / "swarm.db")
+            db.x("DELETE FROM meta WHERE key IN ('finished_at', 'finish_reason')")
+            db.close()
+        await self._drive(key, data_dir, str(data_dir))
 
     async def fork(self, key: str, at: str, name: str, changes: str) -> str:
         """Start a new run from one of this run's checkpoints. `changes` is one key=value per line."""
@@ -272,23 +286,24 @@ class Hub:
             raise ValueError("no such run")
         overrides = dict(parse_override(line) for line in changes.splitlines() if line.strip())
         new = await asyncio.to_thread(fork.fork, data_dir, at, name, overrides)
-        cfg, db = await asyncio.to_thread(fork.reload, new)
-        await self._drive(key_of(new), cfg, db)
+        await self._drive(key_of(new), new, str(new))
         return key_of(new)
 
-    async def stop(self, key: str) -> None:
-        live = self.live.get(key)
-        if not live or not live.active:
+    async def stop(self, key: str, quiet: bool = False) -> None:
+        if not self.children.alive(key):
+            if quiet:
+                return
             raise ValueError("this run is not running here")
-        await live.ctl.stop()
-        live.db.x("UPDATE agents SET state='idle' WHERE state='running'")
-        live.active = False
+        await self.children.stop(key)
+        data_dir = self._find(key)
+        if data_dir:
+            db = DB(data_dir / "swarm.db")
+            db.x("UPDATE agents SET state='idle' WHERE state='running'")
+            db.close()
         self._touched[key] = time.time()
 
     async def close(self) -> None:
-        for live in self.live.values():
-            if live.active:
-                await live.ctl.stop()
+        await self.children.close()
 
 
 def create_hub(hub: Hub):
@@ -351,6 +366,11 @@ def create_hub(hub: Hub):
         at, name = str(body.get("checkpoint") or "latest"), str(body.get("name") or "").strip()
         return {"key": await hub.fork(key, at, name, str(body.get("set") or ""))}
 
+    @app.post("/api/hub/runs/{key}/restart", dependencies=[Depends(operator)])
+    async def restart(key: str, body: dict = Body(...)):
+        await hub.resume(key, restart=True, reopen=bool(body.get("reopen")))
+        return {"ok": True}
+
     @app.post("/api/hub/runs/{key}/{action}", dependencies=[Depends(operator)])
     async def act(key: str, action: str):
         if action not in ("resume", "stop"):
@@ -369,13 +389,17 @@ def create_hub(hub: Hub):
         if scope["type"] != "http" or not scope["path"].startswith("/r/"):
             return await app(scope, receive, send)
         key, _, rest = scope["path"][3:].partition("/")
+        if await asyncio.to_thread(hub.driving, key):
+            return await forward(
+                scope, receive, send, hub.children.urls[key], "/" + rest, hub.run_token(key), hub.token
+            )
         try:
             live = hub.live.get(key) or await asyncio.to_thread(hub.view, key)
         except (ValueError, OSError, sqlite3.Error) as e:
             return await refuse(scope, receive, send, str(e), 400)
         if not live:
             return await refuse(scope, receive, send, "no such run", 404)
-        if not live.active and scope["method"] not in ("GET", "HEAD"):
+        if scope["method"] not in ("GET", "HEAD"):
             return await refuse(
                 scope, receive, send, "This run is open for viewing only: resume it to change it.", 409
             )

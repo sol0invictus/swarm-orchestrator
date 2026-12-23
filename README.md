@@ -75,8 +75,25 @@ or open a run's dashboard. Inside a dashboard, the header switches between proje
 
 A run that the hub did not start is opened for viewing only: the hub writes nothing to it and starts
 none of its agents, so you can look at a run that `swarm serve` or a study is driving. "Resume" takes
-over a stopped run; "Reopen" lets a finished one continue, also one the hub itself ran to the end (the MCP `control_run` with `resume` does the same). Agents of a run started from the hub reach
-the board at `/r/<key>` on the hub's port, so one port serves every run.
+over a stopped run; "Reopen" lets a finished one continue, also one the hub itself ran to the end (the MCP `control_run` with `resume` does the same). The hub passes each run's dashboard and API on at `/r/<key>` on its own port, so one port opens every run.
+
+The hub drives each run it starts as a child process, `swarm serve` of the code installed now, on a
+port of its own (its output is `serve.log` in the run's folder; its agents reach the board on that port), and passes the run's dashboard and API
+on at `/r/<key>`. A run therefore moves onto new code without touching the hub or other runs:
+
+```bash
+uv run swarm restart draft            # stop the run, start it again on the installed code
+uv run swarm restart draft --reopen   # also let a finished run continue
+```
+
+`restart` is also the MCP tool `restart_run` and the hub's `POST /api/hub/runs/<key>/restart`. Agents'
+harness sessions resume, a submission that was being tested is queued again, and a finished run stays
+finished unless you reopen it. A run that another process drives is refused: stop it there.
+
+A run's database records its schema version. Newer code migrates an older database when it opens it;
+older code that meets a newer database refuses with "this run was written by a newer agent-swarm
+(schema N); upgrade" (the hub lists no such run and its commands refuse it with that text). Whoever
+changes `SCHEMA` or `ADDED` in `db.py` bumps `SCHEMA_VERSION`.
 
 ## From Claude Code and Codex
 
@@ -93,7 +110,7 @@ agents stuck on", "tell the writers to use H2 headings", "approve submission 4".
 
 | Tools | What they do |
 |---|---|
-| `projects`, `start_run`, `control_run`, `fork_run`, `open_dashboard`, `link` | List projects and runs; start, stop, resume and fork runs; open a dashboard in your browser, or get its one-time link. |
+| `projects`, `start_run`, `control_run`, `restart_run`, `fork_run`, `open_dashboard`, `link` | List projects and runs; start, stop, resume, restart (`restart_run`) and fork runs; open a dashboard in your browser, or get its one-time link. |
 | `status`, `report`, `agent_log` | Where a run stands and what is waiting on you (the goal's first line, unfinished tasks, submissions in flight, merges in the last hour, minutes left, the orchestrator's code version); its numbers; what one agent did last. |
 | `wait`, `set_limit` | Block until the run finishes, needs you, pauses an agent or merges (or a timeout in minutes); change a limit of a running run. |
 | `read_board`, `open_asks`, `say` | Read and search the board; list unanswered questions and blockers; post, send a DM or reply as the operator. |
@@ -210,6 +227,7 @@ metrics, so a study compares them across variants like any other.
 
 | Command | What it does |
 |---|---|
+| `swarm restart <run>` | Stop a run and start it again on the code installed now, through the hub; `--reopen` also continues a finished run. |
 | `swarm hub [folders]` | One page for all your projects: browse, start, stop and open their runs. |
 | `swarm mcp` | The operator's controls as an MCP server, for Claude Code and Codex. |
 | `swarm wait <run>` | Block until something happens: `--until finished\|needs-operator\|paused\|merged\|any` (default any), `--timeout <minutes>` (30). `needs-operator` is a question or blocker for you, a submission awaiting your approval, a paused agent, or an orchestrator that is no longer running. |
@@ -1105,4 +1123,5 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - A change judged in parts costs one model call per part and one more for the verdict.
 - The hub tells that another process is driving a run by recent writes to its database. A finished run
   that `swarm serve` still has open looks idle, so do not reopen it from the hub while that server runs.
+- Runs the hub drives stop when the hub stops. Restarting the hub does not carry them over; resume them.
 - The hub starts runs from existing configs. It does not create or edit configs, or start studies.
