@@ -293,8 +293,9 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   "flaky test" finds "fails under load, passes alone"; `bm25` (SQLite FTS5, the plain word-count
   match where SQLite has no FTS5) and `keyword` match the words only; `embeddings` ranks by cosine
   similarity of vectors from `session.embed_command` (a command that reads one text per line on stdin
-  and prints one JSON vector per line; vectors are cached in the memory database, and if the command
-  fails recall answers with `semantic`); or a mod's `@mods.recall`: `fn(query, docs) -> the matching
+  and prints one JSON vector per line; vectors are cached in the memory database per command, so a
+  new command recomputes them; if the command fails or gives vectors of unequal size, recall answers
+  with `semantic` and says so once in #general); or a mod's `@mods.recall`: `fn(query, docs) -> the matching
   docs, best first`. On the small labelled set in `tests/test_semantic_recall.py` (15 queries in other
   words than the notes, recall@5) keyword and bm25 find 0.33 and `semantic` 1.00; the set and the
   word table were written by the same hand, so expect less on your own notes.

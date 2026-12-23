@@ -11,7 +11,7 @@ import shlex
 import subprocess
 from collections import Counter
 
-from . import mods
+from . import board, mods
 from .db import DB
 
 WORDS = re.compile(r"\w{3,}")
@@ -32,18 +32,18 @@ SUFFIXES = ("ies", "ing", "ed", "es", "s", "ly", "er")
 GROUPS = [
     "flaky flake intermittent sporadic nondeterministic unstable race timing load alone random wallclock",
     "test pass fail check assert suite spec",
-    "bug error crash exception broken defect fault traceback",
+    "bug error crash exception broken defect fault",
     "slow latency performance speed fast timeout hang",
-    "conflict collision clash overlap merge rebase",
+    "conflict collision clash overlap merge",
     "reject refuse decline deny block bounce",
     "cost budget spend price dollar money expensive",
-    "config setting option parameter flag toml",
+    "config setting option parameter flag",
     "delete remove drop purge erase",
     "start launch begin boot spawn",
     "stop halt kill terminate quit",
     "doc document readme guide manual write",
     "permission access forbidden sandbox guard",
-    "database sqlite table schema store",
+    "database table schema store",
     "agent worker builder bot",
     "review approve reviewer feedback",
     "memory lesson remember recall note",
@@ -113,7 +113,7 @@ def semantic(query: str, docs: list[dict]) -> list[dict]:
 def embed(db: DB, command: str, texts: list[str]) -> list[list[float]]:
     """The vector of each text: from the cache, or from the command (one text per line in, one JSON vector
     per line out) for those not seen before."""
-    keys = [hashlib.sha256(" ".join(t.split()).encode()).hexdigest() for t in texts]
+    keys = [hashlib.sha256(f"{command}\n{' '.join(t.split())}".encode()).hexdigest() for t in texts]
     cached = {
         k: json.loads(v) for k in set(keys) if (v := db.val("SELECT vec FROM embeddings WHERE key=?", k))
     }
@@ -140,7 +140,7 @@ def embed(db: DB, command: str, texts: list[str]) -> list[list[float]]:
 
 def cosine(a: list[float], b: list[float]) -> float:
     norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(x * x for x in b))
-    return sum(x * y for x, y in zip(a, b, strict=False)) / norm if norm else 0.0
+    return sum(x * y for x, y in zip(a, b, strict=True)) / norm if norm else 0.0
 
 
 @mods.recall("embeddings", how="cosine similarity of the vectors `session.embed_command` computes, cached")
@@ -149,7 +149,17 @@ def embeddings(query: str, docs: list[dict], db: DB = None, command: str = "") -
         return []
     try:
         query_vec, *vectors = embed(db, command, [query, *(d["text"] for d in docs)])
-    except EmbedError:  # a down service must not stop recall: answer by meaning with the built-in words
+        if any(len(v) != len(query_vec) for v in vectors):
+            raise EmbedError("vectors of different sizes")
+    except EmbedError as e:  # a down service must not stop recall: answer by meaning with the built-in words
+        if not db.meta("recall:embed_failed"):
+            db.set_meta("recall:embed_failed", str(e))
+            board.post(
+                db,
+                "swarm",
+                "general",
+                f"@human recall = embeddings is not in use, `semantic` answers instead: {e}",
+            )
         return semantic(query, docs)
     sims = [cosine(query_vec, v) for v in vectors]
     best = sorted(range(len(docs)), key=lambda i: (-sims[i], -(docs[i]["ts"] or 0)))

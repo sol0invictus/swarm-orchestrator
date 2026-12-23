@@ -93,11 +93,34 @@ def test_embeddings_rank_by_vectors_and_cache_them(db, tmp_path):
     assert memory.ranker("embeddings", db, command)("cat", docs)[0]["ref"] == "a"
 
 
-def test_a_failing_embed_command_falls_back_to_semantic(db):
+def test_a_failing_embed_command_falls_back_to_semantic_and_says_so_once(make):
+    _cfg, db, _ = make(HEAD + WORKERS.format(n=1))
     docs = [{"text": "Fails under load, passes alone", "ts": 1, "ref": "a"}]
     assert semantic.embeddings("flaky test", docs, db=db, command="false")[0]["ref"] == "a"
     assert semantic.embeddings("flaky test", docs, db=db, command="/no/such/command")[0]["ref"] == "a"
+    posts = [m["body"] for m in db.q("SELECT body FROM messages WHERE channel='general'")]
+    assert len(posts) == 1 and "@human" in posts[0] and "embeddings is not in use" in posts[0]
     assert db.val("SELECT COUNT(*) FROM embeddings") == 0
+
+
+def test_another_embed_command_does_not_reuse_the_vectors_of_the_first(db, tmp_path):
+    two, three = tmp_path / "two.py", tmp_path / "three.py"
+    for path, vec in ((two, "[1, 0]"), (three, "[1, 0, 0]")):
+        path.write_text(f"import sys\nfor line in sys.stdin:\n    print({vec!r})\n")
+    docs = [{"text": "a cat sat", "ts": 1, "ref": "a"}]
+    semantic.embeddings("cat", docs, db=db, command=f"{sys.executable} {two}")
+    assert db.val("SELECT COUNT(*) FROM embeddings") == 2
+    assert semantic.embeddings("cat", docs, db=db, command=f"{sys.executable} {three}")[0]["ref"] == "a"
+    assert db.val("SELECT COUNT(*) FROM embeddings") == 4  # computed again, not reused
+
+
+def test_vectors_of_unequal_size_are_an_embed_failure(make, tmp_path):
+    _cfg, db, _ = make(HEAD + WORKERS.format(n=1))
+    script = tmp_path / "uneven.py"
+    script.write_text("import sys\nfor i, line in enumerate(sys.stdin):\n    print([1] * (i + 1))\n")
+    docs = [{"text": "Fails under load, passes alone", "ts": 1, "ref": "a"}]
+    found = semantic.embeddings("flaky test", docs, db=db, command=f"{sys.executable} {script}")
+    assert found[0]["ref"] == "a" and db.meta("recall:embed_failed") == "vectors of different sizes"
 
 
 def test_recall_uses_the_configured_ranking(make):
