@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import cli_memory
+from . import cli_memory, cli_plan
 from .cliutil import api, open_run, serve, show, status
 
 
@@ -104,23 +104,7 @@ def main() -> None:
     p.add_argument("--harness", default="claude", choices=["claude", "codex"])
     p.add_argument("--budget-usd", type=float, default=8.0, help="the same total for every organisation")
     p.add_argument("--turns", type=int, default=48, help="the same total turns for every organisation")
-    for name, text in (
-        ("plan", "propose a team and tasks for a goal, as a config to read and then start"),
-        ("go", "plan for a goal, show the team, tasks and limits, and on a yes serve it"),
-    ):
-        p = sub.add_parser(name, help=text)
-        p.add_argument("goal")
-        p.add_argument("--out", default="swarm.toml", help="where to write the config (default: swarm.toml)")
-        p.add_argument(
-            "--repo", default=".", help="the workspace, relative to the config (default: its folder)"
-        )
-        p.add_argument(
-            "--harness", default="claude", choices=["claude", "codex"], help="plans, and runs the agents"
-        )
-        p.add_argument("--model", default="")
-        p.add_argument("--agents", type=int, default=6, help="the most agents to propose")
-        p.add_argument("--max-turns", type=int, default=20, help="each agent's turn budget")
-    sub.choices["go"].add_argument("--yes", action="store_true", help="start without asking")
+    cli_plan.add(sub)
     p = sub.add_parser("judge", help="label a finished run's traces with an LLM judge")
     p.add_argument("target")
     p.add_argument("--rubric", default="mast", help="mast, approaches, or a path to a rubric TOML")
@@ -343,17 +327,7 @@ def main() -> None:
             make(Path(a.dir), a.seed, a.repeats, a.model, a.budget_usd, a.turns, a.harness)
             print(f"tasks in {a.dir}; run one with: swarm study run {a.dir}/<task>/study.toml")
     elif a.cmd in ("plan", "go"):
-        from .plan import propose
-
-        try:
-            print(propose(a.goal, Path(a.out), a.repo, a.harness, a.model, a.agents, a.max_turns))
-        except (ValueError, OSError) as e:
-            sys.exit(f"swarm: {e}")
-        if a.cmd == "go":
-            print(Path(a.out).read_text())
-            if not a.yes and input("Start this? [y/N] ").strip().lower() not in ("y", "yes"):
-                sys.exit(f"swarm: not started. Change {a.out} if you like, then: swarm serve {a.out}")
-            serve(argparse.Namespace(config=a.out, set=None, data_dir=None), headless=False)
+        cli_plan.run(a)
     elif a.cmd == "verify":
         if a.run:
             r = api("POST", "/api/verify", {"run": a.run})
