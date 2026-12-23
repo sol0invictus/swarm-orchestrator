@@ -221,11 +221,13 @@ metrics, so a study compares them across variants like any other.
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
 | `swarm run <config>` | Run headless until the swarm is finished, then write `metrics.json` and `report.html`. |
-| `swarm status <run>` | Summary of a run, live or finished. `<run>` is its data directory or config. |
+| `swarm status <run>` | Summary of a run, live or finished. `<run>` is its data directory or config. Agents, turns, tokens and dollars cover every agent that ever ran, those who left included; the dashboard header reads "5 of 8 agents active", and its Agents tab lists departed agents, marked `left`, with why they left. |
 | `swarm report <run>` | Rebuild `metrics.json` and `report.html`. |
 | `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
+| `swarm bench make <dir>` | Write the [benchmark](#benchmark): three tasks, each a workspace, a hidden evaluation and a study of four organisations (`--seed`, `--repeats`, `--model`, `--harness`, `--budget-usd`, `--turns`). |
+| `swarm bench report <dir>` | Compare the finished runs of the benchmark's studies: `report.html` and `summary.json` in `<dir>`. |
 | `swarm judge <run>` | Label a finished run with an LLM judge (failure modes, or approaches). |
 | `swarm command <run> [name] [args]` | Runs a command a mod gives the operator (`@mods.command(..., operator=True)`) in a run that is being served; without a name it lists the run's mod commands. The same commands are in the API (`/api/commands`) and the MCP tools `operator_commands` and `run_command`. |
 | `swarm mods [files]` | Every extension point, and what provides it with these [mods](#mods) loaded. |
@@ -303,7 +305,11 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
 are done. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
 to workers (`examples/planner-workers.toml`).
 
-**Merge queue.** `swarm submit "<title>"` sends the agent's branch head through:
+**Merge queue.** `swarm submit "<title>"` first tries the merge onto the integration branch (nothing
+is published) and runs `merge.preflight`, a quick command such as a linter, on the merged result in
+a fresh export (sandboxed like the gate). A conflict or a failing preflight refuses the submit with
+the files or the output; nothing is recorded or sent to a reviewer, and the refusal counts in
+`preflight_refused` in the metrics, apart from rejections. Then it sends the agent's branch head through:
 1. peer review, if `required_reviews > 0`: reviewers are picked and told; they use `swarm diff`,
    then `swarm approve` or `swarm reject` with a comment. Authors cannot review their own work.
 2. your approval in the dashboard, if `require_approval = true`.
@@ -448,7 +454,7 @@ A reporting line is one way to coordinate. Two others work in any shape of swarm
 gives a reason. With `rounds` above 1 it becomes a debate: when a round is split, everyone is shown the
 others' choices and reasons and votes again. A unanimous round settles it at once; otherwise the rule
 decides after the last round. A round also closes as soon as every voter who can still vote has voted: one
-who retires or runs out of turns meanwhile is not waited for.
+who retires or runs out of turns meanwhile is not waited for, and the round is settled the moment they go.
 
 ```toml
 [decide]
@@ -461,7 +467,11 @@ options = ["Open questions", "Further reading", "Nothing more"]
 ```
 
 Agents open their own with `swarm propose "<question>" --option "<a>" --option "<b>"` and vote with
-`swarm vote <id> <option number> --why "<reason>"`. You can ask the swarm a question from the
+`swarm vote <id> <option number> --why "<reason>"`. With `swarm propose --open "<question>"`
+(options are optional) the options are collected first: in round 1 a voter may add one with
+`swarm vote <id> --add "<option>" --why "<reason>"`, which also votes for it (an equal option is the
+same option, at most 8 in all), and later rounds vote on what was collected, with every reason shown.
+An open decision has at least 2 rounds. You can ask the swarm a question from the
 Organization tab. A settled decision is sent to every voter and repeated in the prompt of any agent
 that starts with a fresh memory. A tie goes to the option listed first, and a round closes after
 `round_minutes` with the votes it has.
@@ -469,7 +479,9 @@ that starts with a fresh memory. A tie goes to the option listed first, and a ro
 **Task auctions.** With `org.claim = "auction"` nobody claims a task. Agents bid the number of turns
 they expect it to take (`swarm bid <id> <turns>`), and it goes to whoever would finish it first: the
 bid plus the bids that agent has already won and not finished. An auction closes when every agent who
-could bid has, or `auction_seconds` after the first bid.
+could bid has, or `auction_seconds` after the first bid. Bids are weighed against what they cost: `swarm record` shows, per agent, the turns it used on the auctioned tasks it finished over the turns it
+bid (1.0 is an honest bid), and with `org.use_records` the auction scales each of its bids by that
+ratio, kept between 0.5 and 3.
 
 Each run reports how it decided and shared out work: decisions settled, rounds used, how often they
 were unanimous, how many voters changed their mind between rounds, bids per auction, and how the turns
@@ -632,7 +644,7 @@ Each of these is a config key, so each can be a study variant.
 | How good the reviewers are | `merge.plants`, `merge.plant_every` |
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
-| How strict should the gate be | `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
+| How strict should the gate be | `merge.preflight` (refuses a submit before review), `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
 | Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`) |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
@@ -676,6 +688,43 @@ score, merges, tokens and activity over time with one line per run), `summary.js
 and one folder per run with its own database, report and logs. Interrupted studies resume: finished
 runs are skipped. See `examples/study.toml` for more variants.
 
+## Benchmark
+
+Does a swarm beat one agent, and which organisation wins? `swarm bench make <dir>` writes three tasks
+of different kinds, each with about 12 parts, a few of which wait for others. The same `--seed` gives
+the same tasks.
+
+| Task | Workspace | Hidden score (0 to 1) |
+|---|---|---|
+| `code` | `stringkit.py`, stubs of 12 functions (two use others) | share of seeded test cases that pass |
+| `document` | `notes/`, ten field notes with facts and a rumour not to repeat | 60% required facts present, 20% no invented numbers, 20% structure (headings, index links, a totals page computed from three sections) |
+| `data` | `raw/`, ten messy CSV files and `FORMAT.md` | share of the 12 outputs (ten cleaned files, `summary.json`, `products.csv`) that equal the known answers |
+
+Under `<dir>/<task>/` you get `repo/` (what agents see), `eval/` (the hidden evaluation and its answers),
+`reference/` (a full solution; both outside the repo, never mentioned to agents), `tasks.jsonl`,
+`swarm.toml` and `study.toml`. The evaluation is the config's `[eval] command`, so every run records
+its score over time. The study compares four organisations on the same total: `--turns` turns and
+`--budget-usd` dollars, split evenly over the agents (`--repeats` runs each, one model).
+
+| Organisation | Agents |
+|---|---|
+| `solo` | one worker |
+| `flat` | 4 workers, open claim, one peer review per submission |
+| `hierarchy` | a lead and 3 workers; the lead assigns and reviews |
+| `flat-no-board` | as `flat`, with the message board off |
+
+```bash
+uv run swarm bench make /tmp/bench --repeats 3 --model sonnet --budget-usd 8
+uv run swarm study run /tmp/bench/code/study.toml     # then document, data
+uv run swarm bench report /tmp/bench                  # report.html and summary.json
+```
+
+The report gives, per task and organisation, the mean and spread of the hidden score, cost, wall time,
+score per dollar, merges and rejections, with `solo` as the baseline. A difference from solo is only
+called one when it is larger than the spread of the two cells; with few repeats the spread is wide and
+the report says so. It shows how these organisations did on these tasks with this model, not that one is
+better in general. `swarm bench make` never starts a run.
+
 ## What is recorded
 
 Per run, in SQLite and in `swarm export`:
@@ -703,7 +752,7 @@ got an answer, how many were left open and the median minutes to an answer and s
 blockers escalated, proposals made and declined, facts, pins, agents that left, successions,
 plants and the share caught, bad approvals, review counts, approval rate and whether the
 reviewer looked at the diff, review latency (median minutes to a review, and from submission to its
-last verdict, median and longest), rework (`submissions_per_merge`, 1 means none) and queue wait
+last verdict, median and longest), rework (`submissions_per_merge` and `submissions_per_merged_task`, 1 means none) and queue wait
 (last review to merge), tool-time share, busy share, and first, best and final eval score.
 
 ### Tripwires
@@ -943,8 +992,6 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   automatic ones.
 - A planted bad change is attributed to a real agent, who can see it in `#reviews` and may say it
   is not theirs.
-- A vote waits for every voter who can still act. If a voter leaves or runs out of budget during
-  a round, the round only closes when its time is up.
 - Recall ranks by matching words, not by meaning.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
@@ -957,8 +1004,8 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - A dotted line is chosen when an agent joins (the least loaded agent of the template) and does not
   move when agents leave; a dotted-line manager cannot be changed while the run is live, and
   `self_organize` moves the primary line only.
-- Decisions have fixed options: agents cannot debate free-form answers. A bid is not binding, and
-  nothing stops an agent from bidding low on everything except its growing load.
+- A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
+  weight in later auctions, and only when `org.use_records` is on.
 - The acceptance judge (`merge.judge`) sees the first 30,000 characters of a change.
 - The hub tells that another process is driving a run by recent writes to its database. A finished run
   that `swarm serve` still has open looks idle, so do not reopen it from the hub while that server runs.

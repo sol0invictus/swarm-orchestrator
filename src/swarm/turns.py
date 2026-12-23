@@ -9,7 +9,7 @@ import time
 from collections import Counter, deque
 from pathlib import Path
 
-from . import board, guard, mods, sandbox
+from . import board, guard, mods, protocols, sandbox
 from .config import AgentSpec
 from .harness import Failure, Parsed, TurnContext
 from .mergeq import INTEGRATION, kill, stop
@@ -42,6 +42,7 @@ class Turns:
                         self.db.x(
                             "UPDATE agents SET state=?, note=? WHERE name=?", state, why or row["note"], name
                         )
+                        protocols.recount(self.db)
                     await asyncio.sleep(2 * self.cfg.limits.poll_seconds)
                     continue
                 self.waiting.add(name)  # about to run: not quiescent while queued for a slot

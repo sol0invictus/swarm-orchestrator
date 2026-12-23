@@ -94,7 +94,7 @@ class Briefing:
         made = protocols.settled(self.db)
         if cfg.decide.propose or cfg.decisions or made:
             ask = (
-                '\n    swarm propose "<question>" --option "<a>" --option "<b>"   put a choice to the group'
+                '\n    swarm propose "<question>" --option "<a>" --option "<b>"   put a choice to the group (--open: voters add options)'
                 if cfg.decide.propose else ""
             )  # fmt: skip
             rule(

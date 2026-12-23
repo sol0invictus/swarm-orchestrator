@@ -368,13 +368,18 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         new = protocols.open_decision(
             db, cfg, me, did["question"], did["options"],
             body.get("rule", ""), int(body.get("rounds") or 0), bool(body.get("gate")) and me == "human",
+            bool(body.get("open")),
         )  # fmt: skip
         return {"id": new}
 
     @app.post("/api/decisions/{decision}/vote")
     def cast(decision: int, body: dict = Body(...), me: str = Depends(who)):
-        choice = ctl.may("vote", me, decision=decision, choice=int(body["choice"]))["choice"]
-        return {"status": protocols.vote(db, cfg, me, decision, int(choice), str(body.get("why") or ""))}
+        choice = ctl.may("vote", me, decision=decision, choice=int(body.get("choice") or 0))["choice"]
+        return {
+            "status": protocols.vote(
+                db, cfg, me, decision, int(choice), str(body.get("why") or ""), str(body.get("add") or "")
+            )
+        }
 
     # ---- organisation ------------------------------------------------------------------
 

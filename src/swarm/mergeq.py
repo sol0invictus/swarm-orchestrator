@@ -15,7 +15,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import board, judge, mods, org, sandbox
+from . import board, judge, mods, org, preflight, sandbox
 from .config import Config
 from .db import DB
 from .metrics import scores
@@ -223,6 +223,7 @@ class MergeQueue:
         if len(pending) >= cfg.limits.max_open_submissions:
             raise SwarmError(f"you already have {len(pending)} submissions waiting; wait for a result first")
         title = title.strip() or "(untitled)"
+        preflight.check(self, sha)
         reviewers = self._reviewers(agent) if m.required_reviews else []
         status = "in_review" if reviewers else self._after_review()
         files = git(cfg.run.repo, "diff", "--name-only", f"{integ}...{sha}", check=False)

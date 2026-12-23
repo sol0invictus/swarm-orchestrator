@@ -54,6 +54,11 @@ def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
             "merge": asdict(cfg.merge),
             "panels": panels(""),
             "agents": rows,
+            "departed": db.q(
+                "SELECT name, lane, boss, turns, tokens_in, tokens_out, usd, retired, note FROM agents "
+                "WHERE hold='retired' ORDER BY retired, name"
+            ),
+            "totals": db.totals(),
             "channels": [{"name": n, "last": last.get(n, 0)} for n in dict.fromkeys(names)],
             "tasks": db.q("SELECT * FROM tasks ORDER BY id DESC LIMIT 200"),
             "task_counts": {
@@ -116,13 +121,13 @@ def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
         )
         return {
             "lanes": db.q(
-                "SELECT a.lane, COUNT(*) AS agents, SUM(a.state='running') AS running, SUM(a.turns) AS turns, "
+                "SELECT a.lane, SUM(a.hold!='retired') AS agents, SUM(a.state='running' AND a.hold!='retired') AS running, SUM(a.turns) AS turns, "
                 "SUM(a.tokens_in + a.tokens_out) AS tokens, "
                 "(SELECT COUNT(*) FROM submissions s JOIN agents b ON b.name=s.agent WHERE b.lane=a.lane AND s.status='merged') AS merged, "
                 "(SELECT COUNT(*) FROM submissions s JOIN agents b ON b.name=s.agent WHERE b.lane=a.lane AND s.status='rejected') AS rejected, "
                 "(SELECT COUNT(*) FROM tasks t WHERE t.lane=a.lane) AS tasks, "
                 "(SELECT COUNT(*) FROM tasks t WHERE t.lane=a.lane AND t.status='done') AS tasks_done "
-                "FROM agents a WHERE a.hold!='retired' GROUP BY a.lane ORDER BY a.lane"
+                "FROM agents a GROUP BY a.lane ORDER BY a.lane"
             ),
             "matrix": db.q(
                 "SELECT a.lane AS src, m.channel AS dst, COUNT(*) AS n FROM messages m JOIN agents a ON a.name=m.author "

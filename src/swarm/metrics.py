@@ -5,6 +5,7 @@ import html
 import json
 import statistics
 import subprocess
+import time
 from pathlib import Path
 
 from . import board, mods, org, redact
@@ -33,6 +34,31 @@ def _gini(values: list[float]) -> float | None:
     return sum((2 * i - n - 1) * v for i, v in enumerate(values, 1)) / (n * total)
 
 
+def _auctions(db: DB) -> list[dict]:
+    """Every task won in an auction, with the winning bid's turns and the turns its owner used on it so far."""
+    won = db.q(
+        "SELECT t.id, t.owner, t.claimed, t.done, b.turns, (SELECT COUNT(*) FROM bids x WHERE x.task=t.id) AS bids "
+        "FROM tasks t JOIN bids b ON b.task=t.id AND b.agent=t.owner WHERE t.assigned_by='auction'"
+    )
+    for w in won:
+        w["used"] = db.val(
+            "SELECT COUNT(*) FROM turns WHERE agent=? AND ended>? AND started<?",
+            w["owner"], w["claimed"], w["done"] or time.time(),
+        )  # fmt: skip
+    return won
+
+
+def bid_ratios(db: DB) -> dict[str, float]:
+    """Per agent, the turns it used on the auctioned tasks it finished over the turns it bid for them."""
+    used: dict[str, list[int]] = {}
+    for w in _auctions(db):
+        if w["done"]:
+            got = used.setdefault(w["owner"], [0, 0])
+            got[0] += w["used"]
+            got[1] += w["turns"]
+    return {k: u / b for k, (u, b) in used.items()}
+
+
 def _protocols(db: DB) -> dict:
     """How the swarm decided things and shared out work, when it used votes or auctions."""
     decisions = db.q("SELECT * FROM decisions")
@@ -41,15 +67,8 @@ def _protocols(db: DB) -> dict:
     first = {(b["decision"], b["agent"]): b["choice"] for b in votes if b["round"] == 1}
     last = {(b["decision"], b["agent"]): b["choice"] for b in sorted(votes, key=lambda b: b["round"])}
     debated = {k for k in first if any(b["round"] > 1 and (b["decision"], b["agent"]) == k for b in votes)}
-    won = db.q(
-        "SELECT t.id, t.owner, t.claimed, t.done, b.turns, (SELECT COUNT(*) FROM bids x WHERE x.task=t.id) AS bids "
-        "FROM tasks t JOIN bids b ON b.task=t.id AND b.agent=t.owner WHERE t.assigned_by='auction'"
-    )
-    spent = [
-        db.val("SELECT COUNT(*) FROM turns WHERE agent=? AND ended>? AND started<?", w["owner"], w["claimed"], w["done"])
-        / w["turns"]
-        for w in won if w["done"]
-    ]  # fmt: skip
+    won = _auctions(db)
+    spent = [w["used"] / w["turns"] for w in won if w["done"]]
     return {
         "decisions": len(decisions),
         "decisions_settled": len(settled),
@@ -110,6 +129,7 @@ def records(db: DB) -> list[dict]:
         f"answered_by AS k, COUNT(*) AS n FROM messages WHERE {board.is_ask(db)} AND answered IS NOT NULL "
         "AND answered_by!=author"
     )
+    ratios = bid_ratios(db)
     return [
         {
             "name": a["name"], "template": a["template"], "boss": a["boss"],
@@ -118,7 +138,7 @@ def records(db: DB) -> list[dict]:
             "merge_rate": _share(merged.get(a["name"], 0), merged.get(a["name"], 0) + rejected.get(a["name"], 0)),
             "tasks_done": tasks.get(a["name"], 0), "reviews": reviews.get(a["name"], 0),
             "bad_approvals": bad.get(a["name"], 0), "plants_caught": caught.get(a["name"], 0),
-            "asks_answered": answered.get(a["name"], 0),
+            "asks_answered": answered.get(a["name"], 0), "bid_ratio": ratios.get(a["name"]),
         }
         for a in db.q("SELECT name, template, boss, hold, turns FROM agents ORDER BY name")
     ]  # fmt: skip
@@ -164,10 +184,12 @@ def compute(db: DB) -> dict:
 
     merged = [s for s in subs if s["status"] == "merged"]
     rejected = [s for s in subs if s["status"] == "rejected"]
+    merged_tasks = {s["task"] for s in merged if s["task"]}
     by_reason: dict[str, int] = {}
     for s in rejected:
         by_reason[s["reason"] or "other"] = by_reason.get(s["reason"] or "other", 0) + 1
-    tokens = sum(a["tokens_in"] + a["tokens_out"] for a in agents)
+    totals = db.totals()
+    tokens = totals["tokens"]
 
     agent_msgs = [m for m in msgs if m["author"] in lane_of]
     public = [m for m in agent_msgs if not m["channel"].startswith("dm:")]
@@ -215,12 +237,13 @@ def compute(db: DB) -> dict:
         "duration_minutes": (end - started) / 60,
         "finish_reason": db.meta("finish_reason", ""),
         "code_version": db.meta("code_version", ""),
-        "agents": len(agents),
+        "agents": totals["agents"],
+        "agents_active": totals["active"],
         "turns": len(turns),
         "turn_failure_rate": _share(sum(1 for t in turns if not t["ok"]), len(turns)),
-        "tokens_in": sum(a["tokens_in"] for a in agents),
-        "tokens_out": sum(a["tokens_out"] for a in agents),
-        "usd": sum(a["usd"] for a in agents),
+        "tokens_in": totals["tokens_in"],
+        "tokens_out": totals["tokens_out"],
+        "usd": totals["usd"],
         "compactions": sum(t["compactions"] or 0 for t in turns),
         "tool_time_share": _share(sum(t["tool_seconds"] or 0 for t in turns), turn_seconds),
         "busy_share": statistics.fmean(s["running"] / s["agents"] for s in samples if s["agents"])
@@ -272,6 +295,10 @@ def compute(db: DB) -> dict:
         "median_minutes_to_verdict": _median(list(waits.values())),  # submitted to its last review
         "max_minutes_to_verdict": max(waits.values(), default=None),
         "submissions_per_merge": _share(len(subs), len(merged)),  # 1 means no rework
+        "submissions_per_merged_task": _share(  # the same, for the submissions made for tasks that merged
+            sum(1 for s in subs if s["task"] in merged_tasks), len(merged_tasks)
+        ),
+        "preflight_refused": int(db.meta("preflight_refused", "0")),  # refused at submit; not rejections
         "median_minutes_queue_wait": _median(  # last review (or submit) to merged: the queue and the gate
             [(s["finished"] - max(verdict_at.get(s["id"], 0), s["ts"])) / 60 for s in merged if s["finished"]]
         ),

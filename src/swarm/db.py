@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS decisions(
   rule TEXT,                       -- majority | consensus | leader
   rounds INTEGER, round INTEGER DEFAULT 1, round_started REAL, voters TEXT, leader TEXT,
   gate INTEGER DEFAULT 0,          -- 1: no task can be taken until this is settled
+  open INTEGER DEFAULT 0,          -- 1: voters may add options in round 1
   status TEXT DEFAULT 'open',      -- open | decided | failed
   outcome INTEGER, unanimous INTEGER, closed REAL, detail TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS ballots(
@@ -116,11 +117,18 @@ ADDED = [
     "agents ADD COLUMN turn_started REAL",  # when the turn now running began
     "submissions ADD COLUMN reviewers TEXT DEFAULT ''",  # who was asked to review it, as ',a,b,'
     "submissions ADD COLUMN task INTEGER DEFAULT 0",  # the task it is for, if its author said
+    "decisions ADD COLUMN open INTEGER DEFAULT 0",
     "submissions ADD COLUMN plant INTEGER DEFAULT 0",  # 1: a known-bad change planted to test the reviewers
 ]
 
 
 OPERATOR_FILE = "operator.token"
+# The one place run totals come from: every agent that ever ran, those who left included.
+TOTALS = (
+    "SELECT COUNT(*) AS agents, COALESCE(SUM(hold!='retired'), 0) AS active, COALESCE(SUM(turns), 0) AS turns, "
+    "COALESCE(SUM(tokens_in), 0) AS tokens_in, COALESCE(SUM(tokens_out), 0) AS tokens_out, "
+    "COALESCE(SUM(tokens_in + tokens_out), 0) AS tokens, COALESCE(SUM(usd), 0) AS usd FROM agents"
+)
 
 
 def digest(token: str) -> str:
@@ -216,6 +224,10 @@ class DB:
         """The name of the agent this token belongs to, or None."""
         row = self.one("SELECT name FROM agents WHERE token=? AND hold!='retired'", digest(token))
         return row["name"] if token and row else None
+
+    def totals(self) -> dict:
+        """Agents, turns, tokens and dollars over every agent that ever ran, those who left included."""
+        return self.one(TOTALS) or {}
 
     def agent(self, name: str) -> dict | None:
         return self.one("SELECT * FROM agents WHERE name=?", name)
