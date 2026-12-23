@@ -112,7 +112,7 @@ def test_auction_gives_a_task_to_whoever_would_finish_first(make):
 def test_scripted_agents_vote_then_bid_for_the_work(make):
     cfg, db, ctl = make(
         HEAD
-        + '[org]\nclaim = "auction"\nauction_seconds = 3\n[limits]\nmax_turns = 6\n'
+        + '[org]\nclaim = "auction"\nauction_seconds = 600\n[limits]\nmax_turns = 6\n'  # closes when all have bid
         + '[[decisions]]\nquestion = "Which format?"\noptions = ["markdown", "html"]\n'
         + '[[tasks]]\ntitle = "one"\n[[tasks]]\ntitle = "two"\n'
         + WORKERS.format(n=3).replace('"true"', '"bash {dir}/agent.sh"'),

@@ -174,7 +174,9 @@ def compute(db: DB) -> dict:
         "SELECT r.*, s.ts AS submitted, s.agent AS author FROM reviews r JOIN submissions s ON s.id=r.sub"
     )
     models = {a["name"]: tuple(json.loads(a["spec"]).get(k) for k in ("harness", "model")) for a in agents}
-    by_other = sum(1 for r in reviews if models[r["reviewer"]] != models[r["author"]])
+    by_other = sum(
+        1 for r in reviews if r["author"] in models and models[r["reviewer"]] != models[r["author"]]
+    )
     verdict_at: dict[int, float] = {}  # when each submission got its last review
     for r in reviews:
         verdict_at[r["sub"]] = max(verdict_at.get(r["sub"], 0), r["ts"])

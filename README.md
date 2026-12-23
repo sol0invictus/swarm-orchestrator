@@ -378,9 +378,11 @@ only when the batch fails.
 
 **Testing the reviewers.** Point `merge.plants` at a folder of `*.patch` files, each a change you
 know to be bad, named like a believable title (`speed-up-the-parser.patch`). After every
-`merge.plant_every` real submissions, one is sent to review under the name of an agent picked at
-random. It can never be merged and nobody is told it was a plant. The metrics then report the
-share of plants the reviewers caught, and each reviewer's bad approvals.
+`merge.plant_every` real submissions, one is sent to review. Its author is a stand-in: a name that
+looks like the next agent of a template in use (`worker5` when `worker1` to `worker4` exist) but is
+no agent, so no real agent is blamed, and it is not in the agent list and cannot be messaged. A template keeps one stand-in, and agents hired later (`swarm hire`, waves) skip its name. It can
+never be merged and nobody is told it was a plant. The metrics then report the share of plants the
+reviewers caught, and each reviewer's bad approvals.
 
 **Hidden eval.** `[eval] command` runs on a fresh export of the integration branch at the start,
 after merges, and at the end. It lives outside the repo and is never mentioned to agents. Its
@@ -716,7 +718,7 @@ Each of these is a config key, so each can be a study variant.
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
 | How strict should the gate be | `merge.preflight` (refuses a submit before review), `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
-| Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`) |
+| Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`). A change longer than `merge.judge_part_chars` (30000) is read in parts of whole files, one call each, then one call draws the verdict over the part verdicts. At most `merge.judge_max_parts` (8) parts are read; when the cap is hit the unread parts are named in the verdict and in `#merges` |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
@@ -1063,8 +1065,9 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
   automatic ones.
-- A planted bad change is attributed to a real agent, who can see it in `#reviews` and may say it
-  is not theirs.
+- A reviewer who tries to message a plant's stand-in author gets "no such recipient", which can give the plant away.
+- Recall ranks by matching words, not by meaning.
+>>>>>>> swarm/round2/main
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's
@@ -1078,7 +1081,7 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   `self_organize` moves the primary line only.
 - A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
   weight in later auctions, and only when `org.use_records` is on.
-- The acceptance judge (`merge.judge`) sees the first 30,000 characters of a change.
+- A change judged in parts costs one model call per part and one more for the verdict.
 - The hub tells that another process is driving a run by recent writes to its database. A finished run
   that `swarm serve` still has open looks idle, so do not reopen it from the hub while that server runs.
 - The hub starts runs from existing configs. It does not create or edit configs, or start studies.

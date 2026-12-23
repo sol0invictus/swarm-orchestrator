@@ -122,7 +122,7 @@ def _manager(t: dict[str, str], author: str, names: list[str], models: dict) -> 
 @mods.review_by("independent")
 def _independent(t: dict[str, str], author: str, names: list[str], models: dict) -> list[str]:
     """Reviewers on another model or harness than the author, else outside the author's team, else anyone."""
-    other = [n for n in names if models[n] != models[author]]
+    other = [n for n in names if models[n] != models.get(author)]
     return other or [n for n in names if n not in team(t, author)] or names
 
 
