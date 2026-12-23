@@ -26,6 +26,10 @@ Named choices, picked in the config by name:
     @mods.voters("managers")          fn(tree, opener) -> who votes           decide.voters
     @mods.action("retire")            fn(ctl, agent, rule, text)              tripwires: action
     mods.kind("risk")(None)           a kind of board note, `swarm post --kind risk`
+    @mods.tool("standups")            fn(run, ...) -> text or data; an MCP tool, typed by its signature and
+                                      described by its docstring. A name the swarm already has (`status`,
+                                      `say`, `wait`, ...) is replaced; `mods.tool.get(name, ())` is the
+                                      swarm's own, to wrap. The operator's `swarm wait|set|link|command` use them too.
 
 Parts that are on in every run that names the mod:
 
@@ -77,6 +81,7 @@ BUILT_IN = (
     "lessons",
     "mergeq",
     "gatejudge",
+    "mcp_server",
 )  # modules that register parts
 EVENTS = {
     "run_start": "ctl",
@@ -130,36 +135,58 @@ class ModError(ValueError):
 
 
 class Registry:
-    """The named choices for one setting. A class is registered as one instance of it."""
+    """The named choices for one setting. A class is registered as one instance of it. With `override`, a
+    name another mod or the swarm provides may be registered again: in a run, the one listed last wins
+    (the swarm's own comes first), so a mod replaces a built-in or wraps it (`get(name, ())` is the built-in)."""
 
-    def __init__(self, what: str):
-        self.what, self.items = what, {}
+    def __init__(self, what: str, override: bool = False):
+        self.what, self.override, self.stack = what, override, {}
         _parts.append(self)
+
+    @property
+    def items(self) -> dict:
+        return {name: stack[-1] for name, stack in self.stack.items()}
 
     def __call__(self, name: str, **about):
         def add(thing):
-            if self.items.get(name, (_loading,))[0] != _loading:
-                raise ModError(f"{self.what} {name!r} is already provided by {self.items[name][0]}")
-            self.items[name] = (_loading, thing() if isinstance(thing, type) else thing, about)
+            stack = self.stack.setdefault(name, [])
+            stack[:] = [item for item in stack if item[0] != _loading]
+            if stack and not self.override:
+                raise ModError(f"{self.what} {name!r} is already provided by {stack[-1][0]}")
+            stack.append((_loading, thing() if isinstance(thing, type) else thing, about))
             return thing
 
         return add
 
+    def _pick(self, name: str, active: tuple[str, ...] | None) -> tuple:
+        stack = self.stack[name]
+        if active is None:
+            return stack[-1]
+        listed = [item for item in stack if item[0] in (CORE, *active)]
+        if not listed:
+            raise KeyError(name)
+        return max(listed, key=lambda item: active.index(item[0]) if item[0] in active else -1)
+
     def names(self, active: tuple[str, ...]) -> list[str]:
-        return [n for n, (owner, _, _) in self.items.items() if owner in (CORE, *active)]
+        return [n for n, stack in self.stack.items() if any(item[0] in (CORE, *active) for item in stack)]
 
-    def get(self, name: str):
-        return self.items[name][1]
+    def get(self, name: str, active: tuple[str, ...] | None = None):
+        return self._pick(name, active)[1]
 
-    def about(self, name: str) -> dict:
-        return self.items[name][2]
+    def about(self, name: str, active: tuple[str, ...] | None = None) -> dict:
+        return self._pick(name, active)[2]
+
+    def owner(self, name: str, active: tuple[str, ...] | None = None) -> str:
+        return self._pick(name, active)[0]
 
     def check(self, name: str, active: tuple[str, ...]) -> None:
         if name not in self.names(active):
             raise ModError(f"{self.what} must be one of: {', '.join(self.names(active))}")
 
     def forget(self, owner: str) -> None:
-        self.items = {n: item for n, item in self.items.items() if item[0] != owner}
+        self.stack = {
+            n: kept for n, stack in self.stack.items() if (kept := [i for i in stack if i[0] != owner])
+        }
 
 
 class Hook:
@@ -199,6 +226,7 @@ voters = Registry("[decide] voters")
 action = Registry("action")
 kind = Registry("kind of note")
 command = Registry("command")
+tool = Registry("MCP tool", override=True)
 panel = Registry("panel")
 kickoff, each_turn, metrics, api = Hook(), Hook(), Hook(), Hook()
 prompt, wake, budget, busy, env, check = Hook(), Hook(), Hook(), Hook(), Hook(), Hook()
@@ -257,7 +285,7 @@ def describe(active: tuple[str, ...]) -> str:
 
     parts = {k: v for k, v in globals().items() if isinstance(v, (Registry, Hook)) and not k.startswith("_")}
     lines = [
-        f"{key}: " + ", ".join(name(part.items[n][0], n) for n in part.names(active))
+        f"{key}: " + ", ".join(name(part.owner(n, active), n) for n in part.names(active))
         for key, part in parts.items() if isinstance(part, Registry)
     ]  # fmt: skip
     lines += [f"{key}: {fns(part)}" for key, part in parts.items() if isinstance(part, Hook) and fns(part)]
@@ -313,6 +341,11 @@ def _load(spec: str, base: Path) -> tuple[str, str]:
         _loading = CORE
     _loaded[name] = where
     return name, where
+
+
+def loaded() -> tuple[str, ...]:
+    """Every mod this process has loaded, in the order it loaded them."""
+    return tuple(_loaded)
 
 
 def of(db) -> tuple[str, ...]:

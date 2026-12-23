@@ -1031,6 +1031,7 @@ of the run load them again.
 | `@mods.env` | Adds variables to the environment an agent's turn runs in |
 | `@mods.check` | Checks the config when it is loaded, so a mistyped setting of the mod fails then |
 | `@mods.command("name", usage=..., help=..., operator=False)` | A new command, `swarm <name> ...`. It runs in the controller with the arguments as strings. Agents are told about it, unless `operator=True`: then only the operator may run it, through `swarm command`, the API or the MCP server. |
+| `@mods.tool("name", description=...)` | An MCP tool, `fn(run, ...)`: typed by its signature, described by its docstring. A name the swarm already has (`status`, `say`, `wait`, `set_limit`, ...) is replaced in the runs that name the mod; the last mod listed wins, and `mods.tool.get(name, ())` is the swarm's own, to wrap. `swarm wait`, `set`, `link` and `command` call the same tools, so a replacement changes them too. The MCP server offers the tools of the runs the hub knows, loading their mods itself. |
 | `@mods.api` | Add HTTP routes |
 | `mods.secret(pattern)` | A pattern for values that are masked in incidents, logs and exports |
 | `@mods.metrics` | Add numbers to the run's metrics, and so to study comparisons |
@@ -1084,8 +1085,7 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   confines them. It applies to Claude Code and Codex agents, through a hook
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - `swarm plan` proposes a config from one model call and a bounded summary of the workspace; it does not read the files.
-- Mods cannot yet change these: the operator's
-  own commands, and the MCP tools.
+- A mod's replacement of an MCP tool changes `swarm wait`, `set`, `link` and `command`, but not the other operator commands that read the run directly (`swarm status`, `report`, `export`, `read`, `post`, ...).
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
