@@ -12,6 +12,7 @@ import copy
 import json
 import secrets
 import shutil
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,7 @@ def fork(src: Path, at: str, name: str, overrides: dict[str, Any] | None = None)
     made: list[str] = []
     try:
         shutil.copy(saved / "swarm.db", dst / "swarm.db")
+        _restore_logs(dst / "swarm.db", src / "swarm.db", point.get("marks", {}))
         shutil.copytree(saved / "notes", dst / "notes")
         db = DB(dst / "swarm.db")
         old = json.loads(db.meta("manifest"))
@@ -90,6 +92,21 @@ def fork(src: Path, at: str, name: str, overrides: dict[str, Any] | None = None)
             git(cfg.run.repo, "branch", "-D", *made, check=False)
         raise
     return dst
+
+
+def _restore_logs(copy: Path, live: Path, marks: dict[str, int]) -> None:
+    """Put the log tables' rows back, as far as the checkpoint saw them, from the run's own database."""
+    con = sqlite3.connect(copy)
+    try:
+        con.execute("ATTACH ? AS live", (str(live),))
+        for table, mark in marks.items():
+            cols = ", ".join(r[1] for r in con.execute(f"PRAGMA main.table_info({table})"))
+            con.execute(
+                f"INSERT INTO main.{table}({cols}) SELECT {cols} FROM live.{table} WHERE rowid<=?", (mark,)
+            )
+        con.commit()
+    finally:
+        con.close()
 
 
 def _rewrite(db: DB, cfg: Config, old: dict, point: dict, src: Path, overrides: dict) -> None:

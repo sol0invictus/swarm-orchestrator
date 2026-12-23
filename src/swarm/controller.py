@@ -12,12 +12,14 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from typing import IO
 
 from . import board, mods, netproxy, org, protocols, redact, runend
 from .briefing import Briefing
 from .config import AgentSpec, Config
 from .db import DB
 from .lifecycle import Lifecycle
+from .lock import hold
 from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill
 from .metrics import scores
 from .remote import Hosts
@@ -42,6 +44,7 @@ class Controller(Lifecycle, Briefing, Turns):
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.loops: dict[str, asyncio.Task] = {}
         self.aux: list[asyncio.Task] = []
+        self.driver: IO[str] | None = None  # the lock that says this process drives the run (lock.py)
         self.waiting: set[str] = set()  # agents whose staggered start has not happened yet
         self.failures: dict[str, int] = defaultdict(int)
         self.nudges: dict[str, int] = defaultdict(int)
@@ -199,6 +202,7 @@ class Controller(Lifecycle, Briefing, Turns):
             list(pool.map(self._worktree, names))
 
     async def start(self) -> None:
+        self.driver = hold(self.cfg.data_dir)  # refuses a second process; released by stop() or exit
         self.loop = asyncio.get_running_loop()
         self.db.set_meta("url", self.url)  # where this run is served, for `swarm mcp`
         if self.cfg.sandbox.network == "model":
@@ -231,6 +235,9 @@ class Controller(Lifecycle, Briefing, Turns):
         await asyncio.gather(*jobs, return_exceptions=True)
         if self.proxy:
             self.proxy.close()
+        if self.driver:
+            self.driver.close()
+            self.driver = None
 
     # ---- operator controls -------------------------------------------------------------
 
