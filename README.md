@@ -1166,16 +1166,19 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - A mod's replacement of an MCP tool changes `swarm wait`, `set`, `link` and `command`, but not the other operator commands that read the run directly (`swarm status`, `report`, `export`, `read`, `post`, ...).
 
-- A checkpoint still copies the tables that change (agents, tasks, messages, submissions...), so long
-  runs with many agents use disk: raise `run.checkpoint_minutes`, set it to 0, or set
+- A checkpoint no longer copies the log tables, but it still copies the tables that change (agents, tasks,
+  messages, submissions...), so long runs with many agents use disk: raise `run.checkpoint_minutes`, set it to 0, or set
   `run.keep_checkpoints` to keep only the newest automatic ones.
 - A reviewer who tries to message a plant's stand-in author gets "no such recipient", which can give the plant away.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
-- Network limits (`sandbox.network`) are enforced only by kind `os` on macOS; docker and Linux (`bwrap`)
-  need `sandbox.args` and your own firewall. The git view of each sandboxed agent is checked with `os` on
-  macOS; no container runtime was run. An agent of kind `os` can still read the repository's files, but
-  not its git directory.
+- Network limits (`sandbox.network` `model` or `none`) work with kind `os` on macOS only; with docker or
+  Linux (`bwrap`) the config is refused at load, so those need `sandbox.args` and your own firewall with
+  `network = "open"`. The model proxy serves https (CONNECT) by host name only, and holds agents' turns,
+  not the gate's or the eval's commands.
+- The agent's git view (tests/test_isolation.py) was run with kind `os` on macOS; the docker view is checked against the
+  command line built for it only; no container runtime was run, and the `bwrap` refusal to read the git directory was not run
+  on Linux. An agent of kind `os` can still read the repository's working files.
 - Compaction counts rely on Claude Code's `compact_boundary` event. They are tested against a stream
   in the documented shape, not against a capture of a real compaction.
 - A dotted line is chosen when an agent joins (the least loaded agent of the template) and does not
@@ -1184,4 +1187,7 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
   weight in later auctions, and only when `org.use_records` is on.
 - A change judged in parts costs one model call per part and one more for the verdict.
-- Runs the hub drives stop when the hub stops. Restarting the hub does not carry them over; resume them.
+- Runs the hub drives stop when the hub stops (it ends its child processes). Restarting the hub does not
+  carry them over; resume them, or use `swarm restart <run>`.
+- `merge.rerun_failed` reads the names of failed tests only for pytest (`failed_kind = "pytest"`); another
+  runner needs its own `@mods.failed_kind`.
