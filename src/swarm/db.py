@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, body TEXT, by TEXT, ts RE
 -- Durable lessons agents stored on purpose (see memory.remember); `used` counts the times recall returned one.
 CREATE TABLE IF NOT EXISTS lessons(
   id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, about TEXT DEFAULT '', by TEXT, ts REAL, used INTEGER DEFAULT 0);
+-- Vectors an embed command computed for texts (see semantic.py), by the hash of the text.
+CREATE TABLE IF NOT EXISTS embeddings(key TEXT PRIMARY KEY, vec TEXT);
 -- The lessons a task's agent was shown, to see whether they help (see lessons.py).
 CREATE TABLE IF NOT EXISTS lesson_shown(task INTEGER, lesson INTEGER, PRIMARY KEY(task, lesson));
 -- Answers to a proposal: each agent it was put to accepts or declines.
@@ -100,6 +102,9 @@ CREATE TABLE IF NOT EXISTS judgments(
 # Tables whose rows are only ever added, never changed or removed. A checkpoint keeps just how far each
 # had grown (its last rowid) instead of a copy; a fork takes the rows up to that point from the live run.
 LOGS = ("events", "samples", "incidents", "org_changes", "verifications")
+# The schema this code writes. Bump it whenever SCHEMA or ADDED changes: code opening a database with a
+# higher number refuses it, and a database with a lower one is migrated on open. 1 = no version stored.
+SCHEMA_VERSION = 2
 # Columns added after the first release; a run started by an older version gets them on open.
 ADDED = [
     "lessons ADD COLUMN origin TEXT DEFAULT 'agent'",  # agent | auto | project
@@ -141,6 +146,15 @@ TOTALS = (
 )
 
 
+class SchemaError(ValueError):
+    """The run's database was written by newer code than this."""
+
+
+def check_version(found: int) -> None:
+    if found > SCHEMA_VERSION:
+        raise SchemaError(f"this run was written by a newer agent-swarm (schema {found}); upgrade")
+
+
 def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -157,6 +171,12 @@ class DB:
         self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
+        try:
+            found = self._conn.execute("PRAGMA user_version").fetchone()[0]
+            check_version(found)
+        except SchemaError:
+            self._conn.close()
+            raise
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
@@ -165,6 +185,8 @@ class DB:
                 self._conn.execute(f"ALTER TABLE {column}")
             except sqlite3.OperationalError:  # the column is already there
                 pass
+        if found < SCHEMA_VERSION:  # writing it every time would make every open look like a change
+            self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         self._protect_tokens()
 
     def q(self, sql: str, *args) -> list[dict]:

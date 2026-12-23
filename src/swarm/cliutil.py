@@ -67,13 +67,16 @@ def _load(a):
 def open_run(target: str):
     """A run's database, given its data directory or its config file."""
     from .config import load
-    from .db import DB
+    from .db import DB, SchemaError
 
     path = Path(target)
     data_dir = path if (path / "swarm.db").exists() else load(path).data_dir
     if not (data_dir / "swarm.db").exists():
         sys.exit(f"swarm: no run found at {data_dir}")
-    return DB(data_dir / "swarm.db"), data_dir
+    try:
+        return DB(data_dir / "swarm.db"), data_dir
+    except SchemaError as e:
+        sys.exit(f"swarm: {e}")
 
 
 def serve(a, headless: bool) -> None:
@@ -86,7 +89,9 @@ def serve(a, headless: bool) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
         cfg, db = _load(a)
-        cfg.run.stop_when = cfg.run.stop_when or ("quiescent" if headless else "never")
+        cfg.run.stop_when = cfg.run.stop_when or (
+            "quiescent" if headless or getattr(a, "end_when_quiet", False) else "never"
+        )
         ctl = Controller(cfg, db)
         ctl.setup()
     except (ValueError, OSError) as e:

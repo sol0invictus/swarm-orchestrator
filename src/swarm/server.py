@@ -189,7 +189,9 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     @app.get("/api/recall")
     def recall(q: str, me: str = Depends(on_board)):
-        return memory.recall(db, q, lambda channel: readable(me, channel), cfg.session.recall)
+        return memory.recall(
+            db, q, lambda channel: readable(me, channel), cfg.session.recall, embed=cfg.session.embed_command
+        )
 
     @app.post("/api/lessons")
     def remember(body: dict = Body(...), me: str = Depends(on_board)):

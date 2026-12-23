@@ -75,8 +75,25 @@ or open a run's dashboard. Inside a dashboard, the header switches between proje
 
 A run that the hub did not start is opened for viewing only: the hub writes nothing to it and starts
 none of its agents, so you can look at a run that `swarm serve` or a study is driving. "Resume" takes
-over a stopped run; "Reopen" lets a finished one continue, also one the hub itself ran to the end (the MCP `control_run` with `resume` does the same). Agents of a run started from the hub reach
-the board at `/r/<key>` on the hub's port, so one port serves every run.
+over a stopped run; "Reopen" lets a finished one continue, also one the hub itself ran to the end (the MCP `control_run` with `resume` does the same). The hub passes each run's dashboard and API on at `/r/<key>` on its own port, so one port opens every run.
+
+The hub drives each run it starts as a child process, `swarm serve` of the code installed now, on a
+port of its own (its output is `serve.log` in the run's folder; its agents reach the board on that port), and passes the run's dashboard and API
+on at `/r/<key>`. A run therefore moves onto new code without touching the hub or other runs:
+
+```bash
+uv run swarm restart draft            # stop the run, start it again on the installed code
+uv run swarm restart draft --reopen   # also let a finished run continue
+```
+
+`restart` is also the MCP tool `restart_run` and the hub's `POST /api/hub/runs/<key>/restart`. Agents'
+harness sessions resume, a submission that was being tested is queued again, and a finished run stays
+finished unless you reopen it. A run that another process drives is refused: stop it there.
+
+A run's database records its schema version. Newer code migrates an older database when it opens it;
+older code that meets a newer database refuses with "this run was written by a newer agent-swarm
+(schema N); upgrade" (the hub lists no such run and its commands refuse it with that text). Whoever
+changes `SCHEMA` or `ADDED` in `db.py` bumps `SCHEMA_VERSION`.
 
 The process that drives a run (`swarm serve`, or the hub) holds a lock on `driver.lock` in the run's data
 folder until it stops or dies. The hub shows a run as "running elsewhere" while another process holds it,
@@ -100,7 +117,7 @@ agents stuck on", "tell the writers to use H2 headings", "approve submission 4".
 
 | Tools | What they do |
 |---|---|
-| `projects`, `start_run`, `control_run`, `fork_run`, `open_dashboard`, `link` | List projects and runs; start, stop, resume and fork runs; open a dashboard in your browser, or get its one-time link. |
+| `projects`, `start_run`, `control_run`, `restart_run`, `fork_run`, `open_dashboard`, `link` | List projects and runs; start, stop, resume, restart (`restart_run`) and fork runs; open a dashboard in your browser, or get its one-time link. |
 | `status`, `report`, `agent_log` | Where a run stands and what is waiting on you (the goal's first line, unfinished tasks, submissions in flight, merges in the last hour, minutes left, the orchestrator's code version); its numbers; what one agent did last. |
 | `wait`, `set_limit` | Block until the run finishes, needs you, pauses an agent or merges (or a timeout in minutes); change a limit of a running run. |
 | `read_board`, `open_asks`, `say` | Read and search the board; list unanswered questions and blockers; post, send a DM or reply as the operator. |
@@ -217,6 +234,7 @@ metrics, so a study compares them across variants like any other.
 
 | Command | What it does |
 |---|---|
+| `swarm restart <run>` | Stop a run and start it again on the code installed now, through the hub; `--reopen` also continues a finished run. |
 | `swarm hub [folders]` | One page for all your projects: browse, start, stop and open their runs. |
 | `swarm mcp` | The operator's controls as an MCP server, for Claude Code and Codex. |
 | `swarm wait <run>` | Block until something happens: `--until finished\|needs-operator\|paused\|merged\|any` (default any), `--timeout <minutes>` (30). `needs-operator` is a question or blocker for you, a submission awaiting your approval, a paused agent, or an orchestrator that is no longer running. |
@@ -293,10 +311,19 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   is waiting for an answer, recent findings and handoffs, and how busy each channel is. An agent
   starting with a cleared memory, in a fresh session or a fork, is given it instead of the history.
 - **Recall.** `swarm recall "<words>"` searches what the swarm already knows: lessons, facts, task
-  results, merged work, review comments and posts (handoffs included), ranked with SQLite FTS5
-  bm25, the best few with where each came from (the plain word-count match is used where SQLite
-  has no FTS5). `session.recall` picks the ranking by name (`bm25`, `keyword`, or a mod's
-  `@mods.recall`: `fn(query, docs) -> the matching docs, best first`, so a mod can rank by embeddings).
+  results, merged work, review comments and posts (handoffs included), the best few with where each
+  came from. `session.recall` picks the ranking by name:
+  `semantic` (default) needs no network and no model: it expands the query and every document with
+  word stems, a small built-in table of related words and character trigrams, and ranks with bm25, so
+  "flaky test" finds "fails under load, passes alone"; `bm25` (SQLite FTS5, the plain word-count
+  match where SQLite has no FTS5) and `keyword` match the words only; `embeddings` ranks by cosine
+  similarity of vectors from `session.embed_command` (a command that reads one text per line on stdin
+  and prints one JSON vector per line; vectors are cached in the memory database per command, so a
+  new command recomputes them; if the command fails or gives vectors of unequal size, recall answers
+  with `semantic` and says so once in #general); or a mod's `@mods.recall`: `fn(query, docs) -> the matching
+  docs, best first`. On the small labelled set in `tests/test_semantic_recall.py` (15 queries in other
+  words than the notes, recall@5) keyword and bm25 find 0.33 and `semantic` 1.00; the set and the
+  word table were written by the same hand, so expect less on your own notes.
 - **Lessons.** `swarm remember "<lesson>" [--about <topic or path>]` stores something a later agent
   should know. A lesson already stored is not stored twice, `limits.max_lessons` caps them (60), and
   recall lists lessons before anything else.
@@ -1034,6 +1061,7 @@ of the run load them again.
 | `@mods.env` | Adds variables to the environment an agent's turn runs in |
 | `@mods.check` | Checks the config when it is loaded, so a mistyped setting of the mod fails then |
 | `@mods.command("name", usage=..., help=..., operator=False)` | A new command, `swarm <name> ...`. It runs in the controller with the arguments as strings. Agents are told about it, unless `operator=True`: then only the operator may run it, through `swarm command`, the API or the MCP server. |
+| `@mods.tool("name", description=...)` | An MCP tool, `fn(run, ...)`: typed by its signature, described by its docstring. A name the swarm already has (`status`, `say`, `wait`, `set_limit`, ...) is replaced in the runs that name the mod; the last mod listed wins, and `mods.tool.get(name, ())` is the swarm's own, to wrap. `swarm wait`, `set`, `link` and `command` call the same tools, so a replacement changes them too. The MCP server offers the tools of the runs the hub knows, loading their mods itself. |
 | `@mods.api` | Add HTTP routes |
 | `mods.secret(pattern)` | A pattern for values that are masked in incidents, logs and exports |
 | `@mods.metrics` | Add numbers to the run's metrics, and so to study comparisons |
@@ -1087,14 +1115,12 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   confines them. It applies to Claude Code and Codex agents, through a hook
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - `swarm plan` proposes a config from one model call and a bounded summary of the workspace; it does not read the files.
-- Mods cannot yet change these: the operator's
-  own commands, and the MCP tools.
+- A mod's replacement of an MCP tool changes `swarm wait`, `set`, `link` and `command`, but not the other operator commands that read the run directly (`swarm status`, `report`, `export`, `read`, `post`, ...).
 
 - A checkpoint still copies the tables that change (agents, tasks, messages, submissions...), so long
   runs with many agents use disk: raise `run.checkpoint_minutes`, set it to 0, or set
   `run.keep_checkpoints` to keep only the newest automatic ones.
 - A reviewer who tries to message a plant's stand-in author gets "no such recipient", which can give the plant away.
-- Recall ranks by matching words, not by meaning.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's
@@ -1107,4 +1133,5 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
   weight in later auctions, and only when `org.use_records` is on.
 - A change judged in parts costs one model call per part and one more for the verdict.
+- Runs the hub drives stop when the hub stops. Restarting the hub does not carry them over; resume them.
 - The hub starts runs from existing configs. It does not create or edit configs, or start studies.
