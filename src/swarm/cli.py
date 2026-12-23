@@ -20,6 +20,8 @@ from pathlib import Path
 from . import cli_memory, cli_plan
 from .cliutil import api, open_run, serve, show, status
 
+RUN_HELP = "a run: its name, project/name, key, data directory or config file"
+
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="swarm")
@@ -51,13 +53,13 @@ def main() -> None:
         ("export", "write the run as JSONL files"),
     ):
         p = sub.add_parser(name, help=text)
-        p.add_argument("target", help="the run's data directory or config file")
+        p.add_argument("target", help=RUN_HELP)
         if name == "export":
             p.add_argument("--out", help="output directory (default: <data dir>/export)")
     p = sub.add_parser("checkpoints", help="the points a run can be forked from")
-    p.add_argument("target", help="the run's data directory or config file")
+    p.add_argument("target", help=RUN_HELP)
     p = sub.add_parser("fork", help="start a new run from a checkpoint of another, optionally changed")
-    p.add_argument("target", help="the run's data directory or config file")
+    p.add_argument("target", help=RUN_HELP)
     p.add_argument("name", help="the new run's name")
     p.add_argument("--at", default="latest", help="checkpoint id (default: the latest)")
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="change the config for the fork")
@@ -74,19 +76,19 @@ def main() -> None:
     p = sub.add_parser(
         "wait", help="block until something happens in a run (the operator's, through the hub)"
     )
-    p.add_argument("run", help="the run's name, project/name, or key")
+    p.add_argument("run", help=RUN_HELP)
     p.add_argument(
         "--until", default="any", choices=["finished", "needs-operator", "paused", "merged", "any"]
     )
     p.add_argument("--timeout", type=float, default=30, metavar="MINUTES")
     p = sub.add_parser("set", help="change a limit of a running run, e.g. limits.max_run_minutes=720")
-    p.add_argument("run")
+    p.add_argument("run", help=RUN_HELP)
     p.add_argument("setting", metavar="KEY=VALUE")
     sub.add_parser("link", help="a one-time dashboard link (one use, 60 seconds)").add_argument(
-        "run", nargs="?", default=""
+        "run", nargs="?", default="", help=RUN_HELP
     )
     p = sub.add_parser("command", help="run a command a mod gives the operator, or list the run's commands")
-    p.add_argument("run", help="the run's name, project/name, or key")
+    p.add_argument("run", help=RUN_HELP)
     p.add_argument("name", nargs="?", default="", help="the command; leave out to list them")
     p.add_argument("args", nargs="*")
     p = sub.add_parser("mods", help="every extension point and what provides it, with these mods loaded")
@@ -106,7 +108,7 @@ def main() -> None:
     p.add_argument("--turns", type=int, default=48, help="the same total turns for every organisation")
     cli_plan.add(sub)
     p = sub.add_parser("judge", help="label a finished run's traces with an LLM judge")
-    p.add_argument("target")
+    p.add_argument("target", help=RUN_HELP)
     p.add_argument("--rubric", default="mast", help="mast, approaches, or a path to a rubric TOML")
     p.add_argument("--harness", default="claude", choices=["claude", "codex"])
     p.add_argument("--model", default="")

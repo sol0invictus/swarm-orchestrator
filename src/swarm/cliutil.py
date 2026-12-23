@@ -65,16 +65,18 @@ def _load(a):
 
 
 def open_run(target: str):
-    """A run's database, given its data directory or its config file."""
-    from .config import load
+    """A run's database, given anything that names a run (see runref)."""
+    from . import runref
     from .db import DB, SchemaError
 
-    path = Path(target)
-    data_dir = path if (path / "swarm.db").exists() else load(path).data_dir
-    if not (data_dir / "swarm.db").exists():
-        sys.exit(f"swarm: no run found at {data_dir}")
+    found = runref.data_dir(target)
+    if not found:
+        try:
+            found = runref.local(target)
+        except ValueError as e:
+            sys.exit(f"swarm: {e}")
     try:
-        return DB(data_dir / "swarm.db"), data_dir
+        return DB(found / "swarm.db"), found
     except SchemaError as e:
         sys.exit(f"swarm: {e}")
 
