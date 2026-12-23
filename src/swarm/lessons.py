@@ -117,7 +117,8 @@ def begin(ctl) -> None:
                 "INSERT INTO lessons(text, about, by, ts, origin, run) VALUES(?,?,?,?,'project',?)",
                 r["text"], r["about"], r["by"], r["ts"], r["run"],
             )  # fmt: skip
-        for f in conn.execute("SELECT * FROM facts").fetchall():
+        facts = conn.execute("SELECT * FROM facts ORDER BY ts DESC LIMIT ?", (cfg.limits.max_facts or -1,))
+        for f in facts.fetchall():
             db.x(
                 "INSERT OR IGNORE INTO facts(key, body, by, ts) VALUES(?,?,?,?)",
                 f["key"], f"{f['body']} (from an earlier run, {f['run']})", f["by"], f["ts"],
@@ -146,9 +147,9 @@ def keep_fact(cfg, who: str, key: str, body: str) -> None:
 
 def learn(cfg, db, text: str, about: str = "") -> None:
     """A lesson the swarm writes itself. One that is a repeat, or does not fit under half the cap, is dropped:
-    the other half stays free for `swarm remember`."""
+    the other half stays free for `swarm remember`. Lessons brought from the project share that half."""
     cap = cfg.limits.max_lessons
-    if cap and db.val("SELECT COUNT(*) FROM lessons WHERE origin='auto'") >= max(cap // 2, 1):
+    if cap and db.val("SELECT COUNT(*) FROM lessons WHERE origin IN ('auto','project')") >= max(cap // 2, 1):
         return
     try:
         remember(cfg, db, "swarm", clip(text, LESSON_CHARS), clip(about, LESSON_CHARS), "auto")

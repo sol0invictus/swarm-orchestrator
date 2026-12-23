@@ -151,6 +151,29 @@ def test_a_new_run_starts_with_what_the_project_kept_and_marks_it(make, tmp_path
     assert not _later_run(cfg, tmp_path, "third").db.q("SELECT * FROM facts")
 
 
+def test_a_full_project_store_leaves_agents_room_and_facts_are_capped(make, tmp_path):
+    cfg, _db, _ = make(HEAD + "[limits]\nmax_lessons = 4\nmax_facts = 2\n" + WORKERS.format(n=1))
+    for n in range(4):
+        lessons.keep(
+            cfg, "INSERT INTO lessons(key, text, about, by, ts, run, origin) VALUES(?,?,?,?,?,?,?)",
+            f"p{n}", f"p{n}", "", "w1", n, "t", "agent",
+        )  # fmt: skip
+    for n in range(3):
+        lessons.keep(
+            cfg, "INSERT INTO facts(key, body, by, ts, run) VALUES(?,?,?,?,?)", f"k{n}", "b", "w1", n, "t"
+        )
+    second = _later_run(cfg, tmp_path, "second")
+    assert second.db.val("SELECT COUNT(*) FROM lessons") == 2
+    assert {r["key"] for r in second.db.q("SELECT key FROM facts")} == {"k1", "k2"}
+    for n in range(5):
+        lessons.learn(cfg, second.db, f"auto {n}")
+    assert texts(second.db) == []
+    lessons.remember(cfg, second.db, "w1", "mine one")
+    lessons.remember(cfg, second.db, "w1", "mine two")
+    with pytest.raises(memory.RecallError):
+        lessons.remember(cfg, second.db, "w1", "mine three")
+
+
 def test_a_lesson_no_run_showed_is_dropped_after_lesson_runs(make, tmp_path):
     cfg, db, _ = make(HEAD + "[limits]\nlesson_runs = 2\n" + WORKERS.format(n=2))
     lessons.remember(cfg, db, "w1", "used one", "a.py")

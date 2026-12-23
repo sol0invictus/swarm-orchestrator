@@ -303,7 +303,7 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   by the operator, at preflight or on a conflict) is stored as a lesson about the files it touched,
   with the reviewer's or gate's own words. A task that merges after a rejection stores one more: what
   was said when it was rejected, what the merged attempt was called, and the approving reviewer's
-  comment. No model is called. They may fill at most half of `limits.max_lessons`, so `swarm remember` always has room, and a
+  comment. No model is called. With the ones brought from the project they may fill at most half of `limits.max_lessons`, so `swarm remember` always has room, and a
   repeat, or one beyond that half, is dropped.
 - **Lessons at the right moment.** `swarm claim` and `swarm submit` print "3 lessons about
   src/x.py: ..." for the lessons that name the files the task text mentions or the submission
