@@ -214,6 +214,8 @@ metrics, so a study compares them across variants like any other.
 | `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
+| `swarm bench make <dir>` | Write the [benchmark](#benchmark): three tasks, each a workspace, a hidden evaluation and a study of four organisations (`--seed`, `--repeats`, `--model`, `--harness`, `--budget-usd`, `--turns`). |
+| `swarm bench report <dir>` | Compare the finished runs of the benchmark's studies: `report.html` and `summary.json` in `<dir>`. |
 | `swarm judge <run>` | Label a finished run with an LLM judge (failure modes, or approaches). |
 | `swarm command <run> [name] [args]` | Runs a command a mod gives the operator (`@mods.command(..., operator=True)`) in a run that is being served; without a name it lists the run's mod commands. The same commands are in the API (`/api/commands`) and the MCP tools `operator_commands` and `run_command`. |
 | `swarm mods [files]` | Every extension point, and what provides it with these [mods](#mods) loaded. |
@@ -672,6 +674,43 @@ Output in `.swarm/studies/<name>/`: `report.html` (mean ± sd of every metric pe
 score, merges, tokens and activity over time with one line per run), `summary.json`, `runs.csv`,
 and one folder per run with its own database, report and logs. Interrupted studies resume: finished
 runs are skipped. See `examples/study.toml` for more variants.
+
+## Benchmark
+
+Does a swarm beat one agent, and which organisation wins? `swarm bench make <dir>` writes three tasks
+of different kinds, each with about 12 parts, a few of which wait for others. The same `--seed` gives
+the same tasks.
+
+| Task | Workspace | Hidden score (0 to 1) |
+|---|---|---|
+| `code` | `stringkit.py`, stubs of 12 functions (two use others) | share of seeded test cases that pass |
+| `document` | `notes/`, ten field notes with facts and a rumour not to repeat | 60% required facts present, 20% no invented numbers, 20% structure (headings, index links, a totals page computed from three sections) |
+| `data` | `raw/`, ten messy CSV files and `FORMAT.md` | share of the 12 outputs (ten cleaned files, `summary.json`, `products.csv`) that equal the known answers |
+
+Under `<dir>/<task>/` you get `repo/` (what agents see), `eval/` (the hidden evaluation and its answers),
+`reference/` (a full solution; both outside the repo, never mentioned to agents), `tasks.jsonl`,
+`swarm.toml` and `study.toml`. The evaluation is the config's `[eval] command`, so every run records
+its score over time. The study compares four organisations on the same total: `--turns` turns and
+`--budget-usd` dollars, split evenly over the agents (`--repeats` runs each, one model).
+
+| Organisation | Agents |
+|---|---|
+| `solo` | one worker |
+| `flat` | 4 workers, open claim, one peer review per submission |
+| `hierarchy` | a lead and 3 workers; the lead assigns and reviews |
+| `flat-no-board` | as `flat`, with the message board off |
+
+```bash
+uv run swarm bench make /tmp/bench --repeats 3 --model sonnet --budget-usd 8
+uv run swarm study run /tmp/bench/code/study.toml     # then document, data
+uv run swarm bench report /tmp/bench                  # report.html and summary.json
+```
+
+The report gives, per task and organisation, the mean and spread of the hidden score, cost, wall time,
+score per dollar, merges and rejections, with `solo` as the baseline. A difference from solo is only
+called one when it is larger than the spread of the two cells; with few repeats the spread is wide and
+the report says so. It shows how these organisations did on these tasks with this model, not that one is
+better in general. `swarm bench make` never starts a run.
 
 ## What is recorded
 
