@@ -168,7 +168,8 @@ def compute(db: DB) -> dict:
     by_reason: dict[str, int] = {}
     for s in rejected:
         by_reason[s["reason"] or "other"] = by_reason.get(s["reason"] or "other", 0) + 1
-    tokens = sum(a["tokens_in"] + a["tokens_out"] for a in agents)
+    totals = db.totals()
+    tokens = totals["tokens"]
 
     agent_msgs = [m for m in msgs if m["author"] in lane_of]
     public = [m for m in agent_msgs if not m["channel"].startswith("dm:")]
@@ -216,12 +217,13 @@ def compute(db: DB) -> dict:
         "duration_minutes": (end - started) / 60,
         "finish_reason": db.meta("finish_reason", ""),
         "code_version": db.meta("code_version", ""),
-        "agents": len(agents),
+        "agents": totals["agents"],
+        "agents_active": totals["active"],
         "turns": len(turns),
         "turn_failure_rate": _share(sum(1 for t in turns if not t["ok"]), len(turns)),
-        "tokens_in": sum(a["tokens_in"] for a in agents),
-        "tokens_out": sum(a["tokens_out"] for a in agents),
-        "usd": sum(a["usd"] for a in agents),
+        "tokens_in": totals["tokens_in"],
+        "tokens_out": totals["tokens_out"],
+        "usd": totals["usd"],
         "compactions": sum(t["compactions"] or 0 for t in turns),
         "tool_time_share": _share(sum(t["tool_seconds"] or 0 for t in turns), turn_seconds),
         "busy_share": statistics.fmean(s["running"] / s["agents"] for s in samples if s["agents"])

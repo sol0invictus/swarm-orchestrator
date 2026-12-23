@@ -255,7 +255,8 @@ def status(run: str) -> dict:
             {k: x[k] for k in ("id", "agent", "status")} for x in s["submissions"] if x["status"] not in FINAL
         ],
         "merged_last_hour": sum(1 for x in s["submissions"] if x["status"] == "merged" and x["finished"] > now - 3600),
-        "tokens": summary["tokens"], "usd": round(summary["usd"], 2), "eval": s["eval"] and s["eval"]["score"],
+        "agents_active": f"{s['totals']['active']} of {s['totals']['agents']}",
+        "turns": s["totals"]["turns"], "tokens": s["totals"]["tokens"], "usd": round(s["totals"]["usd"], 2), "eval": s["eval"] and s["eval"]["score"],
         "tasks": s["task_counts"], "submissions": s["sub_counts"],
         "agents": agents if len(agents) <= 40 else f"{len(agents)} agents; ask about one by name",
         "channels": [c["name"] for c in s["channels"] if not c["name"].startswith("dm:")],

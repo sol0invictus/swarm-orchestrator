@@ -209,7 +209,7 @@ metrics, so a study compares them across variants like any other.
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
 | `swarm run <config>` | Run headless until the swarm is finished, then write `metrics.json` and `report.html`. |
-| `swarm status <run>` | Summary of a run, live or finished. `<run>` is its data directory or config. |
+| `swarm status <run>` | Summary of a run, live or finished. `<run>` is its data directory or config. Agents, turns, tokens and dollars cover every agent that ever ran, those who left included; the dashboard header reads "5 of 8 agents active", and its Agents tab lists departed agents, marked `left`, with why they left. |
 | `swarm report <run>` | Rebuild `metrics.json` and `report.html`. |
 | `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
