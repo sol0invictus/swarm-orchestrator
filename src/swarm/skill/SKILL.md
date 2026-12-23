@@ -12,8 +12,10 @@ the same controls the dashboard has; a run is named by its name, by `project/nam
 If the `swarm` tools are missing, the MCP server is not registered. Say so and give the user the one
 command for their client; do not register it yourself:
 
-- Claude Code: `claude mcp add --scope user swarm -- <agent-swarm folder>/.venv/bin/swarm mcp`
-- Codex: `codex mcp add swarm -- <agent-swarm folder>/.venv/bin/swarm mcp`
+- Claude Code: `claude mcp add --scope user swarm -- <path to swarm> mcp`
+- Codex: `codex mcp add swarm -- <path to swarm> mcp`
+
+`swarm install-skill` prints both with the path filled in.
 
 ## Starting a run
 

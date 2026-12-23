@@ -151,13 +151,18 @@ agents stuck on", "tell the writers to use H2 headings", "approve submission 4".
 - Tools answer when asked. Nothing interrupts your session when an agent raises a blocker: ask for the
   status, or keep the dashboard open.
 
-`skills/swarm` is a skill for both clients that teaches them the workflow: writing a config, confirming
-before agents start spending, and what to bring to you. Install it by linking the folder:
+The package ships a skill for both clients that teaches them the workflow: writing a config, confirming
+before agents start spending, and what to bring to you. Install it with:
 
 ```bash
-ln -s /path/to/agent-swarm/skills/swarm ~/.claude/skills/swarm     # Claude Code: /swarm
-ln -s /path/to/agent-swarm/skills/swarm ~/.codex/skills/swarm      # Codex: $swarm
+swarm install-skill          # copies it to ~/.claude/skills/swarm (/swarm) and ~/.codex/skills/swarm ($swarm)
 ```
+
+It installs for each client whose folder exists in your home directory, replaces an earlier install,
+and prints the two commands above that register the MCP server; it does not register it for you.
+`--link` links to the installed package instead of copying, so a checkout's edits show at once, and
+`--dir <folder>` names a skills folder of your own. After upgrading agent-swarm, run it again (a link
+needs no rerun).
 
 ## Organizations
 
@@ -268,6 +273,7 @@ metrics, so a study compares them across variants like any other.
 | `swarm release <id>` | An agent gives its task back, open for anyone again; whoever assigned it is told. |
 | `swarm spawn <name> --goal "<goal>"` | An agent starts a run of its own, where `[spawn] who` lets it ([Runs that start runs](#runs-that-start-runs)). `--task`, `--agents <template>=<n>`, `--minutes`, `--usd`. |
 | `swarm runs` | The runs related to this one (parent, children, siblings), with their state and branch. |
+| `swarm install-skill` | Install the swarm skill for Claude Code and Codex (`--link`, `--dir <folder>`). |
 | `swarm tell <run> "<text>"` | An agent leaves a message on a related run's board. |
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
