@@ -59,6 +59,8 @@ class Merge:
     judge_kind: str = "model"  # who reads the change against `judge`: a named mods.judge; built in: model
     judge_harness: str = "claude"  # claude | codex
     judge_model: str = ""
+    judge_part_chars: int = 30000  # a change longer than this is judged in parts
+    judge_max_parts: int = 8  # the most parts read; the rest are left unread and it is reported
     checks: list[str] = field(default_factory=list)  # further gate checks, by name, that mods provide
     # The gate steps in order, by name: tests, judge, score and the mods' checks. Empty = tests, then
     # `checks`, then judge, then score. A step whose setting is empty passes.
@@ -457,6 +459,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     if built["merge"].judge_harness not in ("claude", "codex"):
         raise ConfigError("[merge] judge_harness must be claude or codex")
     choice(mods.judge, built["merge"].judge_kind, "[merge] ")
+    if built["merge"].judge_part_chars < 1 or built["merge"].judge_max_parts < 1:
+        raise ConfigError("[merge] judge_part_chars and judge_max_parts must be 1 or more")
     choice(mods.notify, built["notify"].policy, "[notify] ")
     run.repo = str((base / run.repo).resolve())
     raw.setdefault("run", {})["repo"] = run.repo  # the manifest records the resolved path

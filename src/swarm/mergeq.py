@@ -15,7 +15,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import board, judge, mods, org, preflight, sandbox
+from . import board, mods, org, preflight, sandbox
 from .config import Config
 from .db import DB
 from .metrics import scores
@@ -105,22 +105,6 @@ async def tests_step(mq: "MergeQueue", start: str, subs: list[dict]) -> str:
         return ""
     rc, out = await mq._run(command)
     return f"`{command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}" if rc else ""
-
-
-@mods.judge("model", how="one headless model call (merge.judge_harness, merge.judge_model) reads the change")
-def model_judge(ctl, diff: str, criteria: str, subs: list[dict]) -> tuple[bool, str]:
-    m = ctl.cfg.merge
-    prompt = (
-        "You are the acceptance gate of a project. Decide whether the change below may be merged.\n\n"
-        f"The project's goal:\n{ctl.cfg.run.goal}\n\nAcceptance criteria:\n{criteria}\n\n"
-        f"The change: {'; '.join(s['title'] for s in subs)}\n\n{diff[:30000]}\n\n"
-        'Answer with JSON only: {"accept": true or false, "feedback": "<one or two sentences>"}'
-    )
-    try:
-        verdict = judge.ask(m.judge_harness, m.judge_model, prompt)
-    except (ValueError, OSError, subprocess.TimeoutExpired) as e:
-        return False, f"the judge could not be run ({e}); submit again"
-    return verdict.get("accept") is True, verdict.get("feedback", "")
 
 
 @mods.gate("judge")
@@ -259,14 +243,20 @@ class MergeQueue:
             f'or `swarm reject {sid} "<what is wrong>"`.',
         )  # fmt: skip
 
+    def _stand_in(self) -> str:
+        """A name that looks like the next agent of a template in use, and belongs to nobody: it is not
+        in the agent list, so no real agent is blamed for a plant and none can be messaged about it."""
+        template = self.rng.choice(sorted({r["template"] for r in self.db.q("SELECT template FROM agents")}))
+        have = self.db.val("SELECT COUNT(*) FROM agents WHERE template=?", template)
+        return self.cfg.expand(template, have + 1, 1)[0].name
+
     def _plant(self) -> None:
-        """Send a change that is known to be bad to review, under the name of an agent picked at
-        random, to see whether the reviewers catch it. It can never be merged, and nobody is told
-        that it was a plant. A patch that no longer applies is skipped."""
+        """Send a change that is known to be bad to review, under the name of a stand-in author, to see
+        whether the reviewers catch it. It can never be merged, and nobody is told that it was a plant.
+        A patch that no longer applies is skipped."""
         cfg, repo = self.cfg, self.cfg.run.repo
-        authors = [r["name"] for r in self.db.q("SELECT name FROM agents WHERE hold='' ORDER BY name")]
         patch = self.rng.choice(sorted(Path(cfg.merge.plants).glob("*.patch")))
-        author, title, tmp = self.rng.choice(authors), patch.stem.replace("-", " "), cfg.data_dir / "plant"
+        author, title, tmp = self._stand_in(), patch.stem.replace("-", " "), cfg.data_dir / "plant"
         reviewers = self._reviewers(author)
         try:
             git(repo, "worktree", "add", "--detach", str(tmp), cfg.integration_branch)
