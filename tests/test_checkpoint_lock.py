@@ -108,3 +108,9 @@ def test_hold_waits_for_a_prober_that_lets_go_and_probing_never_blocks_it(tmp_pa
     release.start()
     lock.hold(tmp_path).close()
     release.join()
+
+
+def test_a_run_starts_with_no_git_on_the_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert "+" not in live.code_version()
+    lock.hold(tmp_path).close()
