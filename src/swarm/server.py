@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, console, guard, live, memory, metrics, mods, org, protocols, upkeep
+from . import board, console, guard, lessons, live, memory, metrics, mods, org, protocols, upkeep
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -197,7 +197,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         text = str(body.get("text") or "")
         if cap and len(text) > cap:
             raise memory.RecallError(f"a lesson is at most {cap} chars; this one is {len(text)}")
-        lesson, new = memory.remember(db, me, text, str(body.get("about") or ""), cfg.limits.max_lessons)
+        lesson, new = lessons.remember(cfg, db, me, text, str(body.get("about") or ""))
         return {"id": lesson, "new": new}
 
     @app.get("/api/digest", response_class=PlainTextResponse)
@@ -214,6 +214,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     def set_fact(body: dict = Body(...), me: str = Depends(on_board)):
         cap = 0 if me == "human" else cfg.limits.max_post_chars
         board.set_fact(db, me, body["key"], str(body.get("body") or ""), cfg.limits.max_facts, cap)
+        lessons.keep_fact(cfg, me, body["key"], str(body.get("body") or ""))
         return {"ok": True}
 
     @app.get("/api/records")
@@ -290,7 +291,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
             task_id,
         )[1]:
             db.emit("task_claimed", task=db.one("SELECT * FROM tasks WHERE id=?", task_id))
-            return {"ok": True}
+            return {"ok": True, "lessons": lessons.claim_note(cfg, db, task_id)}
         raise SwarmError(f"task {task_id} is {t['status']} (owner: {t['owner'] or 'none'})")
 
     @app.post("/api/tasks/{task_id}/assign")
@@ -446,7 +447,8 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if me == "human":
             raise SwarmError("only agents submit branches")
         title = ctl.may("submit", me, title=body.get("title", ""))["title"]
-        return mq.submit(me, title, int(body.get("task") or 0), str(body.get("ref") or ""))
+        got = mq.submit(me, title, int(body.get("task") or 0), str(body.get("ref") or ""))
+        return {**got, "lessons": lessons.submit_note(cfg, db, got["id"])}
 
     @app.post("/api/submissions/{sub_id}/withdraw")
     def withdraw(sub_id: int, me: str = Depends(who)):
@@ -480,7 +482,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
 
     @app.get("/api/submissions/{sub_id}/diff", response_class=PlainTextResponse)
     def diff(sub_id: int, _: str = Depends(who)):
-        return mq.diff(sub_id)
+        return "\n".join(x for x in (mq.diff(sub_id), lessons.review_note(cfg, db, sub_id)) if x)
 
     @app.post("/api/submissions/{sub_id}/{action}")
     def review(sub_id: int, action: str, body: dict = Body(default={}), me: str = Depends(who)):

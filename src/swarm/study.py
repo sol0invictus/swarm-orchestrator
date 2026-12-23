@@ -82,7 +82,12 @@ def run_cell(study: Study, cell: Cell) -> str:
     if (cell.dir / "metrics.json").exists():
         return "already done"
     cell.dir.mkdir(parents=True, exist_ok=True)
-    overrides = {**cell.overrides, "run.name": f"{study.name}-{cell.name}", "run.port": _free_port()}
+    overrides = {
+        "run.memory": "run",
+        **cell.overrides,
+        "run.name": f"{study.name}-{cell.name}",
+        "run.port": _free_port(),
+    }
     if study.clone_repo:
         base = load(study.base, cell.overrides)
         repo = cell.dir / "repo"

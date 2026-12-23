@@ -74,6 +74,7 @@ BUILT_IN = (
     "controller",
     "upkeep",
     "memory",
+    "lessons",
     "mergeq",
 )  # modules that register parts
 EVENTS = {

@@ -17,24 +17,28 @@ class RecallError(ValueError):
     pass
 
 
-def _norm(text: str) -> str:
+def norm(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-def remember(db: DB, who: str, text: str, about: str = "", cap: int = 0) -> tuple[int, bool]:
+def remember(
+    db: DB, who: str, text: str, about: str = "", cap: int = 0, origin: str = "agent"
+) -> tuple[int, bool]:
     """Store a durable lesson. A lesson already stored (same words) is not stored twice.
     Returns (its id, whether it is new)."""
     text = text.strip()
     if not text:
         raise RecallError("say what the lesson is")
     for row in db.q("SELECT id, text FROM lessons"):
-        if _norm(row["text"]) == _norm(text):
+        if norm(row["text"]) == norm(text):
             return row["id"], False
     if cap and db.val("SELECT COUNT(*) FROM lessons") >= cap:
         raise RecallError(f"there are already {cap} lessons; `swarm recall` finds one that this extends")
-    return db.x(
-        "INSERT INTO lessons(text, about, by, ts) VALUES(?,?,?,?)", text, about.strip(), who, time.time()
-    )[0], True
+    new = db.x(
+        "INSERT INTO lessons(text, about, by, ts, origin) VALUES(?,?,?,?,?)",
+        text, about.strip(), who, time.time(), origin,
+    )  # fmt: skip
+    return new[0], True
 
 
 def documents(db: DB, readable) -> tuple[list[dict], list[dict]]:
@@ -154,6 +158,14 @@ def task_memory(ctl, spec, row) -> str:
             skip=f"#{t['id']}",
         )
         if hits:
+            from . import lessons
+
+            lessons.show(
+                ctl.cfg,
+                ctl.db,
+                t["id"],
+                [{"id": int(h["ref"].split()[1]), "text": h["text"]} for h in hits if h["what"] == "lesson"],
+            )
             lines = "\n".join(f"  [{h['what']}, {h['ref']}] {h['text'][:300]}" for h in hits)
             out.append(ctl.text("memory", task=f"#{t['id']} {t['title']}", hits=lines))
     return "\n".join(x for x in out if x)

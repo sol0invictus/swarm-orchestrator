@@ -8,7 +8,7 @@ import subprocess
 import time
 from typing import TYPE_CHECKING
 
-from . import sandbox
+from . import lessons, sandbox
 
 if TYPE_CHECKING:
     from .mergeq import MergeQueue
@@ -16,10 +16,11 @@ if TYPE_CHECKING:
 
 def check(mq: "MergeQueue", sha: str) -> None:
     """Refuse the submit (a SwarmError) on a conflict or a failing `merge.preflight`."""
-    from .mergeq import tail
+    from .mergeq import git, tail
 
     cfg = mq.cfg
     integ = cfg.integration_branch
+    changed = git(cfg.run.repo, "diff", "--name-only", f"{integ}...{sha}", check=False)
     r = subprocess.run(
         ["git", "-C", cfg.run.repo, "merge-tree", "--write-tree", "--name-only", integ, sha],
         capture_output=True, text=True, check=False,
@@ -30,6 +31,7 @@ def check(mq: "MergeQueue", sha: str) -> None:
             mq,
             f"Merge conflict with {integ} in: {', '.join(files) or r.stderr.strip()}. "
             f"Run `git merge {integ}`, resolve the conflicts, commit, and submit again.",
+            changed,
         )
     command = cfg.merge.preflight
     if not command:
@@ -43,7 +45,7 @@ def check(mq: "MergeQueue", sha: str) -> None:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if rc:
-        refuse(mq, f"`{command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}")
+        refuse(mq, f"`{command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}", changed)
 
 
 def run(mq: "MergeQueue", command: str, cwd) -> tuple[int, str]:
@@ -67,9 +69,11 @@ def run(mq: "MergeQueue", command: str, cwd) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
-def refuse(mq: "MergeQueue", why: str) -> None:
-    """A submit that never reached a reviewer: counted apart from rejections."""
+def refuse(mq: "MergeQueue", why: str, files: str = "") -> None:
+    """A submit that never reached a reviewer: counted apart from rejections. Its reason is kept as a lesson."""
     from .mergeq import SwarmError
+
+    lessons.learn(mq.cfg, mq.db, f"A submit was refused before review: {why}", files)
 
     mq.db.set_meta("preflight_refused", str(int(mq.db.meta("preflight_refused", "0")) + 1))
     raise SwarmError(f"Not submitted: {why}")
