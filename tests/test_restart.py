@@ -10,7 +10,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from conftest import free_port
+from conftest import free_port, wait_for
 
 from swarm import mcp_server as m
 from swarm.db import DB, SCHEMA_VERSION, SchemaError
@@ -91,14 +91,6 @@ def hub_home(tmp_path, monkeypatch):
         proc.wait(30)
 
 
-def until(check, why: str, seconds: float = 60):
-    deadline = time.time() + seconds
-    while not (found := check()):
-        assert time.time() < deadline, why
-        time.sleep(0.1)
-    return found
-
-
 def test_restart_moves_one_run_onto_new_processes_and_leaves_others_alone(tmp_path, hub_home):
     project = tmp_path / "essays"
     project.mkdir()
@@ -131,12 +123,12 @@ def test_restart_moves_one_run_onto_new_processes_and_leaves_others_alone(tmp_pa
 
     m.start_run(str(project), "live.toml", name="live")
     m.start_run(str(project), "done.toml", name="done")
-    until(lambda: turns("w") == 1, "the live run's agent did not start its turn")
-    until(lambda: run("done")["state"] == "finished", "the other run did not finish")
+    wait_for(lambda: turns("w") == 1)
+    wait_for(lambda: run("done")["state"] == "finished")
     live_url, done_url = served_at("live"), served_at("done")
 
     assert m.restart_run("live") == "live: restarted"
-    until(lambda: turns("w") == 2, "the agent did not take up its work after the restart")
+    wait_for(lambda: turns("w") == 2)
     assert run("live")["state"] == "running"
     assert (
         served_at("done") == done_url and run("done")["state"] == "finished"
