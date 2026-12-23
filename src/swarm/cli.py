@@ -168,11 +168,13 @@ def main() -> None:
     sub.add_parser("decisions", help="group decisions: open ones, and what was settled")
     p = sub.add_parser("propose", help="put a choice to the group")
     p.add_argument("question")
-    p.add_argument("--option", action="append", required=True, help="give it once per option")
+    p.add_argument("--option", action="append", default=[], help="give it once per option")
+    p.add_argument("--open", action="store_true", help="voters may add options in the first round")
     p.add_argument("--rounds", type=int, default=0)
     p = sub.add_parser("vote", help="vote in a group decision")
     p.add_argument("id", type=int)
-    p.add_argument("choice", type=int, help="the option's number")
+    p.add_argument("choice", type=int, nargs="?", default=0, help="the option's number")
+    p.add_argument("--add", default="", help="in the first round of an open decision: an option of your own")
     p.add_argument("--why", default="", help="your reason; the others see it in the next round")
     sub.add_parser("org", help="who reports to whom")
     sub.add_parser("report-to", help="choose your manager (or none)").add_argument("boss")
@@ -382,7 +384,9 @@ def main() -> None:
             print(
                 f"{r['name']} ({r['status']}): {r['turns']} turns, {r['merged']} merged, {r['rejected']} rejected, "
                 f"{r['tasks_done']} tasks done, {r['reviews']} reviews ({r['bad_approvals']} bad approvals), "
-                f"{r['asks_answered']} asks answered, score {r['score']:.2f}"
+                f"{r['asks_answered']} asks answered, "
+                + (f"used {r['bid_ratio']:.1f}x the turns it bid, " if r["bid_ratio"] is not None else "")
+                + f"score {r['score']:.2f}"
             )
         if not rows:
             print(f"(no agent {a.agent})")
@@ -429,10 +433,14 @@ def main() -> None:
         api("POST", f"/api/tasks/{a.id}/bid", {"turns": a.turns, "why": a.why})
         print(f"task {a.id}: you bid {a.turns} turn(s); you will be told if you win it")
     elif a.cmd == "propose":
-        r = api("POST", "/api/decisions", {"question": a.question, "options": a.option, "rounds": a.rounds})
+        r = api(
+            "POST",
+            "/api/decisions",
+            {"question": a.question, "options": a.option, "rounds": a.rounds, "open": a.open},
+        )
         print(f"opened decision {r['id']}; the voters have been asked. Cast your own vote too.")
     elif a.cmd == "vote":
-        r = api("POST", f"/api/decisions/{a.id}/vote", {"choice": a.choice, "why": a.why})
+        r = api("POST", f"/api/decisions/{a.id}/vote", {"choice": a.choice, "why": a.why, "add": a.add})
         print(
             f"decision {a.id}: your vote is in" + (" and it is settled" if r["status"] == "decided" else "")
         )

@@ -145,6 +145,7 @@ class Lifecycle:
             now, name,
         )  # fmt: skip
         db.x("DELETE FROM inbox WHERE agent=?", name)
+        protocols.recount(db)
         db.x("DELETE FROM bids WHERE agent=? AND task IN (SELECT id FROM tasks WHERE status='open')", name)
         if name in self.procs:
             kill(self.procs[name])
