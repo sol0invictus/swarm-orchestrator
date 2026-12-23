@@ -1066,8 +1066,6 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
   automatic ones.
 - A reviewer who tries to message a plant's stand-in author gets "no such recipient", which can give the plant away.
-- Recall ranks by matching words, not by meaning.
->>>>>>> swarm/round2/main
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's
