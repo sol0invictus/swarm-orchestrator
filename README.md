@@ -73,6 +73,17 @@ Open the printed link. The page lists your projects with their runs, spend and b
 project to start a run from one of its configs, stop or resume a run, read a run's or a study's report,
 or open a run's dashboard. Inside a dashboard, the header switches between projects and runs.
 
+The project page also writes the project's files. "New config" makes a `*.toml` from a starter, from text
+you paste, or from a goal (the planner of `swarm plan` writes it: one model call, only when you give a
+goal); "Edit config" and a study's "Edit" change a file. Every file is checked before it is written (valid
+TOML, a config that loads, a study whose base exists) and a bad one is refused with the reason, leaving the
+old file as it was. A study's "Start" runs `swarm study run` as a process of its own, with its output in
+`.swarm/studies/<name>/study.log`; its runs appear in the list and its report appears when it ends. It
+is in a session of its own and goes on if the hub stops; its pid is in `study.pid` there, so a study that
+is running is not started a second time, also by a hub that was started later. The API:
+`GET` and `POST /api/hub/projects/<project>/files/<file>` (body `text`; `new: true` to create; `goal`,
+`harness`, `model` to plan) and `POST /api/hub/studies` (`project`, `file`).
+
 A run that the hub did not start is opened for viewing only: the hub writes nothing to it and starts
 none of its agents, so you can look at a run that `swarm serve` or a study is driving. "Resume" takes
 over a stopped run; "Reopen" lets a finished one continue, also one the hub itself ran to the end (the MCP `control_run` with `resume` does the same). The hub passes each run's dashboard and API on at `/r/<key>` on its own port, so one port opens every run.
@@ -810,6 +821,7 @@ Each of these is a config key, so each can be a study variant.
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
 | How strict should the gate be | `merge.preflight` (refuses a submit before review), `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
+| Should a test that fails and passes alone block a merge | `merge.rerun_failed`, `merge.rerun_command`, `merge.failed_kind`: when `test_command` fails, only the failed tests are run again, alone, once. If they pass the change merges and a `flaky` incident names them; otherwise it is rejected as before. `rerun_command` is a template with `{failed}` (the names, shell-quoted), e.g. `scripts/check {failed}`. No names read from the output means no rerun. The names come from a named `@mods.failed_kind`; built in: `pytest` |
 | Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`). A change longer than `merge.judge_part_chars` (30000) is read in parts of whole files, one call each, then one call draws the verdict over the part verdicts. At most `merge.judge_max_parts` (8) parts are read; when the cap is hit the unread parts are named in the verdict and in `#merges` |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
@@ -1073,6 +1085,7 @@ of the run load them again.
 | `@mods.notify("name")` | Which messages are pushed to an agent | `notify.policy` |
 | `@mods.sandbox("name")` | How a turn's command is isolated | `sandbox.kind` |
 | `@mods.judge("name", how=...)` | Who reads a change against the acceptance criteria: `fn(ctl, diff, criteria, subs) -> (accept, why)`; built in: `model` | `merge.judge_kind` |
+| `@mods.failed_kind("name")` | How the failed tests are read from a failing gate command's output, to rerun them: `fn(output) -> [names]`; built in: `pytest` (the `FAILED <id>` lines) | `merge.failed_kind` |
 | `@mods.recall("name", how=...)` | How recall ranks what the swarm knows: `fn(query, docs) -> docs` | `session.recall` |
 | `@mods.gate("name")` | A step of the merge gate. Built in: `tests`, `judge`, `score` | `merge.checks` (added after the tests), `merge.steps` (the whole order) |
 | `@mods.hire("name", vote=...)` | Who may add agents under themselves | `org.hire` |
@@ -1172,4 +1185,3 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   weight in later auctions, and only when `org.use_records` is on.
 - A change judged in parts costs one model call per part and one more for the verdict.
 - Runs the hub drives stop when the hub stops. Restarting the hub does not carry them over; resume them.
-- The hub starts runs from existing configs. It does not create or edit configs, or start studies.

@@ -192,7 +192,8 @@ def test_votes_can_hire_and_an_exhausted_agent_gets_a_successor(make):
             )
         )
         asked = call("w2", "POST", "/api/hire", {"template": "w"})[1]["decision"]
-        for voter in ("w2", "w3"):
+        # every voter votes, the successor too: the vote otherwise waits for it to use up its own turn
+        for voter in ("w2", "w3", "w4"):
             call(voter, "POST", f"/api/decisions/{asked}/vote", {"choice": 1})
         wait_for(lambda: db.agent("w4") and db.agent("w5"))
     # w1 ran its one turn with a task in hand, so a new agent took over its task and notes. The vote hired the other.
