@@ -14,6 +14,7 @@ from . import (
     auth,
     board,
     change,
+    closing,
     console,
     family,
     gitview,
@@ -332,7 +333,9 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if task["status"] == "done" and (me.operator or me.name == task["owner"]):
             return {"ok": True, "already": True}  # a retry: closing twice is closing once
         result = ctl.may("done", me.name, task=task, result=result)["result"]
-        if not me.operator and (why := mq.holds_task(task_id)):
+        if not me.operator and (
+            why := mq.holds_task(task_id) or (closing.unmerged(mq, task) if task["owner"] == me.name else "")
+        ):
             raise SwarmError(why)
         if not board.close_task(db, task_id, me.name, result):
             raise SwarmError(

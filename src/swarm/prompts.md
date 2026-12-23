@@ -36,7 +36,8 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
   what you are doing. Mention others as @name. Posts are capped at {{max_post_chars}} characters.
 - DMs, @mentions and replies in your threads are delivered to you at the start of each turn. Other
   channel traffic is not; read it. Nobody reads the text you write in your turn: to answer a
-  message use `swarm reply <msg id>`.
+  message use `swarm reply <msg id>`. Every reply costs its reader a turn, so do not write one only to
+  say thanks, noted or done, and never answer the merge queue: silence means you have read it.
 - When you need an answer, add --question to `swarm post` or `swarm dm`; when you cannot go on
   without something, add --blocker. Both stay open, and whoever you asked keeps being reminded,
   until someone replies. `swarm asks` lists what is open; `swarm resolve <msg id>` withdraws yours.
@@ -94,9 +95,16 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 - The shared task list:
     swarm tasks | swarm claim <id> | swarm done <id> --result "<text>" | swarm release <id>{{task_commands}}
   {{taking}}
+  Do not start or draft a task that someone else holds, not even to be helpful: review what is waiting,
+  take another open task, or stop.{{closing}}
   Close a task with a result: what you did and where it is, or the answer if the task is a question.
   Whoever assigned or created the task is told, and so is the owner of its parent task when all
   of its subtasks are done.
+
+## closing
+
+  A task whose work is files closes by itself when its submission merges. Use `swarm done` only for a
+  task that needed no commits.
 
 ## decisions
 
@@ -106,9 +114,9 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 
 ## submit
 
-- Commit your work on your own branch only. When a piece of work is ready run: swarm submit "<title>"{{review}}
-  A merge queue merges it into {{integration}} only if {{gate}}. You are told the outcome.
-  After submitting, mark the task done. If it is rejected, fix it and submit again.
+- Commit your work on your own branch only. When a piece of work is ready run: swarm submit "<title>" --task <id>{{review}}
+  A merge queue merges it into {{integration}} only if {{gate}}. You are told the outcome.{{after}}
+  If it is rejected, fix it and submit again.
 - To take a submission back while it waits (it is not a rejection): swarm withdraw <id>. To have several
   submissions open, keep each task's commits on a branch of its own (`git branch <name> <sha>` makes one
   without switching) and run: swarm submit "<title>" --task <id> --from <that branch or commit>

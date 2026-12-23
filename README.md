@@ -274,6 +274,7 @@ metrics, so a study compares them across variants like any other.
 | `swarm report <run>` | Rebuild `metrics.json` and `report.html`. |
 | `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
 | `swarm memory list\|forget <id>\|export\|import <file>` | What the project's runs remember (`<project>/.swarm/memory.db`; `--project` names the folder): lessons, best first, with how often each was shown and merged first time. `import` refuses a malformed file as a whole and names the bad line. `list`, `export` and `forget` on a folder with no memory say so and create none. |
+| `swarm learn [show [config]\|record <run>\|undo <id>\|reset]` | What the project's runs changed about its next ones: outcomes, changes on trial, kept or taken back, and the next one it would try. `record` adds a finished run that was not measured. |
 | `swarm release <id>` | An agent gives its task back, open for anyone again; whoever assigned it is told. |
 | `swarm spawn <name> --goal "<goal>"` | An agent starts a run of its own, where `[spawn] who` lets it ([Runs that start runs](#runs-that-start-runs)). `--task`, `--agents <template>=<n>`, `--minutes`, `--usd`. |
 | `swarm runs` | The runs related to this one (parent, children, siblings), with their state and branch. |
@@ -414,6 +415,21 @@ is between two parties only.
   of those merged first time. `swarm memory list` sorts by that. A lesson that no run showed to a task
   in `limits.lesson_runs` runs (default 5; 0 keeps all) is dropped when a run starts.
   `swarm memory export` and `import` move the store between projects.
+- **Runs that improve the next ones.** Every finished run of a project leaves an outcome in the same
+  store: whether it reached its goal, time, tokens and dollars per task, the eval score, agents that
+  finished nothing, posts that only said thanks, turns that did nothing, refused commands, failed gates.
+  With `[learn] mode = "apply"` the next runs use it. When the same waste shows in `min_runs` runs (2),
+  one change goes on trial for `trial_runs` runs (2): a smaller team (`agents.<name>.count`),
+  `limits.max_claimed_tasks = 1` against one agent taking everything, or `notify.batch_seconds = 10`
+  against turns that only read messages. It is kept if the runs with it all reached their goal, the eval
+  score did not fall, and a task cost no more than `tolerance` (15%) above the runs before and took no
+  more than 1.5 times as long; otherwise it is taken back and not tried again. Agents are also told what went wrong in the last run.
+  Budgets, reviews and gates are never changed, nor a setting your config gives, nor a team whose size you
+  edited since; a team only shrinks, and keeps an author and its reviewers. The default, `"advise"`, measures and changes
+  nothing: `swarm learn` shows the outcomes and what it would try. `"off"` measures nothing. A run
+  keeps what it was given when it is resumed (`swarm status` lists it). Studies, forks and child runs
+  neither learn nor teach. A few runs are little evidence, and runs of one project may differ in
+  their work, so read the reasons: `swarm learn undo <id>` takes a change back.
 - Memory is in the run's database, so it carries over to forks and resumes. `swarm export` writes
   `lessons.jsonl`, and the metrics count `recalls`, `recall_hits`, `lessons` and `lessons_reused`, and
   `lessons_by_agents`, `lessons_automatic`, `lessons_from_earlier_runs`, `lessons_shown`, and the share
@@ -956,6 +972,8 @@ Each of these is a config key, so each can be a study variant.
 | One long session or fresh contexts | `session.fresh_every`, `session.notes`, `session.notes_chars` |
 | Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
 | What agents are told | `run.prompts` |
+| Whether finished runs change how the next one is set up | `learn.mode` (`off`, `advise`, `apply`), `learn.min_runs`, `learn.trial_runs`, `learn.tolerance` |
+| When an agent may call a task done | `merge.done_when_merged` (true: not while its commits for it wait to merge) |
 | Whether runs learn from earlier runs | `run.memory` (`project`, `run`, `none`), `limits.lesson_runs` |
 | When a run counts as finished | `run.stop_when` (`quiescent`, `tasks_done`, `verified`), `agents.<name>.can_verify` |
 | Rules that are asked for, or enforced | `sandbox.guard`, `sandbox.guard_rules` |

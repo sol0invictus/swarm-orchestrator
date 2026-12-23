@@ -3,7 +3,7 @@
 import re
 import time
 
-from . import mods
+from . import etiquette, mods
 from .change import atomic, later
 from .db import DB
 
@@ -190,6 +190,8 @@ def post(
         if len(set(m)) != 2 or channel != dm_channel(*m):
             raise BoardError("a DM is between you and one other: `swarm dm <name>`")
         other = next(a for a in m if a != author)
+        if other == "merge-bot" and author not in SYSTEM:
+            raise BoardError("the merge queue reads no replies: there is nothing to answer")
         if other not in SYSTEM and not db.one("SELECT 1 FROM agents WHERE name=? AND hold!='retired'", other):
             raise BoardError(f"no such recipient {other!r}")
         if reach is not None and other not in SYSTEM and other not in reach:
@@ -207,6 +209,9 @@ def post(
         asked = to | (
             {"human"} if author != "human" and "human" in [*(m or []), *MENTION.findall(body)] else set()
         )
+        empty = not kind and author not in SYSTEM and etiquette.courtesy(body)
+        if thread and empty and all(a["id"] != answers for a in asks(db)):
+            to, fyi = set(), fyi | to  # read with the next turn there is a reason for; not a reason itself
         if kind in waits and not asked:
             raise BoardError(f"a {kind} needs someone to answer it: @mention them, or send it as a DM")
         now = time.time()

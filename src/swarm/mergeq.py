@@ -17,7 +17,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, mods, org, plants, preflight, sandbox
+from . import board, closing, mods, org, plants, preflight, sandbox
 from .config import Config
 from .db import DB
 from .errors import SwarmError
@@ -214,6 +214,7 @@ class MergeQueue:
     def submit(self, agent: str, title: str, task: int = 0, ref: str = "") -> dict:
         """Queue a branch (the author's own, or `ref`: a branch or commit holding one task's work)."""
         cfg, m, db = self.cfg, self.cfg.merge, self.db
+        task = task or (0 if ref else closing.only_task(self, agent))
         branch, integ = ref or cfg.branch(agent), cfg.integration_branch
         sha = git(cfg.run.repo, "rev-parse", "--verify", "--end-of-options", f"{branch}^{{commit}}")
         own = cfg.branch(agent)

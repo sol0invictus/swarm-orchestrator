@@ -9,9 +9,9 @@ containing an agent is the job of the OS sandbox (`[sandbox] kind`, see sandbox.
 Every rule judges the same list of simple commands (`commands`): the line is split at `;`, `&&`, `|`,
 newlines and the like, wrappers such as `env`, `sudo`, `nohup`, `timeout` and `xargs` are taken off, and
 the string of `sh -c`/`bash -c`/`eval` is read as commands too. A line the guard cannot read is refused.
-After a `cd` it cannot follow (`cd $DIR`), it refuses relative writes and git, which it can no longer
-place. Claude Code and Codex agents get it as a PreToolUse hook that runs `swarm guard`; Codex also
-keeps its own sandbox mode."""
+A variable that the line itself set to a literal (`D=/tmp/x; cd $D`) is read as that value. After a `cd`
+it still cannot follow, it refuses relative writes and git, which it can no longer place. Claude Code and
+Codex agents get it as a PreToolUse hook that runs `swarm guard`; Codex also keeps its own sandbox mode."""
 
 import json
 import os
@@ -38,6 +38,7 @@ WRITE_REDIRECTS = {">", ">>", ">|", "&>", "&>>", ">&"}
 READ_REDIRECTS = {"<", "<<", "<<-", "<<<", "<>", "<&"}
 PUNCTUATION = "();<>|&\n"
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1([^\n]*\n).*?\n[ \t]*\2[ \t]*(?=\n|$)", re.DOTALL)
 DEPTH = 8  # `sh -c` inside `sh -c` ... a line deeper than this is not read
 
@@ -139,6 +140,28 @@ def _cd(cmd: Simple) -> Path | None:
     return Path(os.path.realpath(cmd.cwd / target))
 
 
+def _expand(text: str, known: dict[str, str]) -> str:
+    """`text` with the variables in `known` put in; any other stays as it is written."""
+    return VARIABLE.sub(lambda m: known.get(m.group(1) or m.group(2), m.group(0)), text)
+
+
+def _assign(cmd: Simple, known: dict[str, str], sure: bool) -> None:
+    """Keep what a line's own assignments set. A value that is not a literal, a second and different
+    one, and one that may not run (after `||`) are not known."""
+    pairs = list(cmd.env.items())
+    if cmd.name == "export":
+        pairs = [tuple(w.split("=", 1)) for w in cmd.words[1:] if ASSIGNMENT.match(w)]
+    elif cmd.name in ("for", "read", "unset", "local", "declare", "typeset", "readonly"):
+        for word in cmd.words[1:]:
+            known[word.partition("=")[0]] = "$?"  # set to something that is not known here
+        return
+    elif cmd.words:  # `D=x command` sets D for that command only
+        return
+    for name, value in pairs:
+        literal = sure and "$" not in value and "`" not in value and known.get(name, value) == value
+        known[name] = value if literal else "$?"
+
+
 def commands(command: str, cwd: Path | None, depth: int = 0) -> list[Simple]:
     """Every simple command the line runs, in order, the strings of `sh -c` and `eval` included.
     Raises Unreadable for a line it cannot read."""
@@ -146,6 +169,8 @@ def commands(command: str, cwd: Path | None, depth: int = 0) -> list[Simple]:
         raise Unreadable("the guard cannot read a command nested this deep: write it more simply")
     tokens, found = _tokens(command), []
     cmd, words, i = Simple([], cwd), [], 0
+    known: dict[str, str] = {}
+    sure = True  # this command runs if the line does: it does not follow `||`
     while i <= len(tokens):
         token = tokens[i] if i < len(tokens) else ";"
         target = tokens[i + 1] if i + 1 < len(tokens) else ""
@@ -164,8 +189,13 @@ def commands(command: str, cwd: Path | None, depth: int = 0) -> list[Simple]:
             continue
         cmd.words = _unwrap(words, cmd)
         if cmd.words or cmd.writes:
-            found.append(cmd)
-            found += _inner(cmd, depth)
+            inner = _inner(cmd, depth)  # as written: a child shell does not have this line's variables
+            cmd.words = [_expand(w, known) for w in cmd.words]
+            cmd.writes = [_expand(w, known) for w in cmd.writes]
+            found += [cmd, *inner]
+        cmd.env = {k: _expand(v, known) for k, v in cmd.env.items()}
+        _assign(cmd, known, sure)
+        sure = token != "||"
         if cmd.name in ("cd", "pushd", "popd"):
             cwd = _cd(cmd)
         cmd, words, i = Simple([], cwd), [], i + 1

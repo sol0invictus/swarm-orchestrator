@@ -94,6 +94,7 @@ BUILT_IN = (
     "upkeep",
     "memory",
     "lessons",
+    "learn",
     "mergeq",
     "gatejudge",
     "mcp_server",

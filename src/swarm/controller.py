@@ -14,7 +14,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import IO
 
-from . import board, family, mods, netproxy, org, protocols, redact, runend
+from . import board, family, learn, mods, netproxy, org, protocols, redact, runend
 from .briefing import Briefing
 from .config import AgentSpec, Config
 from .db import DB
@@ -142,6 +142,7 @@ class Controller(Lifecycle, Briefing, Turns):
         self.mq.recover()
         db.x("UPDATE agents SET state='idle' WHERE state='running'")
 
+        learn.begin(self)  # before the agents are made: it may change how many
         first = db.meta("operator_hash") is None
         for template, spec in cfg.initial_agents():
             self._register(template, spec)

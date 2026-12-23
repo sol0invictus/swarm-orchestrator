@@ -11,6 +11,7 @@ from typing import Any
 from . import mods, pricing, prompts
 from .family import Spawn
 from .schema import ConfigError, checked, make, unknown
+from .tuning import Learn
 
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 RESERVED = {
@@ -50,6 +51,7 @@ class Merge:
     require_approval: bool = False  # the operator approves each submission
     required_reviews: int = 0  # approvals needed from other agents before the queue takes it
     batch_size: int = checked(1, min=1)  # submissions per test run; one by one again on failure
+    done_when_merged: bool = True  # no closing a task while its owner's commits for it wait (closing.py)
     preflight: str = ""  # quick command run on the merged result at submit (lint, say); failing refuses it
     rerun_failed: bool = False  # a failing test_command is run again, whole, once; passing then merges
     score_command: str = ""  # prints a number; a merge must not lower it
@@ -59,9 +61,7 @@ class Merge:
     judge_harness: str = checked("claude", choices=("claude", "codex"))
     judge_model: str = ""
     judge_part_chars: int = checked(30000, min=1)  # a change longer than this is judged in parts
-    judge_max_parts: int = checked(
-        8, min=1
-    )  # the most parts read; a longer change is refused, not judged unread
+    judge_max_parts: int = checked(8, min=1)  # the most parts read; a longer change is refused
     checks: list[str] = checked([], registry="gate")  # further gate checks, by name, that mods provide
     # The gate steps in order, by name: tests, judge, score and the mods' checks. Empty = tests, then
     # `checks`, then judge, then score. A step whose setting is empty passes.
@@ -140,9 +140,7 @@ class Sandbox:
     # What an agent's turn may reach over the network: open | model (the swarm API and the hosts in
     # `allow`, through a proxy of the controller) | none (only the swarm API). Kind os on macOS only.
     network: str = checked("open", choices=("open", "model", "none"))
-    allow: list[str] = field(
-        default_factory=list
-    )  # network model: provider hosts, e.g. ["api.anthropic.com"]
+    allow: list[str] = field(default_factory=list)  # network model: hosts, e.g. ["api.anthropic.com"]
 
 
 @dataclass
@@ -294,7 +292,7 @@ DEFAULT_TRIPWIRES = [
 
 SECTIONS = {
     "run": Run, "merge": Merge, "eval": Eval, "org": Org, "decide": Decide, "sandbox": Sandbox, "notify": Notify,
-    "session": Session, "chaos": Chaos, "limits": Limits, "spawn": Spawn,
+    "session": Session, "chaos": Chaos, "limits": Limits, "spawn": Spawn, "learn": Learn,
 }  # fmt: skip
 LISTS = {"agents", "tasks", "waves", "tripwires", "decisions"}
 
@@ -312,6 +310,7 @@ class Config:
     chaos: Chaos
     limits: Limits
     spawn: Spawn
+    learn: Learn
     templates: dict[str, AgentSpec]
     lanes: dict[str, str]
     tasks: list[dict]

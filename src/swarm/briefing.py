@@ -6,6 +6,7 @@ from collections import defaultdict
 
 from . import board, family, mods, org, prompts, protocols
 from .config import AgentSpec
+from .mergeq import PENDING
 from .turns import Offer
 
 log = logging.getLogger(__name__)
@@ -103,7 +104,12 @@ class Briefing:
         if mods.assign.get(o.assign)(t, spec.name):
             whom = mods.assign.about(o.assign).get("whom", "some agents")
             add += f"\n    swarm assign <id> <agent>       hand a task to {whom}"
-        rule("tasks", task_commands=add + claim.commands, taking=claim.taking(boss))
+        rule(
+            "tasks",
+            closing=self.text("closing") if m.done_when_merged else "",
+            task_commands=add + claim.commands,
+            taking=claim.taking(boss),
+        )
         made = protocols.settled(self.db)
         if cfg.decide.propose or cfg.decisions or made:
             ask = (
@@ -125,8 +131,9 @@ class Briefing:
             "team": "A teammate",
             "independent": "A reviewer on another model",
         }[o.review_by]
+        after = "" if m.done_when_merged else "\n  After submitting, mark the task done."
         rule(
-            "submit", review=f" {by} must approve it first." if m.required_reviews else "",
+            "submit", after=after, review=f" {by} must approve it first." if m.required_reviews else "",
             gate=" and ".join(["it merges cleanly", *[g for g in gate if g]]),
         )  # fmt: skip
         if self._guarded(spec):
@@ -191,6 +198,14 @@ class Briefing:
         got = {m["id"] for m in notes}
         owed = [m for m in board.asks(self.db, of=name) if m["id"] not in got]
         mine, free = self._task_view(name, spec.lane)
+        marks = ",".join("?" * len(PENDING))
+        queued = {
+            r["task"]
+            for r in self.db.q(
+                f"SELECT task FROM submissions WHERE agent=? AND status IN ({marks})", name, *PENDING
+            )
+        }
+        todo = [t for t in mine if t["id"] not in queued]  # the rest only wait for the merge queue
         first = row["turns"] == 0
         if protocols.gating(self.db):
             free = []  # no task is offered until the swarm has settled its opening decisions
@@ -208,7 +223,7 @@ class Briefing:
             board.wakes(notes, self.cfg.notify.batch_seconds) or first or row["retry"] or woken
         ):  # a failed turn is always retried
             nudges = 0
-        elif shown - rt.offered or ((mine or owed) and rt.nudges < lim.idle_nudges):
+        elif shown - rt.offered or ((todo or owed) and rt.nudges < lim.idle_nudges):
             nudges = rt.nudges + 1
         else:
             return None
@@ -221,7 +236,7 @@ class Briefing:
             parts.append(f"[swarm] New for you{how}:\n" + "\n".join(board.render(m) for m in news))
         if len(news) < len(notes):
             parts.append(
-                "[swarm] Also posted, about your tasks or files:\n"
+                "[swarm] Also posted, nothing to answer:\n"
                 + "\n".join(board.render(m) for m in notes if m["rank"] == board.FYI)
             )
         if owed:

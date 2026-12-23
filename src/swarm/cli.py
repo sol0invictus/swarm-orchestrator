@@ -14,7 +14,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from . import cli_family, cli_guard, cli_memory, cli_plan, cli_skill
+from . import cli_family, cli_guard, cli_learn, cli_memory, cli_plan, cli_skill
 from .cliutil import EXIT_CODES, INTERRUPTED, api, open_run, resume, serve, show, status
 from .errors import SwarmError
 
@@ -137,6 +137,7 @@ def _main() -> int | None:
     p.add_argument("action", choices=["run", "report"])
     p.add_argument("study")
     cli_memory.add(sub)
+    cli_learn.add(sub)
     cli_family.add(sub)
     cli_skill.add(sub)
     p = sub.add_parser("bench", help="the benchmark: make its tasks and studies, or report finished runs")
@@ -353,8 +354,8 @@ def _main() -> int | None:
         from .study import report_study, run_study
 
         run_study(a.study) if a.action == "run" else print(report_study(a.study))
-    elif a.cmd == "memory":
-        cli_memory.run(a)
+    elif a.cmd in ("memory", "learn"):
+        (cli_memory if a.cmd == "memory" else cli_learn).run(a)
     elif a.cmd in ("spawn", "runs", "tell"):
         cli_family.run(a)
     elif a.cmd == "install-skill":

@@ -119,3 +119,25 @@ def test_the_hook_refuses_when_it_cannot_decide(make):
         )  # fmt: skip
         assert r.returncode == 2 and r.stderr.startswith("swarm guard: the guard could not decide"), r.stderr
         assert len(r.stderr.strip().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "ok"),
+    [
+        ("D=/tmp/x; mkdir -p $D && cd $D && echo a > b.txt", True),
+        ('S=/tmp/x; W={here}; cd "${S}" && git -C $W status', True),
+        ("D=/etc; cd $D && echo a > hosts", False),
+        ("D=/etc; echo a > $D/hosts", False),
+        ("D=$(mktemp -d); cd $D && echo a > b.txt", False),  # not a literal
+        ("D=/tmp/x; D=/etc; cd $D && touch a", False),  # which one is not followed
+        ("true || D=/tmp/x; cd $D && touch a", False),  # it may not have run
+        ("D=/tmp/x true; cd $D && touch a", False),  # set for that command only
+        ("for D in /etc /tmp; do cd $D && touch a; done", False),
+        ("D=/tmp/x; bash -c 'cd $D && touch a'", False),  # a child shell does not have it
+    ],
+)
+def test_a_variable_the_line_sets_to_a_literal_is_followed(tmp_path, command, ok):
+    here = tmp_path / "wt"
+    here.mkdir()
+    said = guard.check(command.replace("{here}", str(here)), here, guard.roots(here, []))
+    assert (said == "") is ok, said

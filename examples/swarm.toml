@@ -21,6 +21,7 @@ checkpoint_minutes = 5        # save a checkpoint this often, to fork the run fr
 test_command = "pytest -q"    # gate, run on the merged result
 required_reviews = 1          # approvals from other agents before the queue takes a submission
 require_approval = false      # true = you approve each submission in the dashboard
+done_when_merged = true       # a task cannot be closed while its owner's commits for it wait to merge
 batch_size = 1                # merge several submissions per gate run; retried one by one on failure
 score_command = ""            # prints a number; a merge must not lower it (forces batch_size 1)
 min_score_delta = 0.0
@@ -80,6 +81,9 @@ notes = true                  # each agent gets a notes file that survives fresh
 [chaos]
 kill_probability = 0.0        # chance that a turn is killed part-way, to study recovery
 seed = 0
+
+[learn]                       # what this project's finished runs change about its next ones
+mode = "advise"               # off | advise: measure, `swarm learn` shows it | apply: try changes, keep what helps
 
 [limits]                      # 0 = no cap
 max_turns = 20                # per agent; raise per agent from the dashboard

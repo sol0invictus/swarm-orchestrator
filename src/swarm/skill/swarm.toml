@@ -11,6 +11,9 @@ required_reviews = 1          # another agent approves each submission; 0 for no
 test_command = ""             # a command that must succeed on the merged result, e.g. "pytest -q"
 judge = ""                    # or acceptance criteria in plain words, read by a model
 
+[learn]
+mode = "apply"                # later runs try what earlier ones suggest (see `swarm learn`); "off" for none
+
 [limits]                      # 0 = no cap
 max_turns = 20                # per agent
 max_usd = 5.0                 # per agent (Claude Code only; Codex reports no cost)

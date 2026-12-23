@@ -173,6 +173,8 @@ def status(target: str) -> None:
             f"  {key:<14} {value}"
             + (f" (estimated: {s['usd_estimated']:.4f})" if key == "usd" and s["usd_estimated"] else "")
         )
+    for c in json.loads(db.meta("learned") or "{}").get("changes", []):
+        print(f"  learned        {c['key']} {c['was']} -> {c['now']} ({c['state']})")
     for e in m["verify_evidence"][:5]:
         print(f"  verify run     exit {e['rc']} on {e['sha'][:10]} by {e['agent']}: {e['cmd']}")
     for r in db.q(
