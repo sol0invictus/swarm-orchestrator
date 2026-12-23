@@ -3,7 +3,7 @@
 
 `pending` is the one answer to "is the swarm still busy": each Blocker names who it waits on. The
 swarm is quiet when only a reviewer, the operator or a held agent could move it. A goal run then does
-not end while work waits on the operator or on agents held by failures that may clear, nor while an
+not end while work waits on the operator (unless every agent is spent) or on agents held by failures that may clear, nor while an
 open task could still be taken by an agent with budget (that agent is offered it again instead). When
 it ends without the goal, the reason names the cause and goes to the operator as a blocker."""
 
@@ -102,7 +102,8 @@ def decide(ctl, goal: str) -> Verdict:
     if total and not left and (goal != "verified" or ctl.verified()):
         return Verdict(goal)
     blockers = pending(ctl)
-    if any(b.kind in ("operator", "failure") for b in blockers) or idle < quiet:
+    held = any(b.kind in ("operator", "failure") for b in blockers) and not stranded(db)
+    if held or idle < quiet:
         return Verdict()  # waiting: for the operator, or for agents held by something that may clear
     if not total:
         return Verdict("unverified" if goal == "verified" else "quiescent")
@@ -116,6 +117,14 @@ def decide(ctl, goal: str) -> Verdict:
         return Verdict(wake=wake)
     declined = [n for n, c in sorted(count.items()) if c >= WAKES and n in able]
     return Verdict(cause(ctl, left, blockers, declined))
+
+
+def stranded(db) -> bool:
+    """Every agent is out of budget or time, and no submission is the operator's to approve: a review
+    that still waits will not come, so the run ends and says so instead of waiting for ever."""
+    return not db.val(
+        "SELECT COUNT(*) FROM agents WHERE state!='exhausted' AND hold!='retired'"
+    ) and not db.val("SELECT COUNT(*) FROM submissions WHERE status='awaiting_approval'")
 
 
 def offers(ctl, left: list[dict]) -> defaultdict:

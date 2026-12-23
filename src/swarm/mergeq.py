@@ -17,7 +17,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, closing, mods, org, plants, preflight, sandbox
+from . import board, closing, mods, org, plants, preflight, reviewing, sandbox
 from .config import Config
 from .db import DB
 from .errors import SwarmError
@@ -260,7 +260,7 @@ class MergeQueue:
             raise SwarmError(f"you already have {len(pending)} submissions waiting; wait for a result first")
 
     def _ask_review(self, sid: int, agent: str, title: str, reviewers: list[str]) -> None:
-        picked = self.rng.sample(reviewers, len(reviewers))
+        picked = reviewing.ready(self.db, self.rng.sample(reviewers, len(reviewers)))
         if self.cfg.org.use_records:  # the best record first; the shuffle breaks ties
             by = scores(self.db)
             picked.sort(key=lambda n: -by[n])

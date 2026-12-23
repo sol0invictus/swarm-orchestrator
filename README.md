@@ -447,7 +447,8 @@ is published) and runs `merge.preflight`, a quick command such as a linter, on t
 a fresh export (sandboxed like the gate). A conflict or a failing preflight refuses the submit with
 the files or the output; nothing is recorded or sent to a reviewer, and the refusal counts in
 `preflight_refused` in the metrics, apart from rejections. Then it sends the agent's branch head through:
-1. peer review, if `required_reviews > 0`: reviewers are picked and told; they use `swarm diff`,
+1. peer review, if `required_reviews > 0`: reviewers are picked (free agents before busy ones; others are
+   asked if none of those picked can take another turn) and told; they use `swarm diff`,
    then `swarm approve` or `swarm reject` with a comment. Authors cannot review their own work.
 2. your approval in the dashboard, if `require_approval = true`.
 3. the gate: build the merge as a candidate commit, run `test_command`, and optionally

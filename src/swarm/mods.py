@@ -96,6 +96,7 @@ BUILT_IN = (
     "lessons",
     "learn",
     "mergeq",
+    "reviewing",
     "gatejudge",
     "mcp_server",
 )  # modules that register parts

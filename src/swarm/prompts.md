@@ -95,6 +95,7 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 - The shared task list:
     swarm tasks | swarm claim <id> | swarm done <id> --result "<text>" | swarm release <id>{{task_commands}}
   {{taking}}
+  Post what you are working on after a claim has succeeded, not before.
   Do not start or draft a task that someone else holds, not even to be helpful: review what is waiting,
   take another open task, or stop.{{closing}}
   Close a task with a result: what you did and where it is, or the answer if the task is a question.
