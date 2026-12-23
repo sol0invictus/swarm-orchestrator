@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 from . import mods as ext
+from . import runref
 
 HOME = Path(os.environ.get("SWARM_HOME", Path.home() / ".swarm"))
 DEFAULT = "http://127.0.0.1:8700"
@@ -83,8 +84,9 @@ def _projects() -> list[dict]:
 
 
 def find(ref: str) -> tuple[str, str, dict]:
-    """(address, token, summary) of the run called `ref`: its key, its name, or project/name."""
+    """(address, token, summary) of the run `ref` names: see runref."""
     url, token = hub()
+    ref = runref.as_key(ref)
     runs = [(p, r) for p in _projects() for r in p["runs"]]
     hits = [r for p, r in runs if ref in (r["key"], r["name"], f"{p['name']}/{r['name']}")]
     if len(hits) != 1:
