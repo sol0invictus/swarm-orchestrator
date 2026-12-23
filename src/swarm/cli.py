@@ -82,6 +82,15 @@ def main() -> None:
     p = sub.add_parser("study", help="run or report a study (variants x repeats)")
     p.add_argument("action", choices=["run", "report"])
     p.add_argument("study")
+    p = sub.add_parser("bench", help="the benchmark: make its tasks and studies, or report finished runs")
+    p.add_argument("action", choices=["make", "report"])
+    p.add_argument("dir")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--repeats", type=int, default=3)
+    p.add_argument("--model", default="sonnet")
+    p.add_argument("--harness", default="claude", choices=["claude", "codex"])
+    p.add_argument("--budget-usd", type=float, default=8.0, help="the same total for every organisation")
+    p.add_argument("--turns", type=int, default=48, help="the same total turns for every organisation")
     for name, text in (
         ("plan", "propose a team and tasks for a goal, as a config to read and then start"),
         ("go", "plan for a goal, show the team, tasks and limits, and on a yes serve it"),
@@ -296,6 +305,15 @@ def main() -> None:
             run_study(a.study) if a.action == "run" else print(report_study(a.study))
         except ValueError as e:
             sys.exit(f"swarm: {e}")
+    elif a.cmd == "bench":
+        from .bench.make import make
+        from .bench.report import report
+
+        if a.action == "report":
+            print(report(a.dir))
+        else:
+            make(Path(a.dir), a.seed, a.repeats, a.model, a.budget_usd, a.turns, a.harness)
+            print(f"tasks in {a.dir}; run one with: swarm study run {a.dir}/<task>/study.toml")
     elif a.cmd in ("plan", "go"):
         from .plan import propose
 
