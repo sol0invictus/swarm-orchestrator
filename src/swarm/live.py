@@ -12,28 +12,34 @@ LINK_SECONDS = 60
 
 
 def code_version() -> str:
-    """The package version, and the git commit the code was loaded from when it is a checkout."""
+    """The package version, and the git commit when the code is run from a checkout of agent-swarm
+    (not from an install that happens to sit inside some other repository)."""
     try:
         v = version("agent-swarm")
     except PackageNotFoundError:
         v = "unknown"
-    here = Path(__file__).parent
+    here = Path(__file__).resolve().parent
     try:
         done = subprocess.run(
-            ["git", "-C", str(here), "rev-parse", "--short", "HEAD"],
+            ["git", "-C", str(here), "rev-parse", "--show-toplevel", "--short", "HEAD"],
             check=False,
             capture_output=True,
             text=True,
         )
     except OSError:  # no git on the PATH: the version alone says what code this is
         return v
-    return f"{v}+{done.stdout.strip()}" if done.returncode == 0 and done.stdout.strip() else v
+    lines = done.stdout.split()
+    if done.returncode or len(lines) != 2 or Path(lines[0]).resolve() / "src" / "swarm" != here:
+        return v
+    return f"{v}+{lines[1]}"
 
 
 def live_set(cfg, setting: str) -> tuple[str, object, object]:
     """Change one `limits.<name>=<value>` of a running orchestrator: (key, was, now). Only limits are
-    read where they are used, so only they can change without a restart."""
+    read where they are used, so only they can change without a restart, and not those read once at
+    the start (`live=False`). The value is checked like the config's own."""
     from .config import ConfigError, parse_override
+    from .schema import check_value, unknown
 
     key, value = parse_override(setting)
     section, _, name = key.partition(".")
@@ -41,12 +47,13 @@ def live_set(cfg, setting: str) -> tuple[str, object, object]:
         raise ConfigError(
             f"{key} cannot change in a running run (only limits.* can): change the config and resume"
         )
-    if name not in {f.name for f in fields(cfg.limits)}:
-        raise ConfigError(f"no limit called {name}")
+    known = {f.name: f for f in fields(cfg.limits)}
+    if name not in known:
+        raise unknown("[limits]", name, known)
+    if known[name].metadata.get("live") is False:
+        raise ConfigError(f"{key} is read only when the run starts: change the config and restart it")
     was = getattr(cfg.limits, name)
-    if isinstance(value, bool) != isinstance(was, bool) or not isinstance(value, int | float | bool):
-        raise ConfigError(f"{key} is {was!r}: give a value of the same kind")
-    setattr(cfg.limits, name, type(was)(value))
+    setattr(cfg.limits, name, check_value(f"[limits] {name}", known[name], value))
     return key, was, getattr(cfg.limits, name)
 
 

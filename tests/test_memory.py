@@ -43,7 +43,7 @@ def test_memory_lessons_ranked_recall_and_notes(make, tmp_path, monkeypatch):
     monkeypatch.undo()
     with pytest.raises(ValueError, match="3 or more letters"):
         memory.recall(db, "a b", everyone)
-    with pytest.raises(ConfigError, match=r"\[session\] recall must be one of: .*bm25"):
+    with pytest.raises(ConfigError, match=r"\[session\] recall must be one of .*bm25, not 'magic'"):
         load(tmp_path / "swarm.toml", {"session.recall": "magic"})
 
     # A task's agent is told what the swarm knows, once.

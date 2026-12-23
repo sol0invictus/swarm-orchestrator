@@ -56,7 +56,9 @@ def test_overrides_templates_and_validation(make, tmp_path):
     assert parse_override('agents.w.allowed_tools=["Read"]') == ("agents.w.allowed_tools", ["Read"])
     with pytest.raises(ConfigError, match="no agent template"):
         load(tmp_path / "swarm.toml", {"agents.nobody.count": 1})
-    with pytest.raises(ConfigError, match="unexpected keyword"):
+    with pytest.raises(
+        ConfigError, match=r"\[limits\]: unknown key 'max_turnz' \(did you mean 'max_turns'\?\)"
+    ):
         load(tmp_path / "swarm.toml", {"limits.max_turnz": 1})
     # A folder that does not exist yet becomes an empty workspace; one with files but no git is refused.
     fresh = load(tmp_path / "swarm.toml", {"run.repo": "fresh"})

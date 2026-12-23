@@ -79,8 +79,10 @@ def merged_enough(ctl) -> str:
 
 
 @mods.gate("no-todo")
-async def no_todo(mq, start: str, subs: list[dict]) -> str:
-    added = [line for line in git(mq.wt, "diff", start, "HEAD").splitlines() if line.startswith("+")]
+async def no_todo(mq, c) -> str:
+    added = [
+        line for line in git(mq.cfg.run.repo, "diff", c.start, c.sha).splitlines() if line.startswith("+")
+    ]
     return "The change adds a TODO. Finish it or remove the note." if any("TODO" in a for a in added) else ""
 
 
@@ -93,9 +95,3 @@ def small(ctl, diff: str, criteria: str, subs: list[dict]) -> tuple[bool, str]:
 @mods.on("merged")
 def thank(ctl, submission: dict) -> None:
     board.tell(ctl.db, submission["agent"], f"Thanks: submission {submission['id']} is in.")
-
-
-@mods.failed_kind("t-words")
-def t_words(out: str) -> list[str]:
-    """The words of the gate's output that start with `t_`: the failed test names, for `merge.rerun_failed`."""
-    return [word for word in out.split() if word.startswith("t_")]

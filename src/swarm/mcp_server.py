@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 from . import mods as ext
-from . import runref
+from . import private, runref
 
 HOME = Path(os.environ.get("SWARM_HOME", Path.home() / ".swarm"))
 DEFAULT = "http://127.0.0.1:8700"
@@ -65,8 +65,7 @@ def hub() -> tuple[str, str]:
     url, token = saved()
     if token and _answers(url, token, "/api/hub/projects"):
         return url, token
-    HOME.mkdir(parents=True, exist_ok=True)
-    with open(HOME / "hub.log", "ab") as log:
+    with private.log(private.folder(HOME) / "hub.log") as log:
         subprocess.Popen(
             [sys.executable, "-m", "swarm.cli", "hub", "--port", str(urllib.parse.urlsplit(url).port)],
             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
@@ -87,26 +86,31 @@ def find(ref: str) -> tuple[str, str, dict]:
     """(address, token, summary) of the run `ref` names: see runref."""
     url, token = hub()
     ref = runref.as_key(ref)
-    runs = [(p, r) for p in _projects() for r in p["runs"]]
-    hits = [r for p, r in runs if ref in (r["key"], r["name"], f"{p['name']}/{r['name']}")]
-    if len(hits) != 1:
-        names = ", ".join(sorted(f"{p['name']}/{r['name']}" for p, r in runs)) or "none yet"
-        problem = f"several runs are called {ref}: say project/name" if hits else f"no run is called {ref}"
-        raise ValueError(f"{problem}. Runs: {names}")
-    run = hits[0]
-    if not run["here"]:  # a `swarm serve` may be driving it: then that server is the one to talk to
-        try:
-            con = sqlite3.connect((Path(run["path"]) / "swarm.db").as_uri() + "?mode=ro", uri=True)
-            try:
-                meta = dict(con.execute("SELECT key, value FROM meta WHERE key = 'url'"))
-            finally:
-                con.close()
-            operator = (Path(run["path"]) / "operator.token").read_text().strip()
-            if _answers(meta["url"], operator, "/api/agents"):
-                return meta["url"], operator, run
-        except (sqlite3.Error, KeyError, OSError):
-            pass
+    run = runref.only(
+        ref,
+        [
+            (r["key"], r["path"], r["name"], f"{p['name']}/{r['name']}", r)
+            for p in _projects()
+            for r in p["runs"]
+        ],
+    )
+    if not run["here"] and (served := _served(Path(run["path"]))):
+        return *served, run  # a `swarm serve` is driving it: then that server is the one to talk to
     return f"{url}/r/{run['key']}", token, run
+
+
+def _served(data_dir: Path) -> tuple[str, str] | None:
+    """(address, operator token) of the server driving this run, if one answers there."""
+    try:
+        con = sqlite3.connect((data_dir / "swarm.db").as_uri() + "?mode=ro", uri=True)
+        try:
+            meta = dict(con.execute("SELECT key, value FROM meta WHERE key = 'url'"))
+        finally:
+            con.close()
+        operator = (data_dir / "operator.token").read_text().strip()
+        return (meta["url"], operator) if _answers(meta["url"], operator, "/api/agents") else None
+    except (sqlite3.Error, KeyError, OSError):
+        return None
 
 
 def _run(ref: str, method: str, path: str, body: dict | None = None, raw: bool = False):
@@ -204,14 +208,17 @@ def fork_run(run: str, name: str, checkpoint: str = "latest", changes: list[str]
 
 def link(run: str = "") -> str:
     """A one-time address for a run's dashboard (or the page of all projects), valid for one use and 60
-    seconds: the dashboard exchanges its code for a session, so no token is in the address."""
+    seconds: the dashboard exchanges its code for a session, so no token is in the address. A run's
+    link opens that run only."""
+    if run and (data_dir := runref.data_dir(run)) and (served := _served(data_dir)):
+        return f"{served[0]}/#code={http(*served, 'POST', '/api/link', {})['code']}"
     url, token = hub()
     if not run:
         return f"{url}/#code={http(url, token, 'POST', '/api/hub/link', {})['code']}"
-    base, token, _ = find(run)
-    prefix = "/api/hub/link" if base.startswith(url + "/r/") else "/api/link"
-    root = url if prefix == "/api/hub/link" else base
-    return f"{base}/#code={http(root, token, 'POST', prefix, {})['code']}"
+    base, token, summary = find(run)
+    if base.startswith(url + "/r/"):
+        return f"{base}/#code={http(url, token, 'POST', '/api/hub/link', {'run': summary['key']})['code']}"
+    return f"{base}/#code={http(base, token, 'POST', '/api/link', {})['code']}"
 
 
 def open_dashboard(run: str = "") -> str:
@@ -284,6 +291,7 @@ def status(run: str) -> dict:
         ],
         "incidents": s["incident_count"],
         "idle_with_work": s["idle_with_work"],
+        "waiting_for": [p["what"] for p in s["pending"] if p["kind"] in ("review", "operator", "failure")],
     }  # fmt: skip
 
 
@@ -316,7 +324,8 @@ def wait(
     """Block until something happens in a run, then say what: `finished` (the run ended), `needs-operator`
     (a question or blocker for you, a submission awaiting your approval, an agent paused by failures, or
     the orchestrator no longer running), `paused` (an agent is paused), `merged` (a new merge), or `any`
-    of these. Gives up after `timeout` minutes with {"event": "timeout"}."""
+    of these. Gives up after `timeout` minutes with {"event": "timeout"}, and at once with
+    {"event": "impossible"} when the run is stopped or finished and the event has not happened."""
     base, token, summary = find(run)
     since = (
         http(base, token, "GET", "/api/state")["sub_counts"].get("merged", 0)
@@ -329,6 +338,8 @@ def wait(
         for event, why in happened.items():
             if until in (event, "any"):
                 return {"event": event, "why": why}
+        if summary["state"] not in ("running", "external"):
+            return {"event": "impossible", "why": f"the run is {summary['state']}: resume it first"}
         if time.time() >= end:
             return {"event": "timeout", "why": f"nothing happened in {timeout:g} minutes"}
         time.sleep(5)
@@ -496,9 +507,7 @@ def active(run: str) -> tuple[str, ...]:
     base, token, summary = find(run)
     if summary["key"] not in _active:
         try:
-            _active[summary["key"]] = ext.activate(http(base, token, "GET", "/api/mods")["mods"], Path("/"))[
-                0
-            ]
+            _active[summary["key"]] = ext.activate(http(base, token, "GET", "/api/mods")["mods"], Path("/"))
         except ext.ModError as e:
             raise ValueError(str(e)) from e
     return _active[summary["key"]]

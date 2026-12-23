@@ -19,8 +19,7 @@ def test_merge_conflict_is_rejected_and_undone(make):
         "rejected",
         "conflict",
     ) and "Merge conflict in: README" in second["detail"]
-    assert git(ctl.mq.wt, "status", "--porcelain") == ""  # the failed merge left nothing behind
-    assert (ctl.mq.wt / "README").read_text() == "w1\n"
+    assert git(cfg.run.repo, "show", f"{cfg.integration_branch}:README") == "w1"
     told = board.inbox(db, "w2")
     assert len(told) == 1 and "resolve the conflicts" in told[0]["body"]
     with pytest.raises(ValueError, match="no commits beyond"):
@@ -138,7 +137,7 @@ def test_a_model_can_be_the_acceptance_gate(make, monkeypatch):
     cfg, db, ctl = make(HEAD + '[merge]\njudge = "Accurate and plainly written."\n' + WORKERS.format(n=1))
     asked = []
 
-    def ask(harness, model, prompt):
+    def ask(harness, model, prompt, timeout=300):
         asked.append(prompt)
         return {"accept": len(asked) > 1, "feedback": "Too thin."}
 

@@ -270,3 +270,32 @@ def test_agents_use_the_new_board_commands(make):
         assert line in out, line
     kickoff = ctl._kickoff(ctl.specs["w2"], True)
     assert "swarm recall" in kickoff and "The board now:" in kickoff and "api-style: snake_case" in kickoff
+
+
+def test_a_reply_answers_the_ask_it_replies_to_even_inside_a_thread(db):
+    agents(db, w1="", w2="")
+    plan = board.post(db, "w1", "general", "plan: I will split the parser")
+    asked = board.post(db, "w2", "general", "@w1 which module owns the lexer?", thread=plan, kind="question")
+    board.post(
+        db, "w1", "general", "the lexer lives in lex.py", thread=asked
+    )  # what `swarm reply <id>` sends
+    assert board.asks(db, by="w2") == [] and board.asks(db, of="w1") == []
+    assert db.val("SELECT answered_by FROM messages WHERE id=?", asked) == "w1"
+
+
+def test_a_dm_is_between_its_author_and_one_other_in_reach(db):
+    agents(db, ada="", bob="", cy="")
+    for channel, why in (
+        ("dm:ada:bob:cy", "between you and one other"),
+        ("dm:bob:ada", "between you and one other"),  # not the channel `swarm dm` makes
+        ("dm:ada:ada", "between you and one other"),
+        ("dm:ada:zed", "no such recipient 'zed'"),
+        ("dm:ada:cy", "you can only message: bob"),
+    ):
+        with pytest.raises(board.BoardError, match=why):
+            board.post(db, "ada", channel, "hi", reach={"bob"})
+    assert board.post(db, "ada", "dm:ada:bob", "hi", reach={"bob"}) and board.post(
+        db, "ada", "dm:ada:human", "hi"
+    )
+    with pytest.raises(board.BoardError, match="you can only post in: #team-bob"):
+        board.post(db, "ada", "general", "hi", channels={"team-bob"})

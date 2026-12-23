@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import stat
 
 from conftest import HEAD, WORKERS, serving
@@ -26,6 +27,8 @@ def test_a_run_from_before_hashing_is_migrated_when_it_is_opened(tmp_path):
     old.x("INSERT INTO agents(name, token, hold) VALUES('w', 'raw-agent-token', '')")
     old.set_meta("operator_token", "raw-operator-token")
     old.close()
+    with sqlite3.connect(tmp_path / "swarm.db") as con:  # written before schema versions
+        con.execute("PRAGMA user_version=0")
     (tmp_path / "operator.token").unlink(missing_ok=True)
     db = DB(tmp_path / "swarm.db")
     assert db.operator_token() == "raw-operator-token" and db.meta("operator_token") is None

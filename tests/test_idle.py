@@ -26,8 +26,12 @@ def add_task(db, title="work") -> int:
 
 
 def wake(ctl, name):
+    """The turn the agent is due now, started as the turn loop would start it."""
     ctl._tasks_at = 0  # the task view is cached for a second
-    return ctl._next_prompt(ctl.specs[name], ctl.db.agent(name))
+    offer = ctl._next_prompt(ctl.specs[name], ctl.db.agent(name))
+    if offer:
+        ctl._offered(name, offer)
+    return offer
 
 
 def test_an_idle_agent_is_woken_once_for_each_open_task(make):

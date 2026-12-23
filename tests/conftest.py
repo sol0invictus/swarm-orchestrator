@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -32,6 +33,14 @@ def git_identity(monkeypatch):
         monkeypatch.setenv(var, "test")
     for var in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
         monkeypatch.setenv(var, "test@example.invalid")
+
+
+def swarm(*args: str, env: dict | None = None, timeout: float = 120) -> subprocess.CompletedProcess:
+    """The `swarm` command as a user runs it: its exit code, stdout and stderr."""
+    return subprocess.run(
+        [sys.executable, "-m", "swarm.cli", *map(str, args)], check=False, capture_output=True, text=True,
+        env=env, timeout=timeout, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
 
 
 def free_port() -> int:
@@ -100,7 +109,8 @@ def serving(cfg, db, ctl):
 def wait_for(condition, timeout: float = 240) -> None:
     """Return when the event has happened. The timeout only ends a hang; a loaded machine is slow, not wrong."""
     deadline = time.time() + timeout
-    while not condition() and time.time() < deadline:
+    while not condition():
+        assert time.time() < deadline, f"not within {timeout:.0f}s"
         time.sleep(0.2)
 
 
@@ -221,3 +231,35 @@ reports_to = "boss"
 
 MODS = Path(__file__).parent.parent / "examples" / "mods"
 WITH_MODS = HEAD.replace("[run]", f'[run]\nmods = ["{MODS}/standup.py", "{MODS}/rules.py"]')
+
+
+def race(*fns):
+    """Run the callables at once on threads behind a barrier, as FastAPI's thread pool runs concurrent
+    requests. Returns each one's result, or the exception it raised."""
+    was = sys.getswitchinterval()
+    sys.setswitchinterval(
+        1e-6
+    )  # switch threads as often as possible, so an unguarded read-then-write interleaves
+    gate, out = threading.Barrier(len(fns)), [None] * len(fns)
+
+    def run(i, fn):
+        gate.wait()
+        try:
+            out[i] = fn()
+        except Exception as e:  # noqa: BLE001
+            out[i] = e
+
+    threads = [threading.Thread(target=run, args=(i, f)) for i, f in enumerate(fns)]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(was)
+    return out
+
+
+def endpoints(app) -> dict:
+    """{(method, path): the route's function}, to call a route as FastAPI does, on this thread."""
+    return {(m, r.path): r.endpoint for r in app.routes if hasattr(r, "methods") for m in r.methods}

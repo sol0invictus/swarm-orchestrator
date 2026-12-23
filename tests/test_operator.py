@@ -21,8 +21,8 @@ def test_limits_change_live_and_other_settings_are_refused_with_the_reason(make)
         assert db.one("SELECT data FROM events WHERE kind='setting'")
         for bad, why in (
             ("run.name=x", "only limits"),
-            ("limits.nope=1", "no limit called nope"),
-            ("limits.max_turns=many", "same kind"),
+            ("limits.nope=1", "[limits]: unknown key 'nope'"),
+            ("limits.max_turns=many", "max_turns must be a whole number, not 'many'"),
         ):
             code, answer = call("human", "POST", "/api/set", {"setting": bad})
             assert code == 400 and why in answer["detail"]

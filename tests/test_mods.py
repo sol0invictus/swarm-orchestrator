@@ -86,7 +86,9 @@ def test_a_mod_changes_how_a_run_works_end_to_end(make):
         + '[[agents]]\nname = "w"\nharness = "command"\ncommand = "bash {dir}/dealt.sh"\ncount = 2\n',
         {"dealt.sh": DEALT},
     )
-    assert cfg.mods == ("standup", "rules") and cfg.effective["run"]["mods"][0] == str(MODS / "standup.py")
+    assert (
+        cfg.mods == (str(MODS / "standup.py"), str(MODS / "rules.py")) == tuple(cfg.effective["run"]["mods"])
+    )
     kickoff = ctl._kickoff(ctl.specs["w1"], False)
     assert "Tasks are dealt out to agents in turn" in kickoff and "Every 3 turns, record a standup" in kickoff
     assert 'swarm standup "<text>"' in kickoff and "record what you did" in kickoff
@@ -146,9 +148,13 @@ def test_mod_choices_exist_only_in_runs_that_name_the_mod(make, tmp_path):
     plain = tmp_path / "plain.toml"
     plain.write_text(HEAD.replace("{port}", "0") + WORKERS.format(n=1))
     assert load(plain).mods == () and "standup" not in mods.command.names(load(plain).mods)
-    with pytest.raises(ConfigError, match=r"\[org\] claim must be one of: open, assigned, auction$"):
+    with pytest.raises(
+        ConfigError, match=r"\[org\] claim must be one of open, assigned, auction, not 'round-robin'$"
+    ):
         load(plain, {"org.claim": "round-robin"})
-    with pytest.raises(ConfigError, match=r"\[decide\] rule must be one of: majority, consensus, leader$"):
+    with pytest.raises(
+        ConfigError, match=r"\[decide\] rule must be one of majority, consensus, leader, not 'two-thirds'$"
+    ):
         load(plain, {"decide.rule": "two-thirds"})
     with pytest.raises(ValueError, match="rule must be one of"):
         protocols.open_decision(db, load(plain), "human", "Again?", ["a", "b"], rule="two-thirds")
@@ -220,7 +226,7 @@ def test_a_mod_sets_who_may_hire_retire_vote_post_and_run(make):
     assert [m["body"] for m in flagged] == ["w3 set off `git-push`.", "w3 set off `force-push`."]
     with pytest.raises(ConfigError, match=r"\[mod.charter\] has no strike; it has: posts_per_hour, strikes"):
         load(Path(cfg.data_dir).parent.parent / "swarm.toml", {"mod.charter.strike": 2})
-    with pytest.raises(ConfigError, match="leave it empty for nobody, or .* hire must be one of"):
+    with pytest.raises(ConfigError, match=r"\[org\] hire must be one of .*, or empty for none, not 'nobody'"):
         load(Path(cfg.data_dir).parent.parent / "swarm.toml", {"org.hire": "nobody"})
     listing = mods.describe(cfg.mods)
     assert (

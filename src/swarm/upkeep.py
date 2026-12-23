@@ -6,11 +6,10 @@ for the merged work to be verified.
 Each is a handler of the `tick` event, registered like a mod's and run before them. What a job
 remembers between ticks is in `ctl.state`. Each has a setting that switches it off."""
 
-import threading
 import time
 from fnmatch import fnmatch
 
-from . import board, gitview, mods, protocols
+from . import board, mods, protocols, runend, sandbox
 from .mergeq import git
 
 
@@ -63,7 +62,7 @@ def stalls(ctl) -> None:
         since = max(r["turn"] or r["created"] or now, r["claimed"] or 0)
         if (
             not r["tasks"] or now - since < minutes * 60 or reported.get(r["name"]) == since
-            or r["name"] in ctl.procs or r["name"] in ctl.waiting
+            or ((rt := ctl.runtime.get(r["name"])) and rt.busy)
         ):  # fmt: skip
             continue
         reported[r["name"]] = since
@@ -76,8 +75,15 @@ def stalls(ctl) -> None:
 
 
 def changed_files(ctl, name: str) -> set[str]:
-    """Files an agent has changed against the integration branch: committed, edited or new."""
-    wt, integ = gitview.work(ctl.cfg, name), ctl.cfg.integration_branch
+    """Files an agent has changed against the integration branch: committed, edited or new. A
+    sandboxed agent's own repository is not read (git there runs the agent's hooks): what it has
+    committed, as collected after its last turn, is what counts."""
+    cfg, integ = ctl.cfg, ctl.cfg.integration_branch
+    if sandbox.on(cfg):
+        return set(
+            git(cfg.run.repo, "diff", "--name-only", f"{integ}...{cfg.branch(name)}", check=False).split()
+        )
+    wt = cfg.worktree(name)
     out = (
         git(wt, "diff", "--name-only", f"{integ}...HEAD", check=False),
         git(wt, "diff", "--name-only", "HEAD", check=False),
@@ -93,7 +99,7 @@ def overlaps(ctl) -> list[dict]:
 
 def scan_overlaps(ctl) -> None:
     """Look for files two agents with tasks are both changing; tell both once per pair and tasks."""
-    db, told = ctl.db, ctl.state.setdefault("overlap_told", set())
+    db, told = ctl.db, ctl.state.setdefault("overlap_told", {})  # (a, b) -> their tasks when told
     held = {
         r["name"]: r["tasks"]
         for r in db.q(
@@ -112,10 +118,12 @@ def scan_overlaps(ctl) -> None:
         for i, a in enumerate(agents):
             for b in agents[i + 1 :]:
                 pairs.setdefault((a, b), []).append(path)
+    for pair in [p for p in told if not set(p) <= set(held)]:  # one of them holds no task now
+        del told[pair]
     for (a, b), paths in pairs.items():
-        if (a, b, held[a], held[b]) in told:
+        if told.get((a, b)) == (held[a], held[b]):
             continue
-        told.add((a, b, held[a], held[b]))
+        told[(a, b)] = (held[a], held[b])
         db.set_meta("overlaps", str(int(db.meta("overlaps", "0")) + 1))
         ctl.emit("overlap", paths=paths, agents=[a, b])
         for me, other in ((a, b), (b, a)):
@@ -127,14 +135,13 @@ def scan_overlaps(ctl) -> None:
 @mods.on("tick")
 def watch_overlaps(ctl) -> None:
     """`limits.overlap_warnings`: every `overlap_seconds`, scan in a thread so git never holds up the tick."""
-    now, running = time.time(), ctl.state.get("overlap_thread")
-    if not ctl.cfg.limits.overlap_warnings or (running and running.is_alive()):
+    now, running = time.time(), ctl.state.get("overlap_scan")
+    if not ctl.cfg.limits.overlap_warnings or (running and not running.done()):
         return
     if now - ctl.state.get("overlaps_checked", 0) < ctl.cfg.limits.overlap_seconds:
         return
     ctl.state["overlaps_checked"] = now
-    ctl.state["overlap_thread"] = threading.Thread(target=scan_overlaps, args=(ctl,), daemon=True)
-    ctl.state["overlap_thread"].start()
+    ctl.state["overlap_scan"] = ctl.offload(scan_overlaps, ctl)
 
 
 @mods.on("tick")
@@ -142,14 +149,15 @@ def ask_verifiers(ctl) -> None:
     """Once every task is done and nothing is in the queue, ask the verifiers to check the merged
     work. Once per state of the integration branch."""
     db, head = ctl.db, ctl.mq.head
-    if ctl.cfg.run.stop_when != "verified" or db.meta("verify_asked") == head or ctl.mq.busy:
+    if ctl.cfg.run.stop_when != "verified" or db.meta("verify_asked") == head:
         return
     if db.val("SELECT COUNT(*) FROM verifications WHERE cmd='' AND sha=?", head):
         return
     tasks = db.one("SELECT COUNT(*) AS n, SUM(status!='done') AS left FROM tasks")
-    waiting = db.val("SELECT COUNT(*) FROM submissions WHERE status IN ('in_review', 'queued', 'testing')")
-    if not tasks["n"] or tasks["left"] or waiting:
+    if not tasks["n"] or tasks["left"]:
         return
+    if any(b.kind in ("merge", "review", "operator") for b in runend.pending(ctl)):
+        return  # work that would change the merged work is still on its way
     db.set_meta("verify_asked", head)
     text = ctl.text("verify-request", sha=head[:10])
     for name, spec in ctl.specs.items():

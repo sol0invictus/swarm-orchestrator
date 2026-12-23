@@ -59,7 +59,7 @@ def test_fork_continues_from_a_checkpoint_under_a_changed_organisation(make):
     # Agents start with a fresh memory and are pointed at their notes.
     ctl2 = Controller(cfg2, db2)
     ctl2.setup()
-    prompt, _, cause = ctl2._next_prompt(ctl2.specs["w1"], db2.agent("w1"))
+    prompt, _, cause, *_ = ctl2._next_prompt(ctl2.specs["w1"], db2.agent("w1"))
     assert cause == "fresh" and "cleared memory" in prompt
     # The original run is untouched, and a name cannot be forked into twice.
     assert db.val("SELECT COUNT(*) FROM submissions WHERE status='merged'") == 2

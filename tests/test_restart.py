@@ -144,3 +144,29 @@ def test_restart_moves_one_run_onto_new_processes_and_leaves_others_alone(tmp_pa
     assert m.control_run("live", "stop") == "live: stopped"
     assert m.restart_run("live") == "live: restarted"  # a stopped run is started
     assert run("live")["state"] == "running"
+
+
+def test_schema_4_moves_decision_options_to_rows_and_keeps_one_copy_of_a_lesson(tmp_path):
+    old = tmp_path / "v3.db"
+    con = sqlite3.connect(old)
+    con.executescript(
+        "CREATE TABLE decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, question TEXT, options TEXT, "
+        "opened_by TEXT, rule TEXT, rounds INTEGER, round INTEGER DEFAULT 1, round_started REAL, voters TEXT, "
+        "leader TEXT, gate INTEGER DEFAULT 0, status TEXT DEFAULT 'open', outcome INTEGER, unanimous INTEGER, "
+        "closed REAL, detail TEXT DEFAULT '');"
+        "INSERT INTO decisions(question, options, voters, status, outcome) VALUES('q', '[\"Tabs\", \"spaces\"]', '[]', 'decided', 2);"
+        "CREATE TABLE lessons(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, about TEXT DEFAULT '', by TEXT, ts REAL, "
+        "used INTEGER DEFAULT 0);"
+        "INSERT INTO lessons(text) VALUES('Run it slow'), ('run  it SLOW'), ('other');"
+        "PRAGMA user_version=3;"
+    )
+    con.close()
+    db = DB(old)
+    from swarm import memory, protocols
+
+    assert protocols._row(db, 1)["options"] == ["Tabs", "spaces"] and protocols.settled(db) == ["q -> spaces"]
+    assert [r["text"] for r in db.q("SELECT text FROM lessons ORDER BY id")] == ["Run it slow", "other"]
+    assert memory.remember(db, "w1", "RUN IT SLOW") == (1, False)
+    db.close()
+    assert version(old) == SCHEMA_VERSION
+    DB(old).close()  # opening it again changes nothing

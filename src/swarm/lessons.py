@@ -38,9 +38,36 @@ def clip(text: str, n: int = CLIP) -> str:
 # ---- the project's store ------------------------------------------------------------------------
 
 
-def open_store(directory: Path) -> sqlite3.Connection:
-    directory.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(directory / "memory.db", timeout=10)
+class StoreError(ValueError):
+    """The project's store is missing, or an import is malformed."""
+
+
+# What `import_` reads from each line, by kind: None marks a field it needs, anything else its default.
+FIELDS = {
+    "lesson": {
+        "text": None,
+        "about": "",
+        "by": "",
+        "ts": 0.0,
+        "run": "",
+        "origin": "agent",
+        "shown": 0,
+        "first": 0,
+    },
+    "fact": {"key": None, "body": None, "by": "", "ts": 0.0, "run": ""},
+}
+
+
+def open_store(directory: Path, create: bool = True) -> sqlite3.Connection:
+    """The project's store in `directory`. Without `create`, one that is not there is an error, not made."""
+    path = directory / "memory.db"
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
+    elif not path.exists():
+        raise StoreError(f"there is no project memory at {path}")
+    conn = sqlite3.connect(
+        path if create else f"{path.resolve().as_uri()}?mode=rw", uri=not create, timeout=10
+    )
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     return conn
@@ -55,43 +82,62 @@ def keep(cfg, sql: str, *args) -> None:
 
 def listing(directory: Path) -> list[dict]:
     """The project's lessons, the ones that helped most first."""
-    with closing(open_store(directory)) as conn:
+    with closing(open_store(directory, create=False)) as conn:
         rows = conn.execute("SELECT * FROM lessons ORDER BY first DESC, shown DESC, ts DESC").fetchall()
     return [dict(r) for r in rows]
 
 
 def forget(directory: Path, lesson: int) -> bool:
-    with closing(open_store(directory)) as conn, conn:
+    with closing(open_store(directory, create=False)) as conn, conn:
         return conn.execute("DELETE FROM lessons WHERE id=?", (lesson,)).rowcount > 0
 
 
 def export(directory: Path) -> str:
-    with closing(open_store(directory)) as conn:
+    with closing(open_store(directory, create=False)) as conn:
         rows = [("lesson", r) for r in conn.execute("SELECT * FROM lessons ORDER BY id")]
         rows += [("fact", r) for r in conn.execute("SELECT * FROM facts ORDER BY key")]
     return "".join(json.dumps({"kind": kind, **dict(r)}) + "\n" for kind, r in rows)
 
 
-def import_(directory: Path, text: str) -> tuple[int, int]:
-    """Lessons and facts from `export`'s lines; those already there are left alone. (lessons, facts) added."""
-    added = [0, 0]
-    with closing(open_store(directory)) as conn, conn:
-        for line in filter(str.strip, text.splitlines()):
+def parse(text: str) -> list[tuple[str, dict]]:
+    """`export`'s lines as (kind, fields), each field there or defaulted. A line that is not one names its number."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
             r = json.loads(line)
-            if r["kind"] == "lesson":
+        except ValueError as e:
+            raise StoreError(f"line {n} is not JSON: {e}") from None
+        kind = r.get("kind") if isinstance(r, dict) else None
+        if kind not in FIELDS:
+            raise StoreError(f"line {n}: the kind is one of {', '.join(FIELDS)}, not {kind!r}")
+        got = {k: v if r.get(k) is None else r[k] for k, v in FIELDS[kind].items()}
+        if missing := [k for k, v in FIELDS[kind].items() if v is None and not str(got[k] or "").strip()]:
+            raise StoreError(f"line {n}: a {kind} needs {', '.join(missing)}")
+        out.append((kind, got))
+    return out
+
+
+def import_(directory: Path, text: str) -> tuple[int, int]:
+    """Lessons and facts from `export`'s lines; those already there are left alone. (lessons, facts) added.
+    All or nothing: one bad line imports none."""
+    rows, added = parse(text), [0, 0]
+    with closing(open_store(directory)) as conn, conn:
+        for kind, r in rows:
+            if kind == "lesson":
                 conn.execute(
                     "INSERT OR IGNORE INTO lessons(key, text, about, by, ts, run, origin, shown, first) "
                     "VALUES(?,?,?,?,?,?,?,?,?)",
                     (memory.norm(r["text"]), r["text"], r["about"], r["by"], r["ts"], r["run"], r["origin"],
                      r["shown"], r["first"]),
                 )  # fmt: skip
-                added[0] += conn.execute("SELECT changes()").fetchone()[0]
             else:
                 conn.execute(
                     "INSERT OR IGNORE INTO facts(key, body, by, ts, run) VALUES(?,?,?,?,?)",
                     (r["key"], r["body"], r["by"], r["ts"], r["run"]),
                 )
-                added[1] += conn.execute("SELECT changes()").fetchone()[0]
+            added[kind == "fact"] += conn.execute("SELECT changes()").fetchone()[0]
     return added[0], added[1]
 
 
@@ -105,18 +151,21 @@ def begin(ctl) -> None:
     if cfg.run.memory != "project" or db.meta("memory:begun"):
         return
     db.set_meta("memory:begun", "1")
-    cap = cfg.limits.max_lessons // 2 or -1  # room is left for what this run learns
+    cap = (
+        max(cfg.limits.max_lessons // 2, 1) if cfg.limits.max_lessons else -1
+    )  # room is left for what this run learns
     with closing(open_store(cfg.project_dir)) as conn, conn:
         conn.execute("UPDATE lessons SET idle=idle+1")
         if cfg.limits.lesson_runs:
             conn.execute("DELETE FROM lessons WHERE idle>=?", (cfg.limits.lesson_runs,))
         old = conn.execute("SELECT * FROM lessons ORDER BY first DESC, shown DESC, ts DESC LIMIT ?", (cap,))
-        have = {memory.norm(r["text"]) for r in db.q("SELECT text FROM lessons")}
-        for r in (r for r in old.fetchall() if r["key"] not in have):
-            db.x(
-                "INSERT INTO lessons(text, about, by, ts, origin, run) VALUES(?,?,?,?,'project',?)",
-                r["text"], r["about"], r["by"], r["ts"], r["run"],
-            )  # fmt: skip
+        db.many(
+            "INSERT OR IGNORE INTO lessons(key, text, about, by, ts, origin, run) VALUES(?,?,?,?,?,'project',?)",
+            [
+                (memory.norm(r["text"]), r["text"], r["about"], r["by"], r["ts"], r["run"])
+                for r in old.fetchall()
+            ],
+        )
         facts = conn.execute("SELECT * FROM facts ORDER BY ts DESC LIMIT ?", (cfg.limits.max_facts or -1,))
         for f in facts.fetchall():
             db.x(
@@ -207,7 +256,7 @@ def relevant(cfg, db, files: str, text: str = "") -> list[dict]:
     rows = db.q("SELECT * FROM lessons ORDER BY id")
     found = [r for r in rows if any(p in f"{r['about']} {r['text']}" for p in paths)]
     if text.strip() and memory.words(text):
-        docs = [{"ref": r["id"], "text": f"{r['text']} {r['about']}", "ts": r["ts"]} for r in rows]
+        docs = [{"ref": r["id"], "text": memory.lesson_text(r), "ts": r["ts"]} for r in rows]
         ranked = memory.ranker(cfg.session.recall, db, cfg.session.embed_command)(text, docs)
         found += [r for r in rows if r["id"] in {d["ref"] for d in ranked} and r not in found]
     return found[: cfg.session.recall_hits]

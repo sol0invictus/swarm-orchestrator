@@ -15,7 +15,7 @@ def test_integration_branch_moves_only_after_the_gate_passes(make, tmp_path):
     # While the gate ran, the branch agents fetch from still pointed at the old commit; it still does.
     assert (tmp_path / "seen").read_text().strip() == start
     assert git(cfg.run.repo, "rev-parse", cfg.integration_branch) == start
-    assert git(ctl.mq.wt, "rev-parse", "HEAD") == start and ctl.mq.head == start
+    assert ctl.mq.head == start
     assert [s["status"] for s in db.q("SELECT * FROM submissions")] == ["rejected"]
     # A passing gate publishes the merge.
     (tmp_path / "pass").write_text("")

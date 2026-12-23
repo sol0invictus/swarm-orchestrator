@@ -1,11 +1,14 @@
 """SQLite store. One file per run holds the board, tasks, merge queue, agent state, traces and metrics."""
 
 import hashlib
-import os
 import secrets
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+from . import private
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -21,7 +24,11 @@ CREATE TABLE IF NOT EXISTS agents(
   turns INTEGER DEFAULT 0, extra_turns INTEGER DEFAULT 0,
   tokens_in INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0, usd REAL DEFAULT 0,
   -- totals last reported by the current harness session, for harnesses that report running totals
-  sess_in INTEGER DEFAULT 0, sess_out INTEGER DEFAULT 0, sess_usd REAL DEFAULT 0);
+  sess_in INTEGER DEFAULT 0, sess_out INTEGER DEFAULT 0, sess_usd REAL DEFAULT 0,
+  held_by TEXT DEFAULT '',         -- who paused it: operator | tripwire | failure | login ('' when not paused)
+  failures INTEGER DEFAULT 0,      -- failed turns in a row
+  retry INTEGER DEFAULT 0,         -- 1: its last turn did not end well, so it runs again once not_before passes
+  not_before REAL DEFAULT 0);      -- no turn starts before this time (a failure's back-off)
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, channel TEXT, thread INTEGER, author TEXT, body TEXT);
 CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, id);
@@ -67,13 +74,16 @@ CREATE TABLE IF NOT EXISTS org_changes(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, agent TEXT, boss TEXT, by TEXT);
 -- Group decisions: a question put to voters for one or more rounds (see protocols.py).
 CREATE TABLE IF NOT EXISTS decisions(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, question TEXT, options TEXT, opened_by TEXT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, question TEXT, opened_by TEXT,
   rule TEXT,                       -- majority | consensus | leader
   rounds INTEGER, round INTEGER DEFAULT 1, round_started REAL, voters TEXT, leader TEXT,
   gate INTEGER DEFAULT 0,          -- 1: no task can be taken until this is settled
   open INTEGER DEFAULT 0,          -- 1: voters may add options in round 1
   status TEXT DEFAULT 'open',      -- open | decided | failed
   outcome INTEGER, unanimous INTEGER, closed REAL, detail TEXT DEFAULT '');
+-- A decision's options, numbered from 1; `key` is the text in lower case, so an option is listed once.
+CREATE TABLE IF NOT EXISTS decision_options(
+  decision INTEGER, n INTEGER, text TEXT, key TEXT, PRIMARY KEY(decision, n), UNIQUE(decision, key));
 CREATE TABLE IF NOT EXISTS ballots(
   decision INTEGER, round INTEGER, agent TEXT, choice INTEGER, why TEXT, ts REAL,
   PRIMARY KEY(decision, round, agent));
@@ -96,6 +106,10 @@ CREATE TABLE IF NOT EXISTS responses(
 -- evidence: a command the orchestrator ran on that commit, with its exit code and output tail.
 CREATE TABLE IF NOT EXISTS verifications(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, agent TEXT, sha TEXT, ok INTEGER, text TEXT);
+-- Process groups the run started and has not yet seen end (agents' turns, gate, eval and preflight
+-- commands), so a driver that starts after one died can end them (see proc.reap). `started` is the
+-- group leader's start time as `ps` gives it, to tell the group from a later one that reused its id.
+CREATE TABLE IF NOT EXISTS procs(pgid INTEGER PRIMARY KEY, started TEXT, owner TEXT);
 CREATE TABLE IF NOT EXISTS judgments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, judge TEXT, kind TEXT, target TEXT, label TEXT, detail TEXT);
 """
@@ -104,7 +118,11 @@ CREATE TABLE IF NOT EXISTS judgments(
 LOGS = ("events", "samples", "incidents", "org_changes", "verifications")
 # The schema this code writes. Bump it whenever SCHEMA or ADDED changes: code opening a database with a
 # higher number refuses it, and a database with a lower one is migrated on open. 1 = no version stored.
-SCHEMA_VERSION = 2
+# 4: agent hold state on the row, decision options in their own table, lessons keyed by their
+# normalised text, a submission's one re-gate on its row.
+SCHEMA_VERSION = 4
+# How long a statement waits for another process's write lock before it fails with "database is locked".
+BUSY_SECONDS = 30
 # Columns added after the first release; a run started by an older version gets them on open.
 ADDED = [
     "lessons ADD COLUMN origin TEXT DEFAULT 'agent'",  # agent | auto | project
@@ -133,7 +151,18 @@ ADDED = [
     "agents ADD COLUMN sess_cached INTEGER DEFAULT 0",  # cached input tokens of the session (see pricing.py)
     "agents ADD COLUMN estimated INTEGER DEFAULT 0",  # 1: some of its usd is tokens x price, not reported by the harness
     "submissions ADD COLUMN plant INTEGER DEFAULT 0",  # 1: a known-bad change planted to test the reviewers
+    "agents ADD COLUMN held_by TEXT DEFAULT ''",
+    "agents ADD COLUMN failures INTEGER DEFAULT 0",
+    "agents ADD COLUMN retry INTEGER DEFAULT 0",
+    "agents ADD COLUMN not_before REAL DEFAULT 0",
+    "lessons ADD COLUMN key TEXT",  # norm(text): a lesson is stored once (see _schema_4)
+    "submissions ADD COLUMN regated INTEGER DEFAULT 0",  # 1: gated again once after a gate that said nothing
 ]
+
+
+def norm(text: str) -> str:
+    """What makes two lessons the same: their words, in lower case."""
+    return " ".join(text.lower().split())
 
 
 OPERATOR_FILE = "operator.token"
@@ -168,26 +197,72 @@ class DB:
 
     def __init__(self, path: Path | str):
         self.path = Path(path)
-        self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._conn = sqlite3.connect(
+            path, check_same_thread=False, isolation_level=None, timeout=BUSY_SECONDS
+        )
         self._conn.row_factory = sqlite3.Row
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         try:
             found = self._conn.execute("PRAGMA user_version").fetchone()[0]
             check_version(found)
         except SchemaError:
             self._conn.close()
             raise
+        self._conn.execute("PRAGMA synchronous=NORMAL")  # per connection: takes no lock
+        if found < SCHEMA_VERSION:  # only then is there anything to write, so a reader never waits here
+            self._migrate()
+
+    def _migrate(self) -> None:
+        """Bring an older (or new, empty) database to SCHEMA_VERSION. Every step can run twice, so two
+        processes opening an old run at once, or a crash halfway, do no harm; the version goes last."""
         self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
         for column in ADDED:
             try:
                 self._conn.execute(f"ALTER TABLE {column}")
-            except sqlite3.OperationalError:  # the column is already there
-                pass
-        if found < SCHEMA_VERSION:  # writing it every time would make every open look like a change
-            self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            except sqlite3.OperationalError as e:
+                if "duplicate column name" not in str(e):
+                    raise
         self._protect_tokens()
+        self._schema_4()
+        self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def _schema_4(self) -> None:
+        """Schema 4: a decision's options move from a JSON list to decision_options, and every lesson gets
+        its key; a lesson stored twice before (two `swarm remember` at once) keeps its first copy."""
+        if "options" in {r[1] for r in self._conn.execute("PRAGMA table_info(decisions)")}:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO decision_options(decision, n, text, key) "
+                "SELECT d.id, j.key + 1, j.value, lower(j.value) FROM decisions d, json_each(d.options) j"
+            )
+            self._conn.execute("ALTER TABLE decisions DROP COLUMN options")
+        self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS lessons_key ON lessons(key)")
+        rows = self._conn.execute("SELECT id, text FROM lessons WHERE key IS NULL ORDER BY id").fetchall()
+        for lesson, text in rows:
+            self._conn.execute("UPDATE OR IGNORE lessons SET key=? WHERE id=?", (norm(text or ""), lesson))
+        self._conn.execute("DELETE FROM lessons WHERE key IS NULL")
+
+    @contextmanager
+    def tx(self) -> Iterator[None]:
+        """One transaction: every q/x/many in the block, on this thread, commits together or not at all.
+        It begins IMMEDIATE (takes the write lock up front, so a read-then-write cannot lose an update),
+        commits when the block ends, and rolls back on any exception, which it passes on. A tx inside a
+        tx joins the outer one. Other threads wait for the block to end.
+
+        Keep the block short and synchronous: never await inside it (another coroutine on this thread
+        would join the transaction), and do not emit events from it (a mod's handler would run inside it)."""
+        with self._lock:
+            if self._conn.in_transaction:
+                yield
+                return
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._conn.execute("COMMIT")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
 
     def q(self, sql: str, *args) -> list[dict]:
         with self._lock:
@@ -204,17 +279,16 @@ class DB:
         return row[0] if row else None
 
     def x(self, sql: str, *args) -> tuple[int, int]:
-        """Execute a write. Returns (lastrowid, rowcount)."""
+        """Execute a write. Returns (lastrowid, rowcount): a compare-and-set
+        (`UPDATE ... WHERE id=? AND status=?`) took effect when rowcount is 1."""
         with self._lock:
             cur = self._conn.execute(sql, args)
             return cur.lastrowid, cur.rowcount
 
     def many(self, sql: str, rows: list[tuple]) -> None:
         if rows:
-            with self._lock:
-                self._conn.execute("BEGIN")
+            with self.tx():
                 self._conn.executemany(sql, rows)
-                self._conn.execute("COMMIT")
 
     def meta(self, key: str, default: str | None = None) -> str | None:
         value = self.val("SELECT value FROM meta WHERE key=?", key)
@@ -239,11 +313,7 @@ class DB:
         return (self.path.parent / OPERATOR_FILE).read_text().strip()
 
     def set_operator_token(self, token: str) -> None:
-        file = self.path.parent / OPERATOR_FILE
-        file.unlink(missing_ok=True)
-        fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(token + "\n")
+        private.write(self.path.parent / OPERATOR_FILE, token + "\n")
         self.set_meta("operator_hash", digest(token))
 
     def issue_token(self, agent: str) -> str:

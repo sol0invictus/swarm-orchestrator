@@ -29,6 +29,7 @@ from pathlib import Path
 
 from .config import NAME, ConfigError, load
 from .metrics import CSS, chart, fmt, table
+from .schema import checked, make
 
 
 @dataclass
@@ -41,6 +42,23 @@ class Cell:
     @property
     def name(self) -> str:
         return f"{self.variant}-r{self.repeat}"
+
+
+@dataclass
+class Table:
+    """The [study] table."""
+
+    name: str = checked(pattern=NAME)
+    base: str = "swarm.toml"
+    repeats: int = checked(1, min=1)
+    parallel: int = checked(1, min=1)
+    clone_repo: bool = True
+
+
+@dataclass
+class Variant:
+    name: str = checked(pattern=NAME)
+    set: dict = checked({})
 
 
 @dataclass
@@ -60,20 +78,18 @@ def load_study(path: str | Path) -> Study:
 
 def parse_study(raw: dict, path: Path) -> Study:
     """A study from its parsed form; `path` is where its file is, or will be."""
-    s = raw.get("study", {})
-    if not NAME.match(s.get("name", "")):
-        raise ConfigError(f"[study] name must match {NAME.pattern}")
-    variants = raw.get("variants") or [{"name": "base"}]
-    names = [v.get("name", "") for v in variants]
-    if len(set(names)) != len(names) or not all(NAME.match(n) for n in names):
+    s = make(Table, raw.get("study", {}), "[study]")
+    variants = [
+        make(Variant, v, f"[[variants]] #{i}")
+        for i, v in enumerate(raw.get("variants") or [{"name": "base"}], 1)
+    ]
+    if len({v.name for v in variants}) != len(variants):
         raise ConfigError("every [[variants]] entry needs a unique name")
-    root = path.parent / ".swarm" / "studies" / s["name"]
+    root = path.parent / ".swarm" / "studies" / s.name
     cells = [
-        Cell(v["name"], r, v.get("set", {}), root / f"{v['name']}-r{r}")
-        for v in variants for r in range(1, int(s.get("repeats", 1)) + 1)
-    ]  # fmt: skip
-    base = (path.parent / s.get("base", "swarm.toml")).resolve()
-    return Study(s["name"], base, int(s.get("parallel", 1)), bool(s.get("clone_repo", True)), root, cells)
+        Cell(v.name, r, v.set, root / f"{v.name}-r{r}") for v in variants for r in range(1, s.repeats + 1)
+    ]
+    return Study(s.name, (path.parent / s.base).resolve(), s.parallel, s.clone_repo, root, cells)
 
 
 def _free_port() -> int:
@@ -95,9 +111,21 @@ def run_cell(study: Study, cell: Cell) -> str:
     if study.clone_repo:
         base = load(study.base, cell.overrides)
         repo = cell.dir / "repo"
-        if not repo.exists():
-            cmd = ["git", "clone", "-q", "--branch", base.run.base_branch, base.run.repo, str(repo)]
+        if not repo.exists():  # a copy with no way back: no remote to push to, no object shared
+            cmd = [
+                "git",
+                "clone",
+                "-q",
+                "--no-hardlinks",
+                "--branch",
+                base.run.base_branch,
+                base.run.repo,
+                str(repo),
+            ]
             subprocess.run(cmd, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "remote", "remove", "origin"], check=True, capture_output=True
+            )
         overrides["run.repo"] = str(repo)
     cmd = [sys.executable, "-m", "swarm.cli", "run", str(study.base), "--data-dir", str(cell.dir)]
     for key, value in overrides.items():

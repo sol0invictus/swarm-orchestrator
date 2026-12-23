@@ -1,10 +1,14 @@
+import json
 import time
 import zlib
 
+import pytest
 from conftest import NEVER, serving
 from test_failures import wait_for
 
+from swarm.errors import SwarmError
 from swarm.mergeq import git
+from swarm.remote import ssh_argv
 
 # Stands in for ssh: "host" is a folder of its own (its home), commands run there, and a host
 # called `bad` refuses connections. A host called `nox` has no `swarm` command.
@@ -77,4 +81,29 @@ def test_a_host_without_the_swarm_command_fails_with_a_clear_incident(make, tmp_
         wait_for(lambda: db.val("SELECT COUNT(*) FROM incidents WHERE rule='host-down'") == 1, 60)
         wait_for(lambda: db.agent("a")["note"] == "no host is up")
     assert "swarm is not installed" in db.val("SELECT excerpt FROM incidents WHERE rule='host-down'")
-    assert db.agent("a")["turns"] == 0 and ctl.not_before["a"] > time.time() + 30
+    assert db.agent("a")["turns"] == 0 and db.agent("a")["not_before"] > time.time() + 30
+
+
+@pytest.mark.parametrize(
+    ("hosts", "folder"),
+    [
+        (["-oProxyCommand=touch /tmp/x"], "swarm"),
+        (["h1 -v"], "swarm"),
+        (["h1;id"], "swarm"),
+        (["h1"], 'x"$(id)'),
+    ],
+)
+def test_a_host_or_folder_that_would_inject_options_or_shell_is_refused(make, tmp_path, hosts, folder):
+    toml = (
+        NEVER + f'[sandbox]\nkind = "ssh"\nhosts = {json.dumps(hosts)}\nremote_dir = {json.dumps(folder)}\n'
+    )
+    with pytest.raises(SwarmError, match="sandbox"):
+        make(toml + '[[agents]]\nname = "a"\nharness = "command"\ncommand = "true"\n')
+
+
+def test_plain_ssh_never_prompts_and_gives_up_on_a_host_that_does_not_answer():
+    assert ssh_argv("ssh -i key") == ["ssh", "-i", "key", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    assert ssh_argv("/usr/bin/ssh -o ConnectTimeout=3 -o batchmode=no") == [
+        "/usr/bin/ssh", "-o", "ConnectTimeout=3", "-o", "batchmode=no",
+    ]  # fmt: skip
+    assert ssh_argv("/opt/fakessh") == ["/opt/fakessh"]  # another program's options are its own

@@ -13,15 +13,27 @@ command = "trap '' TERM; while true; do echo working; sleep 0.1; done"
 """
 
 
-def test_a_turn_that_never_ends_is_cut_at_the_timeout_and_is_not_a_failure(make):
+def test_a_turn_that_never_ends_is_cut_at_the_timeout_and_counts_as_a_failure(make):
     cfg, db, ctl = make(NEVER + STUBBORN)
     with serving(cfg, db, ctl):
         wait_for(lambda: db.val("SELECT COUNT(*) FROM turns") == 1, 40)
+        time.sleep(1)
     turn = db.one("SELECT * FROM turns")
     assert 1.5 < turn["ended"] - turn["started"] < 15 and "timed out" in turn["error"]
     assert db.val("SELECT COUNT(*) FROM incidents WHERE rule='timeout' AND agent='a'") == 1
-    assert ctl.failures["a"] == 0 and db.agent("a")["hold"] == ""
-    assert not ctl.procs
+    a = db.agent("a")
+    assert a["failures"] == 1 and a["hold"] == "" and 10 < a["not_before"] - time.time() <= 20  # it backs off
+    assert db.val("SELECT COUNT(*) FROM turns") == 1  # no turn right after it
+    assert not any(rt.proc for rt in ctl.runtime.values())
+
+
+def test_a_harness_that_hangs_every_turn_is_paused_like_any_failing_one(make):
+    cfg, db, ctl = make(NEVER + STUBBORN)
+    db.x("UPDATE agents SET failures=2 WHERE name='a'")  # two turns timed out already
+    with serving(cfg, db, ctl):
+        wait_for(lambda: db.agent("a")["hold"] == "paused", 40)
+    a = db.agent("a")
+    assert a["held_by"] == "failure" and a["note"].startswith("paused after 3 failed turns in a row")
 
 
 FAKE_CLAUDE = """#!/bin/bash
@@ -55,4 +67,4 @@ def test_a_turn_is_stopped_when_it_uses_up_the_agents_budget(make, tmp_path, mon
         wait_for(lambda: db.agent("a")["turns"] == 1, 30)
     turn = db.one("SELECT * FROM turns")
     assert turn["error"] == "token budget used" and turn["usd"] == 0  # cut before the final line
-    assert ctl.failures["a"] == 0 and db.agent("a")["state"] == "exhausted"
+    assert db.agent("a")["failures"] == 0 and db.agent("a")["state"] == "exhausted"

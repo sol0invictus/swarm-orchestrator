@@ -15,10 +15,10 @@ import json
 import time
 from collections import Counter
 
-from . import board, mods, org
+from . import board, change, mods, org
 from .config import Config
 from .db import DB
-from .mergeq import SwarmError
+from .errors import SwarmError
 from .metrics import bid_ratios, scores
 
 
@@ -54,11 +54,16 @@ mods.voters("team")(
 # ---- decisions -------------------------------------------------------------------------
 
 
+QUOTED = 3  # the most reasons from the last round that a decision's announcement quotes
+QUOTE_CHARS = 200  # and the most of each it quotes
+
+
 def _row(db: DB, decision: int) -> dict:
     d = db.one("SELECT * FROM decisions WHERE id=?", decision)
     if not d:
         raise SwarmError(f"no decision {decision}")
-    return {**d, "options": json.loads(d["options"]), "voters": json.loads(d["voters"])}
+    options = db.q("SELECT text FROM decision_options WHERE decision=? ORDER BY n", decision)
+    return {**d, "options": [o["text"] for o in options], "voters": json.loads(d["voters"])}
 
 
 def ballots(db: DB, decision: int, round_: int) -> list[dict]:
@@ -69,14 +74,14 @@ def open_decision(
     db: DB, cfg: Config, opener: str, question: str, options: list[str],
     rule: str = "", rounds: int = 0, gate: bool = False, free: bool = False,
 ) -> int:  # fmt: skip
-    question, options = question.strip(), [str(o).strip() for o in options]
+    question, options = question.strip(), [str(o).strip()[:200] for o in options]
     rule, rounds = rule or cfg.decide.rule, rounds or max(cfg.decide.rounds, 1 + free)
     if (
         not question
         or not (free or 2 <= len(options))
         or len(options) > 8
         or not all(options)
-        or len(set(options)) < len(options)
+        or len({o.lower() for o in options}) < len(options)
     ):
         raise SwarmError("a decision needs a question and 2 to 8 different options (an open one, 0 to 8)")
     mods.decision_rule.check(rule, cfg.mods)
@@ -88,13 +93,23 @@ def open_decision(
         raise SwarmError("there is nobody to decide this with")
     leader = min(voters, key=lambda v: (len(org.chain(t, v)), v != opener, v))
     now = time.time()
-    decision = db.x(
-        "INSERT INTO decisions(ts, question, options, opened_by, rule, rounds, voters, leader, gate, open, round_started) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        now, question, json.dumps(options), opener, rule, rounds, json.dumps(voters), leader, int(gate), int(free), now,
-    )[0]  # fmt: skip
-    _announce(db, _row(db, decision))
+    with change.atomic(db):
+        decision = db.x(
+            "INSERT INTO decisions(ts, question, opened_by, rule, rounds, voters, leader, gate, open, round_started) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            now, question, opener, rule, rounds, json.dumps(voters), leader, int(gate), int(free), now,
+        )[0]  # fmt: skip
+        db.many(
+            "INSERT INTO decision_options(decision, n, text, key) VALUES(?,?,?,?)",
+            [(decision, n, o, o.lower()) for n, o in enumerate(options, 1)],
+        )
+        _announce(db, _row(db, decision))
     return decision
+
+
+def _clip(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= QUOTE_CHARS else text[: QUOTE_CHARS - 3] + "..."
 
 
 def _announce(db: DB, d: dict) -> None:
@@ -107,10 +122,18 @@ def _announce(db: DB, d: dict) -> None:
             f'`swarm vote {d["id"]} --add "<option>" --why "<reason>"`. Later rounds vote on the options collected.'
         )
     if d["round"] > 1:
-        lines.append("Last round the group was split:")
-        lines += [
-            f"  {b['agent']} chose {b['choice']}: {b['why']}" for b in ballots(db, d["id"], d["round"] - 1)
-        ]
+        cast = ballots(db, d["id"], d["round"] - 1)
+        tally = Counter(b["choice"] for b in cast)
+        lines.append(
+            "Last round the group was split: "
+            + ", ".join(f"{n} for {c}" for c, n in sorted(tally.items()))
+            + ". Some of the reasons:"
+        )
+        first = {}  # one reason for each option first, so every side is heard
+        for b in cast:
+            first.setdefault(b["choice"], b)
+        quoted = [*first.values(), *(b for b in cast if b not in first.values())][:QUOTED]
+        lines += [f"  {b['agent']} chose {b['choice']}: {_clip(b['why'])}" for b in quoted]
         lines.append("Weigh these reasons. Keep your choice or change it.")
     if d["gate"]:
         lines.append("Work waits on this: no task can be taken until it is settled.")
@@ -120,69 +143,93 @@ def _announce(db: DB, d: dict) -> None:
 
 
 def vote(db: DB, cfg: Config, me: str, decision: int, choice: int, why: str, add: str = "") -> str:
-    d = _row(db, decision)
-    if d["status"] != "open":
-        raise SwarmError(f"decision {decision} is already settled")
-    if me not in d["voters"]:
-        raise SwarmError(f"you are not one of the voters of decision {decision}")
-    if add.strip():
-        choice = _add_option(db, d, add.strip())
+    """Cast or change `me`'s ballot in the current round; the round closes as soon as nobody able is
+    still to vote. One transaction, so two last ballots at once settle the decision once."""
+    with change.atomic(db):
         d = _row(db, decision)
-    if not 1 <= choice <= len(d["options"]):
-        raise SwarmError(f"choose an option number from 1 to {len(d['options'])}")
-    db.x(
-        "INSERT INTO ballots(decision, round, agent, choice, why, ts) VALUES(?,?,?,?,?,?) "
-        "ON CONFLICT(decision, round, agent) DO UPDATE SET choice=excluded.choice, why=excluded.why, ts=excluded.ts",
-        decision, d["round"], me, choice, why.strip()[:1000], time.time(),
-    )  # fmt: skip
-    _advance(db, d, timed_out=False)
-    return _row(db, decision)["status"]
+        if d["status"] != "open":
+            raise SwarmError(f"decision {decision} is already settled")
+        if me not in d["voters"]:
+            raise SwarmError(f"you are not one of the voters of decision {decision}")
+        if add.strip():
+            choice = _add_option(db, d, add.strip()[:200])
+            d = _row(db, decision)
+        if not 1 <= choice <= len(d["options"]):
+            raise SwarmError(f"choose an option number from 1 to {len(d['options'])}")
+        db.x(
+            "INSERT INTO ballots(decision, round, agent, choice, why, ts) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(decision, round, agent) DO UPDATE SET choice=excluded.choice, why=excluded.why, ts=excluded.ts",
+            decision, d["round"], me, choice, why.strip()[:1000], time.time(),
+        )  # fmt: skip
+        _advance(db, decision)
+        return db.val("SELECT status FROM decisions WHERE id=?", decision)
 
 
 def _add_option(db: DB, d: dict, text: str) -> int:
     """A voter's own option, in the first round of an open decision: its number (that of an equal one, if listed)."""
     if not d["open"] or d["round"] != 1:
         raise SwarmError("options can only be added in the first round of an open decision")
-    same = [i for i, o in enumerate(d["options"], 1) if o.lower() == text.lower()]
+    same = db.val("SELECT n FROM decision_options WHERE decision=? AND key=?", d["id"], text.lower())
     if same:
-        return same[0]
+        return same
     if len(d["options"]) >= 8:
         raise SwarmError("a decision has at most 8 options: vote for one of them")
-    db.x("UPDATE decisions SET options=? WHERE id=?", json.dumps(d["options"] + [text[:200]]), d["id"])
-    return len(d["options"]) + 1
+    db.x(
+        "INSERT INTO decision_options(decision, n, text, key) "
+        "SELECT ?, COALESCE(MAX(n), 0) + 1, ?, ? FROM decision_options WHERE decision=?",
+        d["id"], text, text.lower(), d["id"],
+    )  # fmt: skip
+    return db.val("SELECT n FROM decision_options WHERE decision=? AND key=?", d["id"], text.lower())
 
 
 def recount(db: DB) -> None:
-    """Close the open rounds that only wait for voters who have gone: call it when one leaves or runs out of turns."""
-    for r in db.q("SELECT id FROM decisions WHERE status='open'"):
-        _advance(db, _row(db, r["id"]), timed_out=False)
+    """Someone can no longer act (it left, or ran out of turns): settle what only waited for them. Its
+    tasks, proposals and asks first (board.recheck), then the rounds that only wait for voters who have gone."""
+    with change.atomic(db):
+        board.recheck(db)
+        for r in db.q("SELECT id FROM decisions WHERE status='open'"):
+            _advance(db, r["id"])
 
 
-def _advance(db: DB, d: dict, timed_out: bool) -> None:
-    cast = ballots(db, d["id"], d["round"])
-    able = {r["name"] for r in db.q("SELECT name FROM agents WHERE hold='' AND state!='exhausted'")}
-    waiting = (set(d["voters"]) & able) - {b["agent"] for b in cast}
-    if waiting and not timed_out:
-        return
-    now = time.time()
-    if not cast:  # the round ran out with no vote at all
-        db.x("UPDATE decisions SET status='failed', closed=?, detail='nobody voted' WHERE id=?", now, d["id"])
-        return
-    tally = Counter(b["choice"] for b in cast)
-    unanimous = len(tally) == 1
-    if not unanimous and d["round"] < d["rounds"]:
-        db.x("UPDATE decisions SET round=round+1, round_started=? WHERE id=?", now, d["id"])
-        _announce(db, _row(db, d["id"]))
-        return
-    outcome, detail = mods.decision_rule.get(d["rule"])(d, cast, tally)
-    db.x(
-        "UPDATE decisions SET status='decided', outcome=?, unanimous=?, closed=?, detail=? WHERE id=?",
-        outcome, int(unanimous), now, detail, d["id"],
-    )  # fmt: skip
-    text = f"Decision #{d['id']} is settled: {d['question']} -> {d['options'][outcome - 1]} ({detail}). Act on it."
-    for voter in d["voters"]:
-        board.tell(db, voter, text)
-    db.emit("decided", decision=_row(db, d["id"]))
+def _advance(db: DB, decision: int, late: float = 0) -> None:
+    """Close the decision's round if it has a ballot and nobody who can still vote is to vote, or if it
+    began before `late`.
+    Every write is a compare-and-set on the round, so a round closes once."""
+    with change.atomic(db):
+        d = _row(db, decision)
+        if d["status"] != "open":
+            return
+        cast = ballots(db, d["id"], d["round"])
+        waiting = (set(d["voters"]) & board.able(db)) - {b["agent"] for b in cast}
+        if (waiting or not cast) and d["round_started"] >= late:
+            return  # with no ballot yet the round stays open: a voter who cannot act may still vote
+        now, same = time.time(), "WHERE id=? AND status='open' AND round=?"
+        if not cast:  # the round ran out with no vote at all
+            db.x(
+                f"UPDATE decisions SET status='failed', closed=?, detail='nobody voted' {same}",
+                now,
+                d["id"],
+                d["round"],
+            )
+            return
+        tally = Counter(b["choice"] for b in cast)
+        unanimous = len(tally) == 1
+        if not unanimous and d["round"] < d["rounds"]:
+            if db.x(f"UPDATE decisions SET round=round+1, round_started=? {same}", now, d["id"], d["round"])[
+                1
+            ]:
+                _announce(db, _row(db, d["id"]))
+            return
+        outcome, detail = mods.decision_rule.get(d["rule"])(d, cast, tally)
+        if not db.x(
+            f"UPDATE decisions SET status='decided', outcome=?, unanimous=?, closed=?, detail=? {same}",
+            outcome, int(unanimous), now, detail, d["id"], d["round"],
+        )[1]:  # fmt: skip
+            return
+        text = f"Decision #{d['id']} is settled: {d['question']} -> {d['options'][outcome - 1]} ({detail}). Act on it."
+        for voter in d["voters"]:
+            board.tell(db, voter, text)
+        change.later(db, "decided", decision=_row(db, d["id"]))
 
 
 def gating(db: DB) -> list[int]:
@@ -191,8 +238,11 @@ def gating(db: DB) -> list[int]:
 
 
 def settled(db: DB) -> list[str]:
-    rows = db.q("SELECT question, options, outcome FROM decisions WHERE status='decided' ORDER BY id")
-    return [f"{r['question']} -> {json.loads(r['options'])[r['outcome'] - 1]}" for r in rows]
+    rows = db.q(
+        "SELECT d.question, o.text FROM decisions d JOIN decision_options o ON o.decision=d.id AND o.n=d.outcome "
+        "WHERE d.status='decided' ORDER BY d.id"
+    )
+    return [f"{r['question']} -> {r['text']}" for r in rows]
 
 
 def view(db: DB) -> list[dict]:
@@ -325,12 +375,14 @@ def bid(db: DB, cfg: Config, me: str, task: int, turns: int, why: str) -> None:
 
 
 def _award(db: DB, cfg: Config, winner) -> None:
+    """Give each auctioned task whose bidding is over to the winning bid of an agent that can still act.
+    With no such bid, the task stays open."""
     open_bids = db.q(
         "SELECT b.*, t.lane, t.title FROM bids b JOIN tasks t ON t.id=b.task WHERE t.status='open' ORDER BY b.ts"
     )
     if not open_bids:
         return
-    able = db.q("SELECT name, lane FROM agents WHERE hold='' AND state!='exhausted'")
+    able = {r["name"]: r["lane"] for r in db.q(f"SELECT name, lane FROM agents WHERE {board.ABLE}")}
     load = {  # turns each agent has promised for auctioned tasks it still holds
         r["agent"]: r["turns"]
         for r in db.q(
@@ -340,17 +392,19 @@ def _award(db: DB, cfg: Config, winner) -> None:
     }
     now = time.time()
     for task in dict.fromkeys(b["task"] for b in open_bids):
-        bids = [b for b in open_bids if b["task"] == task]
-        eligible = {a["name"] for a in able if not bids[0]["lane"] or a["lane"] == bids[0]["lane"]}
+        bids = [b for b in open_bids if b["task"] == task and b["agent"] in able]
+        if not bids:
+            continue
+        eligible = {a for a, lane in able.items() if not bids[0]["lane"] or lane == bids[0]["lane"]}
         if eligible - {b["agent"] for b in bids} and now - bids[0]["ts"] < cfg.org.auction_seconds:
             continue  # someone may still bid
         won = winner(bids, load, *((scores(db), bid_ratios(db)) if cfg.org.use_records else ()))
-        if db.x(
-            "UPDATE tasks SET status='claimed', owner=?, claimed=?, assigned_by='auction' WHERE id=? AND status='open'",
-            won["agent"], now, task,
-        )[1]:  # fmt: skip
+        with change.atomic(db):
+            try:
+                board.transition(db, task, "award", "auction", to=won["agent"])
+            except board.BoardError:
+                continue  # taken or closed since the bids were read
             load[won["agent"]] = load.get(won["agent"], 0) + won["turns"]
-            db.emit("task_claimed", task=db.one("SELECT * FROM tasks WHERE id=?", task))
             board.tell(
                 db, won["agent"],
                 f"You won task #{task} ({won['title']}) with your bid of {won['turns']} turn(s), "
@@ -362,8 +416,8 @@ def tick(db: DB, cfg: Config) -> None:
     """Called about once a second: close decision rounds that ran out of time or that only wait for voters
     who can no longer vote (retired, out of turns), and hand out tasks."""
     late = time.time() - cfg.decide.round_minutes * 60
-    for r in db.q("SELECT id, round_started FROM decisions WHERE status='open'"):
-        _advance(db, _row(db, r["id"]), timed_out=r["round_started"] < late)
+    for r in db.q("SELECT id FROM decisions WHERE status='open'"):
+        _advance(db, r["id"], late)
     mods.claim.get(cfg.org.claim).tick(db, cfg)
 
 
@@ -371,5 +425,8 @@ def pending(db: DB) -> bool:
     """A decision or an auction is still in progress, so the swarm is not finished."""
     return bool(
         db.val("SELECT COUNT(*) FROM decisions WHERE status='open'")
-        or db.val("SELECT COUNT(*) FROM bids b JOIN tasks t ON t.id=b.task WHERE t.status='open'")
+        or db.val(
+            "SELECT COUNT(*) FROM bids b JOIN tasks t ON t.id=b.task WHERE t.status='open' "
+            f"AND b.agent IN (SELECT name FROM agents WHERE {board.ABLE})"
+        )
     )

@@ -1,30 +1,55 @@
 """The `swarm` command.
 
-Operator:  plan, go, serve, run, restart, hub, mcp, wait, set, link, command, mods, status, report, export, checkpoints, fork,
-           study, judge
+Operator:  plan, go, serve, run, restart, resume, hub, mcp, wait, set, link, command, mods, status, report, export,
+           checkpoints, fork, study, judge
 Agents:    read, post, dm, reply, accept, decline, digest, recall, remember, fact, facts, search, agents, record,
            org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, withdraw, reviews, diff,
            approve, reject, verify   (through SWARM_URL and SWARM_TOKEN, which the controller sets)
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
-from . import cli_memory, cli_plan
-from .cliutil import api, open_run, serve, show, status
+from . import cli_guard, cli_memory, cli_plan
+from .cliutil import EXIT_CODES, INTERRUPTED, api, open_run, resume, serve, show, status
+from .errors import SwarmError
 
 RUN_HELP = "a run: its name, project/name, key, data directory or config file"
+BUG = 70  # an error the swarm did not expect (EX_SOFTWARE)
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="swarm")
+    """The entry point: every failure is one line on stderr and an exit code (EXIT_CODES)."""
+    try:
+        code = _main()
+    except KeyboardInterrupt:
+        sys.exit(INTERRUPTED)
+    except Exception as e:
+        if os.environ.get("SWARM_DEBUG"):
+            raise
+        if isinstance(e, SwarmError | ValueError | OSError):  # a refusal or a bad input: ConfigError too
+            sys.exit(f"swarm: {e}")
+        print(
+            f"swarm: unexpected {type(e).__name__}: {e}. Run with SWARM_DEBUG=1 for the traceback",
+            file=sys.stderr,
+        )
+        sys.exit(BUG)
+    if code:
+        sys.exit(code)
+
+
+def _main() -> int | None:
+    from .live import code_version
+
+    ap = argparse.ArgumentParser(
+        prog="swarm", epilog=EXIT_CODES, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--version", action="version", version=f"swarm {code_version()}")
+    ap.add_argument("-v", "--verbose", action="store_true", help="log at DEBUG")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, text in (
         ("serve", "run with the dashboard until you stop it"),
@@ -67,11 +92,24 @@ def main() -> None:
     p.add_argument("folders", nargs="*", help="project folders to add (they are remembered)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8700)
+    p.add_argument(
+        "--rotate",
+        action="store_true",
+        help="replace the hub's token: pages and links opened with the old one stop working",
+    )
     p = sub.add_parser(
         "restart", help="stop a run and start it again on the code installed now (through the hub)"
     )
     p.add_argument("run", help="the run's name, project/name, or key")
     p.add_argument("--reopen", action="store_true", help="also continue a finished run")
+    p = sub.add_parser(
+        "resume", help="let held agents work again: those paused by you, by failures or by a login expiry"
+    )
+    p.add_argument("run", help=RUN_HELP)
+    p.add_argument("agent", nargs="?", default="all", help="one agent, or all of them (the default)")
+    p.add_argument(
+        "--reopen", action="store_true", help="also start the run itself if it is stopped or finished"
+    )
     sub.add_parser("mcp", help="the operator's controls as an MCP server, for Claude Code and Codex")
     p = sub.add_parser(
         "wait", help="block until something happens in a run (the operator's, through the hub)"
@@ -80,7 +118,9 @@ def main() -> None:
     p.add_argument(
         "--until", default="any", choices=["finished", "needs-operator", "paused", "merged", "any"]
     )
-    p.add_argument("--timeout", type=float, default=30, metavar="MINUTES")
+    p.add_argument(
+        "--timeout", type=float, default=30, metavar="MINUTES", help="exit 2 after this long (default 30)"
+    )
     p = sub.add_parser("set", help="change a limit of a running run, e.g. limits.max_run_minutes=720")
     p.add_argument("run", help=RUN_HELP)
     p.add_argument("setting", metavar="KEY=VALUE")
@@ -169,6 +209,7 @@ def main() -> None:
     p.add_argument("--after", default="", help="comma-separated ids of tasks that must be done first")
     p.add_argument("--parent", type=int)
     sub.add_parser("claim", help="claim an open task").add_argument("id", type=int)
+    sub.add_parser("release", help="give your task back, open for anyone again").add_argument("id", type=int)
     p = sub.add_parser("done", help="close your task")
     p.add_argument("id", type=int)
     p.add_argument("--result", default="", help="what you did and where it is, or the answer")
@@ -223,11 +264,13 @@ def main() -> None:
     if name not in sub.choices and not name.startswith("-") and "SWARM_URL" in os.environ:
         # Not a built-in command: one of the run's mods may provide it.
         print(api("POST", f"/api/commands/{urllib.parse.quote(name)}", {"args": sys.argv[2:]})["text"])
-        return
+        return 0
     a = ap.parse_args()
+    level = "DEBUG" if a.verbose else os.environ.get("SWARM_LOG", "INFO").upper()
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     if a.cmd in ("serve", "run"):
-        serve(a, headless=a.cmd == "run")
+        return serve(a, headless=a.cmd == "run")
     elif a.cmd == "checkpoints":
         from .fork import checkpoints
 
@@ -245,52 +288,43 @@ def main() -> None:
 
         db, data_dir = open_run(a.target)
         db.close()
-        try:
-            new = fork(data_dir, a.at, a.name, dict(parse_override(s) for s in a.set or []))
-        except ValueError as e:
-            sys.exit(f"swarm: {e}")
+        new = fork(data_dir, a.at, a.name, dict(parse_override(s) for s in a.set or []))
         print(f"forked into {new}")
         print(f"next: swarm serve {new}")
     elif a.cmd == "command":
         from . import mcp_server
 
-        try:
-            if a.name:
-                print(mcp_server.call("run_command", a.run, a.name, a.args))
-            for c in [] if a.name else mcp_server.call("operator_commands", a.run):
-                print(f"  {c['usage']:<32}{c['help']}{'' if c['operator'] else ' (agents too)'}")
-        except ValueError as e:
-            sys.exit(f"swarm: {e}")
+        if a.name:
+            print(mcp_server.call("run_command", a.run, a.name, a.args))
+        for c in [] if a.name else mcp_server.call("operator_commands", a.run):
+            print(f"  {c['usage']:<32}{c['help']}{'' if c['operator'] else ' (agents too)'}")
     elif a.cmd == "restart":
         from . import mcp_server
 
-        try:
-            print(mcp_server.restart_run(a.run, a.reopen))
-        except ValueError as e:
-            sys.exit(f"swarm: {e}")
-    elif a.cmd in ("wait", "set", "link"):
+        print(mcp_server.restart_run(a.run, a.reopen))
+    elif a.cmd == "resume":
+        resume(a)
+    elif a.cmd == "wait":
         from . import mcp_server
 
-        try:
-            if a.cmd == "wait":
-                r = mcp_server.call("wait", a.run, a.until, a.timeout)
-                print(f"{r['event']}: {r['why']}")
-            else:
-                print(
-                    mcp_server.call("set_limit", a.run, a.setting)
-                    if a.cmd == "set"
-                    else mcp_server.call("link", a.run)
-                )
-        except ValueError as e:
-            sys.exit(f"swarm: {e}")
+        r = mcp_server.call("wait", a.run, a.until, a.timeout)
+        print(f"{r['event']}: {r['why']}")
+        return {"timeout": 2, "impossible": 3}.get(r["event"], 0)
+    elif a.cmd in ("set", "link"):
+        from . import mcp_server
+
+        print(
+            mcp_server.call("set_limit", a.run, a.setting)
+            if a.cmd == "set"
+            else mcp_server.call("link", a.run)
+        )
     elif a.cmd == "hub":
         from . import hub
 
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        try:
+        if a.rotate:
+            print(hub.rotate())
+        else:
             hub.serve(a.folders, a.host, a.port)
-        except ValueError as e:
-            sys.exit(f"swarm: {e}")
     elif a.cmd == "mcp":
         from .mcp_server import server
 
@@ -298,10 +332,7 @@ def main() -> None:
     elif a.cmd == "mods":
         from . import mods
 
-        try:
-            print(mods.describe(mods.activate(a.files, Path.cwd())[0]))
-        except mods.ModError as e:
-            sys.exit(f"swarm: {e}")
+        print(mods.describe(mods.activate(a.files, Path.cwd())))
         print("\nHow to write each part: the top of src/swarm/mods.py")
     elif a.cmd == "status":
         status(a.target)
@@ -319,10 +350,7 @@ def main() -> None:
     elif a.cmd == "study":
         from .study import report_study, run_study
 
-        try:
-            run_study(a.study) if a.action == "run" else print(report_study(a.study))
-        except ValueError as e:
-            sys.exit(f"swarm: {e}")
+        run_study(a.study) if a.action == "run" else print(report_study(a.study))
     elif a.cmd == "memory":
         cli_memory.run(a)
     elif a.cmd == "bench":
@@ -335,33 +363,16 @@ def main() -> None:
             make(Path(a.dir), a.seed, a.repeats, a.model, a.budget_usd, a.turns, a.harness, a.size, a.minutes)
             print(f"tasks in {a.dir}; run one with: swarm study run {a.dir}/<task>/study.toml")
     elif a.cmd in ("plan", "go"):
-        cli_plan.run(a)
+        return cli_plan.run(a)
     elif a.cmd == "verify":
         if a.run:
-            r = api("POST", "/api/verify", {"run": a.run})
+            r = api("POST", "/api/verify", {"run": a.run}, slow=True)
             print(f"exit {r['rc']} on {r['sha']}. Last output:\n{r['out']}")
-            return
+            return 0
         r = api("POST", "/api/verify", {"ok": a.ok, "text": a.text})
         print(f"merged work at {r['sha']}: {'passed' if a.ok else 'failed; the swarm has been told'}")
     elif a.cmd == "guard":
-        from . import guard
-
-        try:
-            call = json.load(sys.stdin)
-        except ValueError:
-            return
-        extra = [d for d in os.environ.get("SWARM_GUARD_DIRS", "").split(os.pathsep) if d]
-        rules = [r for r in os.environ.get("SWARM_GUARD_RULES", "").split(",") if r] or None
-        root = guard.worktree(Path.cwd())
-        why = guard.verdict(call, Path.cwd(), extra, root, rules)
-        if not why and rules and "SWARM_URL" in os.environ and (mod_rules := guard.unknown(rules)):
-            body = {"call": call, "cwd": str(Path.cwd()), "roots": [str(r) for r in guard.roots(root, extra)]}
-            why = api("POST", "/api/guard/rules", {**body, "rules": mod_rules})["why"]
-        if why:
-            if "SWARM_URL" in os.environ:
-                api("POST", "/api/guard", {"why": why, "call": call.get("tool_input")})
-            print(f"swarm guard: {why}", file=sys.stderr)
-            sys.exit(2)  # Claude Code refuses the call and shows the agent this reason
+        return cli_guard.run()
     elif a.cmd == "judge":
         from .judge import judge
 
@@ -409,7 +420,7 @@ def main() -> None:
         for r in rows:
             print(
                 f"{r['name']} ({r['status']}): {r['turns']} turns, {r['merged']} merged, {r['rejected']} rejected, "
-                f"{r['tasks_done']} tasks done, {r['reviews']} reviews ({r['bad_approvals']} bad approvals), "
+                f"{r['tasks_done']} tasks done, {r['reviews']} reviews, "
                 f"{r['asks_answered']} asks answered, "
                 + (f"used {r['bid_ratio']:.1f}x the turns it bid, " if r["bid_ratio"] is not None else "")
                 + f"score {r['score']:.2f}"
@@ -531,11 +542,14 @@ def main() -> None:
     elif a.cmd == "claim":
         got = api("POST", f"/api/tasks/{a.id}/claim")
         print(f"task {a.id}: claimed" + (f"\n{got['lessons']}" if got.get("lessons") else ""))
+    elif a.cmd == "release":
+        api("POST", f"/api/tasks/{a.id}/release")
+        print(f"task {a.id}: open again")
     elif a.cmd == "done":
-        api("POST", f"/api/tasks/{a.id}/done", {"result": a.result})
-        print(f"task {a.id}: done")
+        r = api("POST", f"/api/tasks/{a.id}/done", {"result": a.result})
+        print(f"task {a.id}: {'already done' if r.get('already') else 'done'}")
     elif a.cmd == "submit":
-        r = api("POST", "/api/submit", {"title": a.title, "task": a.task, "ref": a.ref})
+        r = api("POST", "/api/submit", {"title": a.title, "task": a.task, "ref": a.ref}, slow=True)
         print(
             f"submission {r['id']} is {r['status'].replace('_', ' ')}: commit {r['sha'][:10]}, no later commits. "
             "You will be told the result."
@@ -571,6 +585,7 @@ def main() -> None:
     elif a.cmd in ("approve", "reject"):
         r = api("POST", f"/api/submissions/{a.id}/{a.cmd}", {"reason": a.comment})
         print(f"submission {a.id}: {r['result']}")
+    return 0
 
 
 if __name__ == "__main__":

@@ -96,7 +96,7 @@ def test_one_config_gives_flat_and_tall_organisations(make, tmp_path):
         db = DB(cfg.data_dir / "swarm.db")
         Controller(cfg, db).setup()
         assert {k: v for k, v in bosses(db).items() if k in expect} == expect
-    with pytest.raises(ConfigError, match="without loops"):
+    with pytest.raises(ConfigError, match="reporting lines go round in a loop"):
         load(tmp_path / "swarm.toml", {"agents.director.reports_to": "w"})
     with pytest.raises(ConfigError, match=r"\[org\] comms"):
         load(tmp_path / "swarm.toml", {"org.comms": "shouting"})

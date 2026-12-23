@@ -1,6 +1,7 @@
 """A run the hub drives is a child process: `swarm serve` of the code installed now. Stopping it and
 starting it again (`restart`) therefore moves the run onto new code without touching the hub or any
-other run. The hub reaches the run's dashboard and API through `forward`."""
+other run. The hub reaches the run's dashboard and API through `forward`. Both servers answer only
+requests addressed to them by name (`local_only`)."""
 
 import asyncio
 import socket
@@ -12,9 +13,31 @@ from pathlib import Path
 
 from fastapi.responses import JSONResponse, Response
 
+from . import private
+from .db import DB
+from .errors import SwarmError
+from .lock import hold
+from .proc import reap
+
 START_SECONDS = 120  # a run sets up its worktrees before it answers
 STOP_SECONDS = 30  # a run asked to stop gets this long to cut its agents off before it is killed
 PASSED = ("content-type", "accept")  # the request headers worth passing on, besides the token
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+EVERYWHERE = ("0.0.0.0", "::", "")  # a server bound to every address is reached by names it cannot know
+
+
+def reap_after(data_dir: Path) -> None:
+    """End what a killed run left running (proc.reap), unless another driver has taken the run on."""
+    try:
+        lock = hold(data_dir)
+    except SwarmError:
+        return
+    db = DB(data_dir / "swarm.db")
+    try:
+        reap(db)
+    finally:
+        db.close()
+        lock.close()
 
 
 def free_port() -> int:
@@ -27,6 +50,7 @@ class Children:
     def __init__(self):
         self.procs: dict[str, subprocess.Popen] = {}
         self.urls: dict[str, str] = {}
+        self.dirs: dict[str, Path] = {}  # each run's data directory
 
     def alive(self, key: str) -> bool:
         return key in self.procs and self.procs[key].poll() is None
@@ -44,9 +68,10 @@ class Children:
             "--set",
             f"run.port={port}",
         ]
-        with open(data_dir / "serve.log", "ab") as log:
+        with private.log(data_dir / "serve.log") as log:
             self.procs[key] = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.urls[key] = f"http://127.0.0.1:{port}"
+        self.dirs[key] = data_dir
 
     async def ready(self, key: str) -> None:
         """Return when the run's server answers, or say why it did not start."""
@@ -68,9 +93,10 @@ class Children:
         proc.terminate()
         try:
             await asyncio.wait_for(asyncio.to_thread(proc.wait), STOP_SECONDS)
-        except TimeoutError:
+        except TimeoutError:  # killed, it could not end its agents' turns: end them here
             proc.kill()
             await asyncio.to_thread(proc.wait)
+            await asyncio.to_thread(reap_after, self.dirs[key])
 
     async def close(self) -> None:
         await asyncio.gather(*(self.stop(key) for key in list(self.procs)))
@@ -105,3 +131,23 @@ async def forward(scope, receive, send, base: str, path: str, token: str, hub_to
             return JSONResponse({"detail": "this run is starting or has just stopped: try again"}, 503)
 
     await (await asyncio.to_thread(call))(scope, receive, send)
+
+
+def local_only(app, host: str, port: int, *names: str):
+    """`app`, refusing (421) a request whose Host header is not this server: a loopback name, the address
+    it is bound to, or one of `names`, with its port. A web page on another site that has pointed its
+    own name at 127.0.0.1 (DNS rebinding) is thus refused. A server bound to every address answers all."""
+    if host in EVERYWHERE:
+        return app
+    known = {f"[{h}]:{port}" if ":" in h else f"{h}:{port}" for h in (*LOOPBACK, host.lower(), *names)}
+
+    async def guarded(scope, receive, send):
+        if scope["type"] == "http" and dict(scope["headers"]).get(b"host", b"").decode().lower() not in known:
+            while (await receive()).get("more_body"):
+                pass  # read first: a connection closed with its body unread is reset
+            return await JSONResponse({"detail": "this server does not answer to that name"}, 421)(
+                scope, receive, send
+            )
+        return await app(scope, receive, send)
+
+    return guarded

@@ -59,7 +59,7 @@ def test_plan_shows_the_planner_the_workspace(book, monkeypatch):
 def go(monkeypatch, book, *args, answer=""):
     monkeypatch.setattr("swarm.judge.ask", lambda h, m, prompt: ANSWER)
     served = []
-    monkeypatch.setattr(cli, "serve", lambda a, headless: served.append(a.config))
+    monkeypatch.setattr("swarm.cliutil.serve", lambda a, headless: served.append(a.config))
     monkeypatch.setattr("builtins.input", lambda prompt: answer)
     out = str(book.parent / "swarm.toml")
     monkeypatch.setattr(sys, "argv", ["swarm", "go", "Finish", "--out", out, "--repo", "book", *args])
@@ -79,3 +79,33 @@ def test_go_serves_on_yes(book, monkeypatch, capsys):
     assert served == [out]
     shown = capsys.readouterr().out
     assert "[[tasks]]" in shown and "[limits]" in shown
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (
+            {"agents": [{"name": "w", "count": 40}, {"name": "c", "can_verify": True}]},
+            "41 agents, and at most 2",
+        ),
+        ({"tasks": [{"title": "a", "deps": [2]}, {"title": "b", "deps": [1]}]}, "2 is not an earlier task"),
+        (
+            {"agents": [{"name": "w"}, {"name": "c", "can_verify": True}, {"name": "d", "can_verify": True}]},
+            "exactly one verifier",
+        ),
+    ],
+)
+def test_a_plan_that_does_not_fit_the_request_is_refused(book, monkeypatch, answer, said):
+    monkeypatch.setattr("swarm.judge.ask", lambda h, m, prompt: {**ANSWER, **answer})
+    out = book.parent / "swarm.toml"
+    with pytest.raises(ValueError, match=said):
+        plan.propose("Finish the book", out, "book", "claude", "", 2 if "41" in said else 4, 10)
+    assert not out.exists()
+
+
+def test_a_template_with_count_0_is_kept(book, monkeypatch):
+    spare = {"agents": [*ANSWER["agents"], {"name": "spare", "count": 0, "prompt": "Stand by."}]}
+    monkeypatch.setattr("swarm.judge.ask", lambda h, m, prompt: {**ANSWER, **spare})
+    out = book.parent / "swarm.toml"
+    plan.propose("Finish the book", out, "book", "claude", "", 4, 10)
+    assert 'name = "spare"\nharness = "claude"\ncount = 0' in out.read_text()

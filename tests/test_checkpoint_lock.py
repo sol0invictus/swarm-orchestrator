@@ -12,8 +12,8 @@ from conftest import NEVER, TEAM
 
 from swarm import live, lock
 from swarm.db import LOGS
+from swarm.errors import SwarmError
 from swarm.fork import fork, reload
-from swarm.mergeq import SwarmError
 
 HOLDER = "import sys, pathlib; from swarm import lock; f = lock.hold(pathlib.Path(sys.argv[1])); print('held', flush=True); sys.stdin.read()"
 
@@ -81,7 +81,8 @@ def test_the_lock_is_refused_while_held_and_free_once_the_holder_ends(tmp_path):
 def test_the_hub_sees_a_run_as_driven_by_the_lock_not_by_recent_writes(make, tmp_path):
     from swarm.hub import Hub
 
-    cfg, db, _ = make(NEVER + TEAM)
+    cfg, db, ctl = make(NEVER + TEAM)
+    ctl.release()  # the run is set up and nobody drives it
     hub = Hub(tmp_path / "home", "http://127.0.0.1:1")
     db.set_meta("touched", "now")  # a recent write used to make a stopped run look driven
     assert hub._run(cfg.data_dir, "")["state"] == "stopped"

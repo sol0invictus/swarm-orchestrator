@@ -77,3 +77,45 @@ def test_codex_agents_run_the_guard_as_a_hook_and_its_calls_are_judged(make):
     outside = {"tool_name": "apply_patch", "tool_input": {"command": patch.format("/etc/hosts")}}
     assert guard.verdict(inside, wt, []) == ""
     assert "outside your worktree" in guard.verdict(outside, wt, [])
+
+
+def test_every_rule_reads_through_wrappers_shells_and_lines(make):
+    cfg, _, _ = make(HEAD + WORKERS.format(n=1))
+    wt, integ, own = cfg.worktree("w"), cfg.integration_branch, cfg.branch("w")
+
+    def why(command):
+        return guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}}, wt, [])
+
+    refused = [
+        f"git fetch . HEAD:{integ}", f"git pull origin +HEAD:refs/heads/{integ}",
+        "git -c core.hooksPath=/tmp/h commit -m x", "git -c alias.x='!sh' x", "git --config-env=core.pager=P log",
+        "git --exec-path=/tmp/x status", "GIT_DIR=/elsewhere/.git git log", "GIT_SSH_COMMAND=evil git fetch",
+        "sh -c 'killall claude'", "pgrep claude | xargs kill", "kill $(pgrep -f claude)", "env pkill node",
+        "env -i FOO=1 rm -rf /etc/x", "timeout 10 rm /etc/x", "nohup touch /etc/x &", "xargs -n 1 rm /etc/x",
+        "eval 'echo hi > /etc/x'", "echo a\ntouch /etc/x", "if true; then rm /etc/x; fi", "(cd / && rm x)",
+        "D=/etc; cd $D && echo x > y", "cd $D && git commit -am x", "echo 'unterminated > /etc/x",
+        "cp -t /etc a.txt", "mv --target-directory=/etc a.txt", "dd if=a of=/etc/x", "rsync -a src/ /etc/x",
+    ]  # fmt: skip
+    fine = [
+        "git fetch", "git fetch origin main", f"git fetch . HEAD:{own}", "git -c user.name=x commit -m y",
+        "GIT_EDITOR=true git rebase --continue", "git --no-pager log", "kill 123", "timeout 60 python3 -m pytest",
+        "cat > notes.md <<'EOF'\nit's done\nEOF", "for f in a b; do echo $f; done", "cd src && echo x > y",
+        'git commit -m "$(cat msg.txt)"', "ls 2>&1 | tail -3", "cd $D && cat a.txt",
+        "cp -t build a.txt", "dd if=/dev/zero of=blank bs=1 count=1", "rsync -a /etc/hosts copy/",
+    ]  # fmt: skip
+    assert [c for c in refused if not why(c)] == []
+    assert [(c, why(c)) for c in fine if why(c)] == []
+
+
+def test_the_hook_refuses_when_it_cannot_decide(make):
+    cfg, _, _ = make(HEAD + WORKERS.format(n=1))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SWARM_")}
+    call = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
+    nobody = {"SWARM_GUARD_RULES": "writes,from-a-mod", "SWARM_URL": "http://127.0.0.1:9", "SWARM_TOKEN": "t"}
+    for stdin, extra in (("not json", {}), (call, nobody), (call, {"SWARM_GUARD_RULES": "from-a-mod"})):
+        r = subprocess.run(
+            [sys.executable, "-m", "swarm.cli", "guard"], input=stdin, capture_output=True, text=True,
+            check=False, cwd=cfg.worktree("w"), env={**env, **extra},
+        )  # fmt: skip
+        assert r.returncode == 2 and r.stderr.startswith("swarm guard: the guard could not decide"), r.stderr
+        assert len(r.stderr.strip().splitlines()) == 1

@@ -4,6 +4,7 @@ import re
 import time
 
 from . import mods
+from .change import atomic, later
 from .db import DB
 
 MENTION = re.compile(r"@([a-z][a-z0-9-]*)")
@@ -17,6 +18,17 @@ FYI = 3  # the inbox rank of a post that is only related to an agent's work: it 
 
 class BoardError(ValueError):
     pass
+
+
+ABLE = "hold='' AND state!='exhausted'"  # SQL: an agent that can act now (not held, retired or out of budget)
+PRESENT = (
+    "hold!='retired' AND state!='exhausted'"  # SQL: an agent that has not left for good (it may be held)
+)
+
+
+def able(db: DB) -> set[str]:
+    """The agents that can act now: who a vote, a proposal or an auction counts at the time it is judged."""
+    return {r["name"] for r in db.q(f"SELECT name FROM agents WHERE {ABLE}")}
 
 
 # Kinds of message. An ask stays open until it is answered; the others say what news they carry. A mod adds
@@ -151,10 +163,12 @@ def recipients(db: DB, author: str, channel: str, body: str, thread: int | None)
 
 def post(
     db: DB, author: str, channel: str, body: str, thread: int | None = None, max_chars: int = 0,
-    reach: set[str] | None = None, kind: str = "",
+    reach: set[str] | None = None, kind: str = "", channels: set[str] | None = None,
 ) -> int:  # fmt: skip
-    """`reach`, when given, is the set of agents the author is allowed to address. A `kind` says what
-    the message is: an ask stays open until it is answered, the others are kinds of news."""
+    """Every post goes through here, and so do the rules on where it may go. `reach`, when given, is the
+    set of agents the author may address (in a DM or by mention), and `channels` the public channels it
+    may post in. A DM is between the author and one other. A `kind` says what the message is: an ask
+    stays open until it is answered, the others are kinds of news. A reply answers the ask it replies to."""
     kinds, waits = set(mods.kind.names(db.mods or ())), ask_kinds(db)
     if kind and kind not in kinds:
         raise BoardError(f"a message is one of: {', '.join(sorted(kinds))}, or has no kind")
@@ -166,39 +180,53 @@ def post(
     m = members(channel)
     if m is None and not CHANNEL.match(channel):
         raise BoardError(f"bad channel name {channel!r}")
-    if m is not None and author not in m and author != "swarm":
-        raise BoardError("you are not part of that DM")
-    if thread is not None:
-        root = db.one("SELECT id, thread, channel FROM messages WHERE id=?", thread)
-        if not root or root["channel"] != channel:
-            raise BoardError(f"message {thread} is not in {channel}")
-        thread = root["thread"] or root["id"]  # replying to a reply joins its thread
-    to, fyi = recipients(db, author, channel, body, thread)
-    if reach is not None:
-        to, fyi = to & reach, fyi & reach
-    asked = to | (
-        {"human"} if author != "human" and "human" in [*(m or []), *MENTION.findall(body)] else set()
-    )
-    if kind in waits and not asked:
-        raise BoardError(f"a {kind} needs someone to answer it: @mention them, or send it as a DM")
-    now = time.time()
-    msg = db.x(
-        "INSERT INTO messages(ts, channel, thread, author, body, kind, sent_to) VALUES(?,?,?,?,?,?,?)",
-        now, channel, thread, author, body, kind, "".join(f",{a}" for a in sorted(asked)) + "," if asked else "",
-    )[0]  # fmt: skip
-    boss = {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents")} if to else {}
-    db.many(
-        "INSERT OR IGNORE INTO inbox(agent, msg, rank) VALUES(?,?,?)",
-        [(a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind in waits else 2) for a in to]
-        + [(a, msg, FYI) for a in fyi],
-    )
-    if thread:  # a reply from anyone but the asker answers an ask, except a proposal (see respond)
-        db.x(
-            f"UPDATE messages SET answered=?, answered_by=? WHERE id=? AND {in_kinds([k for k in waits if k != 'proposal'])} "
-            "AND answered IS NULL AND author!=?",
-            now, author, thread, author,
-        )  # fmt: skip
-    db.emit("message", message=db.one("SELECT * FROM messages WHERE id=?", msg))
+    if m is None and channels is not None and channel not in channels:
+        raise BoardError(
+            f"you can only post in: {', '.join('#' + c for c in sorted(channels)) or 'no channel; use DMs'}"
+        )
+    if m is not None and author != "swarm":  # the swarm posts in any DM: its notices, a settled proposal
+        if author not in m:
+            raise BoardError("you are not part of that DM")
+        if len(set(m)) != 2 or channel != dm_channel(*m):
+            raise BoardError("a DM is between you and one other: `swarm dm <name>`")
+        other = next(a for a in m if a != author)
+        if other not in SYSTEM and not db.one("SELECT 1 FROM agents WHERE name=? AND hold!='retired'", other):
+            raise BoardError(f"no such recipient {other!r}")
+        if reach is not None and other not in SYSTEM and other not in reach:
+            raise BoardError(f"in this run you can only message: {', '.join(sorted(reach)) or 'nobody'}")
+    with atomic(db):
+        answers = thread
+        if thread is not None:
+            root = db.one("SELECT id, thread, channel FROM messages WHERE id=?", thread)
+            if not root or root["channel"] != channel:
+                raise BoardError(f"message {thread} is not in {channel}")
+            thread = root["thread"] or root["id"]  # replying to a reply joins its thread
+        to, fyi = recipients(db, author, channel, body, thread)
+        if reach is not None:
+            to, fyi = to & reach, fyi & reach
+        asked = to | (
+            {"human"} if author != "human" and "human" in [*(m or []), *MENTION.findall(body)] else set()
+        )
+        if kind in waits and not asked:
+            raise BoardError(f"a {kind} needs someone to answer it: @mention them, or send it as a DM")
+        now = time.time()
+        msg = db.x(
+            "INSERT INTO messages(ts, channel, thread, author, body, kind, sent_to) VALUES(?,?,?,?,?,?,?)",
+            now, channel, thread, author, body, kind, "".join(f",{a}" for a in sorted(asked)) + "," if asked else "",
+        )[0]  # fmt: skip
+        boss = {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents")} if to else {}
+        db.many(
+            "INSERT OR IGNORE INTO inbox(agent, msg, rank) VALUES(?,?,?)",
+            [(a, msg, 0 if author in SYSTEM or author == boss[a] else 1 if kind in waits else 2) for a in to]
+            + [(a, msg, FYI) for a in fyi],
+        )
+        if answers:  # a reply from anyone but the asker answers an ask, except a proposal (see respond)
+            db.x(
+                f"UPDATE messages SET answered=?, answered_by=? WHERE id=? AND {in_kinds([k for k in waits if k != 'proposal'])} "
+                "AND answered IS NULL AND author!=?",
+                now, author, answers, author,
+            )  # fmt: skip
+        later(db, "message", message=db.one("SELECT * FROM messages WHERE id=?", msg))
     return msg
 
 
@@ -209,35 +237,78 @@ def resolve(db: DB, who: str, msg: int) -> None:
         raise BoardError(f"message {msg} is not an ask: one of {', '.join(ask_kinds(db))}")
     if who not in (m["author"], "human"):
         raise BoardError("only whoever asked can withdraw it; to answer it use `swarm reply`")
-    if m["answered"] is None:
-        db.x("UPDATE messages SET answered=?, answered_by=? WHERE id=?", time.time(), who, msg)
+    db.x(
+        "UPDATE messages SET answered=?, answered_by=? WHERE id=? AND answered IS NULL", time.time(), who, msg
+    )
+
+
+def _settle(db: DB, m: dict, who: str, text: str) -> bool:
+    """Close an open ask once, saying why in its thread. False if something else closed it first."""
+    if not db.x(
+        "UPDATE messages SET answered=?, answered_by=? WHERE id=? AND answered IS NULL",
+        time.time(),
+        who,
+        m["id"],
+    )[1]:
+        return False
+    post(db, "swarm", m["channel"], text, thread=m["id"])
+    return True
+
+
+def _accepted(db: DB, m: dict) -> list[str] | None:
+    """Who accepted a proposal, once every addressee who can still act has: None while it waits."""
+    agreed = {r["agent"] for r in db.q("SELECT agent FROM responses WHERE msg=? AND accept=1", m["id"])}
+    now = able(db) | {"human"}
+    voters = {a for a in m["sent_to"].split(",") if a in now}
+    return sorted(agreed) if voters and voters <= agreed else None
 
 
 def respond(db: DB, who: str, msg: int, accept: bool, why: str = "") -> str:
-    """An answer to a proposal. It is settled when everyone it was put to has accepted, or as soon
-    as one of them declines; the proposer is told in its thread."""
-    m = db.one("SELECT * FROM messages WHERE id=?", msg)
-    if not m or m["kind"] != "proposal":
-        raise BoardError(f"message {msg} is not a proposal")
-    asked = [a for a in m["sent_to"].split(",") if a]
-    if who not in asked:
-        raise BoardError("that proposal was not put to you")
-    if m["answered"] is not None:
-        raise BoardError(f"proposal {msg} is already settled")
+    """An answer to a proposal. It is settled when every addressee who can still act has accepted, or as
+    soon as one of them declines; the proposer is told in its thread."""
     if not accept and not why.strip():
         raise BoardError("say why you decline")
-    now = time.time()
-    db.x(
-        "INSERT OR REPLACE INTO responses(msg, agent, accept, why, ts) VALUES(?,?,?,?,?)",
-        msg, who, int(accept), why.strip()[:1000], now,
-    )  # fmt: skip
-    agreed = {r["agent"] for r in db.q("SELECT agent FROM responses WHERE msg=? AND accept=1", msg)}
-    if accept and agreed < set(asked):
-        return f"recorded ({len(agreed)} of {len(asked)} have accepted)"
-    db.x("UPDATE messages SET answered=?, answered_by=? WHERE id=?", now, who, msg)
-    outcome = f"accepted by {', '.join(asked)}" if accept else f"declined by {who}: {why.strip()}"
-    post(db, "swarm", m["channel"], f"Proposal {msg} was {outcome}.", thread=msg)
-    return "accepted" if accept else "declined"
+    with atomic(db):
+        m = db.one("SELECT * FROM messages WHERE id=?", msg)
+        if not m or m["kind"] != "proposal":
+            raise BoardError(f"message {msg} is not a proposal")
+        asked = [a for a in m["sent_to"].split(",") if a]
+        if who not in asked:
+            raise BoardError("that proposal was not put to you")
+        if m["answered"] is not None:
+            raise BoardError(f"proposal {msg} is already settled")
+        db.x(
+            "INSERT OR REPLACE INTO responses(msg, agent, accept, why, ts) VALUES(?,?,?,?,?)",
+            msg, who, int(accept), why.strip()[:1000], time.time(),
+        )  # fmt: skip
+        if not accept:
+            _settle(db, m, who, f"Proposal {msg} was declined by {who}: {why.strip()}.")
+            return "declined"
+        if (agreed := _accepted(db, m)) is None:
+            n = db.val("SELECT COUNT(*) FROM responses WHERE msg=? AND accept=1", msg)
+            return f"recorded ({n} of {len(asked)} have accepted)"
+        _settle(db, m, who, f"Proposal {msg} was accepted by {', '.join(agreed)}.")
+        return "accepted"
+
+
+def recheck(db: DB) -> None:
+    """Someone can no longer act (it left, or ran out of budget): give back the tasks of agents out of
+    budget, settle the proposals that everyone still able has now accepted, and withdraw the asks that
+    nobody left can answer, telling the asker."""
+    with atomic(db):
+        for t in db.q(
+            "SELECT id FROM tasks WHERE status='claimed' AND owner IN "
+            "(SELECT name FROM agents WHERE state='exhausted' AND hold!='retired')"
+        ):
+            transition(db, t["id"], "release", "swarm")
+        here = {r["name"] for r in db.q(f"SELECT name FROM agents WHERE {PRESENT}")} | {"human"}
+        for m in asks(db):
+            if not {a for a in m["sent_to"].split(",") if a} & here:
+                _settle(
+                    db, m, "swarm", f"Withdrawn: nobody this {m['kind']} was put to can answer it any more."
+                )
+            elif m["kind"] == "proposal" and (agreed := _accepted(db, m)) is not None:
+                _settle(db, m, "swarm", f"Proposal {m['id']} was accepted by {', '.join(agreed)}.")
 
 
 def asks(db: DB, of: str | None = None, by: str | None = None) -> list[dict]:
@@ -269,7 +340,8 @@ def escalate(db: DB, minutes: float) -> None:
         "AND ts<?",
         now - minutes * 60,
     ):
-        db.x("UPDATE messages SET escalated=? WHERE id=?", now, m["id"])
+        if not db.x("UPDATE messages SET escalated=? WHERE id=? AND escalated IS NULL", now, m["id"])[1]:
+            continue
         boss = {r["name"]: r["boss"] for r in db.q("SELECT name, boss FROM agents WHERE hold!='retired'")}
         seen, up = {m["author"]}, boss.get(m["author"], "")
         while up and up not in seen and f",{up}," in m["sent_to"]:
@@ -285,20 +357,18 @@ def escalate(db: DB, minutes: float) -> None:
 
 
 def pin(db: DB, who: str, msg: int, cap: int) -> None:
-    m = db.one("SELECT channel, pinned FROM messages WHERE id=?", msg)
-    if not m or members(m["channel"]) is not None:
-        raise BoardError(f"message {msg} is not in a shared channel")
-    if m["pinned"]:
-        return
-    if (
-        cap
-        and db.val("SELECT COUNT(*) FROM messages WHERE channel=? AND pinned IS NOT NULL", m["channel"])
-        >= cap
-    ):
-        raise BoardError(
-            f"#{m['channel']} already has {cap} pins. Unpin one first: `swarm pins {m['channel']}`"
-        )
-    db.x("UPDATE messages SET pinned=?, pinned_by=? WHERE id=?", time.time(), who, msg)
+    with atomic(db):
+        m = db.one("SELECT channel, pinned FROM messages WHERE id=?", msg)
+        if not m or members(m["channel"]) is not None:
+            raise BoardError(f"message {msg} is not in a shared channel")
+        if m["pinned"]:
+            return
+        pinned = db.val("SELECT COUNT(*) FROM messages WHERE channel=? AND pinned IS NOT NULL", m["channel"])
+        if cap and pinned >= cap:
+            raise BoardError(
+                f"#{m['channel']} already has {cap} pins. Unpin one first: `swarm pins {m['channel']}`"
+            )
+        db.x("UPDATE messages SET pinned=?, pinned_by=? WHERE id=?", time.time(), who, msg)
 
 
 def unpin(db: DB, msg: int) -> None:
@@ -321,14 +391,17 @@ def set_fact(db: DB, who: str, key: str, body: str, cap: int = 0, max_chars: int
         raise BoardError(f"a fact's key looks like api-style, not {key!r}")
     if max_chars and len(body) > max_chars:
         raise BoardError(f"a fact is at most {max_chars} chars; this one is {len(body)}")
-    if not body:
-        if not db.x("DELETE FROM facts WHERE key=?", key)[1]:
-            raise BoardError(f"there is no fact {key}")
-    elif cap and not db.one("SELECT 1 FROM facts WHERE key=?", key) and len(facts(db)) >= cap:
-        raise BoardError(f"there are already {cap} facts. Replace or remove one: `swarm facts`")
-    else:
-        db.x("INSERT OR REPLACE INTO facts(key, body, by, ts) VALUES(?,?,?,?)", key, body, who, time.time())
-    post(db, who, "facts", f"{key}: {body or '(removed)'}", reach=set())
+    with atomic(db):
+        if not body:
+            if not db.x("DELETE FROM facts WHERE key=?", key)[1]:
+                raise BoardError(f"there is no fact {key}")
+        elif cap and not db.one("SELECT 1 FROM facts WHERE key=?", key) and len(facts(db)) >= cap:
+            raise BoardError(f"there are already {cap} facts. Replace or remove one: `swarm facts`")
+        else:
+            db.x(
+                "INSERT OR REPLACE INTO facts(key, body, by, ts) VALUES(?,?,?,?)", key, body, who, time.time()
+            )
+        post(db, who, "facts", f"{key}: {body or '(removed)'}", reach=set())
 
 
 def facts(db: DB) -> list[dict]:
@@ -385,32 +458,103 @@ def finished_unowned(db: DB, task_id: int) -> bool:
     )
 
 
+# ---- tasks ------------------------------------------------------------------------------
+# A task is open, claimed (it has an owner) or done, and every change of that goes through `transition`:
+# its checks and its write are one transaction, so of two requests at once only one can win.
+MOVES = {  # move -> (the states it starts from, the state it leaves the task in)
+    "claim": (("open",), "claimed"),  # an agent takes it
+    "award": (("open",), "claimed"),  # an agent won its auction
+    "assign": (("open", "claimed"), "claimed"),  # a manager, the operator or the swarm hands it to someone
+    "release": (("claimed",), "open"),  # its owner gives it back, or the swarm does for an owner who left
+    "close": (("open", "claimed"), "done"),
+}
+MOVERS = {"human", "swarm"}  # may move any task, with no cap
+
+
+def transition(
+    db: DB, task_id: int, move: str, by: str, to: str = "", result: str = "", cap: int = 0
+) -> dict:
+    """Make one move of a task (MOVES) for `by`, giving it to `to` (assign, award), with `result` (close).
+    `cap` is the most claimed tasks the new owner may hold. Returns the task as it is now; refuses with
+    a BoardError, and changes nothing, when the task is in another state or the move is not `by`'s."""
+    starts, ends = MOVES[move]
+    with atomic(db):
+        t = db.one("SELECT * FROM tasks WHERE id=?", task_id)
+        if not t:
+            raise BoardError(f"no task {task_id}")
+        if t["status"] not in starts:
+            raise BoardError(f"task {task_id} is {t['status']} (owner: {t['owner'] or 'none'})")
+        owner = {"claim": by, "award": to, "assign": to, "release": "", "close": t["owner"]}[move]
+        if (
+            move == "assign"
+            and t["status"] == "claimed"
+            and by not in (*MOVERS, t["owner"], t["assigned_by"])
+        ):
+            raise BoardError(f"task {task_id} is claimed (owner: {t['owner']})")
+        if move == "release" and by not in (*MOVERS, t["owner"]):
+            raise BoardError(f"task {task_id} is {t['owner']}'s to give back, not yours")
+        if move == "close" and not (
+            by in (*MOVERS, t["owner"], t["assigned_by"])
+            or (not t["owner"] and t["created_by"] != by and finished_unowned(db, task_id))
+        ):
+            raise BoardError(
+                f"task {task_id} is not yours to close (only its owner, whoever assigned it or the operator; "
+                "anyone may close an unowned task once all its subtasks are done or a merged submission names it)"
+            )
+        if ends == "claimed" and t["status"] == "open":
+            waits = [
+                d
+                for d in t["deps"].split(",")
+                if d and db.val("SELECT status FROM tasks WHERE id=?", int(d)) != "done"
+            ]
+            if waits:
+                raise BoardError(f"task {task_id} is blocked by unfinished task(s) {', '.join(waits)}")
+        if ends == "claimed" and cap and by not in MOVERS and owner != t["owner"]:
+            held = db.val("SELECT COUNT(*) FROM tasks WHERE status='claimed' AND owner=?", owner)
+            if held >= cap:
+                raise BoardError(
+                    f"you already hold {held} claimed task(s); finish one before claiming another" if owner == by
+                    else f"{owner} already holds {held} claimed task(s), the most they may hold"
+                )  # fmt: skip
+        now = time.time()
+        assigned = {"claim": "", "award": "auction", "assign": by, "release": "", "close": t["assigned_by"]}[
+            move
+        ]
+        db.x(
+            "UPDATE tasks SET status=?, owner=?, assigned_by=?, claimed=?, done=?, result=? "
+            "WHERE id=? AND status=? AND owner=?",
+            ends, owner, assigned, now if ends == "claimed" else t["claimed"], now if ends == "done" else None,
+            result if ends == "done" else t["result"], task_id, t["status"], t["owner"],
+        )  # fmt: skip
+        t = db.one("SELECT * FROM tasks WHERE id=?", task_id)
+        if ends != "open":
+            later(db, "task_done" if ends == "done" else "task_claimed", task=t)
+    return t
+
+
 def close_task(db: DB, task_id: int, me: str, result: str) -> bool:
     """Mark a task done by `me` (its owner, whoever assigned it, the operator, or the swarm itself), and tell whoever asked
     for it, and the owner of its parent once every subtask is done. Anyone but its creator may also
     close an unowned task whose work is finished. False if it is not `me`'s to close."""
-    t = db.one("SELECT * FROM tasks WHERE id=?", task_id)
-    other = bool(t and not t["owner"] and t["created_by"] != me and finished_unowned(db, task_id))
-    sql = (
-        "UPDATE tasks SET status='done', done=?, result=? WHERE id=? AND status!='done' "
-        "AND (owner=? OR assigned_by=? OR ? IN ('human', 'swarm') OR ?)"
-    )
-    if not db.x(sql, time.time(), result, task_id, me, me, me, other)[1]:
-        return False
-    t = db.one("SELECT * FROM tasks WHERE id=?", task_id)
-    asker = t["assigned_by"] if db.agent(t["assigned_by"]) else t["created_by"]  # not "auction"
-    if asker != me and db.agent(asker):
-        said = f" Result: {result}" if result else ""
-        tell(db, asker, f"Task #{task_id} ({t['title']}) was finished by {me}.{said}")
-    for m in (db.agent(me) or {}).get("also", "").split(","):
-        if m and m != asker and db.agent(m):  # a dotted-line manager is told of results too
-            tell(db, m, f"Task #{task_id} ({t['title']}) was finished by {me}, your dotted-line report.")
-    parent = t["parent"] and db.one("SELECT * FROM tasks WHERE id=? AND status!='done'", t["parent"])
-    if parent and not db.val("SELECT COUNT(*) FROM tasks WHERE parent=? AND status!='done'", parent["id"]):
-        lead = parent["owner"] or parent["created_by"]
-        if lead not in (me, asker) and db.agent(lead):
-            tell(db, lead, f"Every subtask of task #{parent['id']} ({parent['title']}) is done.")
-    db.emit("task_done", task=t)
+    with atomic(db):
+        try:
+            t = transition(db, task_id, "close", me, result=result)
+        except BoardError:
+            return False
+        asker = t["assigned_by"] if db.agent(t["assigned_by"]) else t["created_by"]  # not "auction"
+        if asker != me and db.agent(asker):
+            said = f" Result: {result}" if result else ""
+            tell(db, asker, f"Task #{task_id} ({t['title']}) was finished by {me}.{said}")
+        for m in (db.agent(me) or {}).get("also", "").split(","):
+            if m and m != asker and db.agent(m):  # a dotted-line manager is told of results too
+                tell(db, m, f"Task #{task_id} ({t['title']}) was finished by {me}, your dotted-line report.")
+        parent = t["parent"] and db.one("SELECT * FROM tasks WHERE id=? AND status!='done'", t["parent"])
+        if parent and not db.val(
+            "SELECT COUNT(*) FROM tasks WHERE parent=? AND status!='done'", parent["id"]
+        ):
+            lead = parent["owner"] or parent["created_by"]
+            if lead not in (me, asker) and db.agent(lead):
+                tell(db, lead, f"Every subtask of task #{parent['id']} ({parent['title']}) is done.")
     return True
 
 

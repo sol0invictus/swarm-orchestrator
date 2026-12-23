@@ -110,10 +110,22 @@ def semantic(query: str, docs: list[dict]) -> list[dict]:
 # ---- embeddings ---------------------------------------------------------------------------------
 
 
+def key(command: str, text: str) -> str:
+    """Where a text's vector is cached."""
+    return hashlib.sha256(f"{command}\n{' '.join(text.split())}".encode()).hexdigest()
+
+
+def prune(db: DB, command: str, texts: list[str]) -> None:
+    """Drop the cached vectors of every text but these: those of sources since gone, or of another command."""
+    keep = {key(command, t) for t in texts}
+    gone = [(r["key"],) for r in db.q("SELECT key FROM embeddings") if r["key"] not in keep]
+    db.many("DELETE FROM embeddings WHERE key=?", gone)
+
+
 def embed(db: DB, command: str, texts: list[str]) -> list[list[float]]:
     """The vector of each text: from the cache, or from the command (one text per line in, one JSON vector
     per line out) for those not seen before."""
-    keys = [hashlib.sha256(f"{command}\n{' '.join(t.split())}".encode()).hexdigest() for t in texts]
+    keys = [key(command, t) for t in texts]
     cached = {
         k: json.loads(v) for k in set(keys) if (v := db.val("SELECT vec FROM embeddings WHERE key=?", k))
     }

@@ -110,7 +110,7 @@ def test_propose_stays_with_one_call_for_a_small_workspace(book, monkeypatch):
 def test_go_and_plan_take_the_options(book, monkeypatch):
     seen = []
     monkeypatch.setattr(plan, "propose", lambda *a: seen.append(a) or "ok")
-    monkeypatch.setattr(cli, "serve", lambda a, headless: None)
+    monkeypatch.setattr("swarm.cliutil.serve", lambda a, headless: None)
     (book / "x.toml").write_text("")
     for cmd, extra in (("plan", []), ("go", ["--yes", "--explore-over", "9"])):
         argv = ["swarm", cmd, "Finish", "--out", str(book / "x.toml"), "--explore", "--explore-usd", "2"]

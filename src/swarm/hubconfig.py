@@ -8,7 +8,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from .config import build, load
+from .config import parse, read
 from .study import parse_study
 
 FILE = re.compile(r"^[\w][\w.-]*\.toml$")
@@ -33,20 +33,25 @@ def path_of(folder: Path, file: str) -> Path:
 
 
 def check(folder: Path, text: str) -> str:
-    """Return "study" or "config" for text that is one, or raise ValueError saying what is wrong."""
+    """Return "study" or "config" for text that is one, or raise ValueError saying what is wrong.
+    Nothing is run or written: no mod is loaded and no workspace is made."""
     try:
         raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
         raise ValueError(f"not valid TOML: {e}") from None
     if "study" in raw:
-        base = parse_study(raw, folder / "study.toml").base
-        if not base.is_file():
-            raise ValueError(f"the study's base config {base.name} does not exist in this project")
-        load(base)
+        study = parse_study(raw, folder / "study.toml")
+        if not study.base.is_file():
+            raise ValueError(f"the study's base config {study.base.name} does not exist in this project")
+        for cell in {c.variant: c for c in study.cells}.values():
+            try:
+                read(study.base, cell.overrides)
+            except ValueError as e:
+                raise ValueError(f"variant {cell.variant}: {e}") from None
         return "study"
     if "agents" not in raw:
         raise ValueError("neither a run config (it has [[agents]]) nor a study (it has [study])")
-    build(raw, folder)
+    parse(raw, folder)
     return "config"
 
 

@@ -1,10 +1,17 @@
 """A guardrail for agents' tool calls: refuse, before it runs, what would write outside the agent's
 worktree or move branches that are not its own.
 
-It reads a command's words, not what they do when run, so a script, a variable or a program's own
-file writes are not caught. It stops an agent's mistakes; it is not a sandbox (see sandbox.py).
-Claude Code and Codex agents get it as a PreToolUse hook that runs `swarm guard`; Codex also keeps
-its own sandbox mode."""
+The guard is a tripwire for an honest agent's mistakes, not a security boundary: it reads the words of
+a command, so anything that hides a write from those words (a script, an interpreter such as
+`python -c`, `sed -i`, `tar -C`, `find -delete`, a variable or a command substitution) gets past it, and
+containing an agent is the job of the OS sandbox (`[sandbox] kind`, see sandbox.py).
+
+Every rule judges the same list of simple commands (`commands`): the line is split at `;`, `&&`, `|`,
+newlines and the like, wrappers such as `env`, `sudo`, `nohup`, `timeout` and `xargs` are taken off, and
+the string of `sh -c`/`bash -c`/`eval` is read as commands too. A line the guard cannot read is refused.
+After a `cd` it cannot follow (`cd $DIR`), it refuses relative writes and git, which it can no longer
+place. Claude Code and Codex agents get it as a PreToolUse hook that runs `swarm guard`; Codex also
+keeps its own sandbox mode."""
 
 import json
 import os
@@ -12,18 +19,171 @@ import re
 import shlex
 import subprocess
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import mods
 
-PREFIXES = {"sudo", "command", "exec", "time", "nohup", "env", "nice", "then", "do", "else", "!", "{", "("}
-ENDS = {";", "&&", "||", "|", "&", ";;", "|&", ")", "}"}
-REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
-WRITERS = {"rm", "rmdir", "mv", "tee", "touch", "mkdir", "chmod", "chown", "truncate", "ln", "cp", "install"}
-LAST_ONLY = {"cp", "ln", "install"}  # these only write their last argument
+GRAMMAR = {"!", "{", "if", "then", "elif", "else", "while", "until", "do"}
+# A wrapper runs the command after it; these are its options that take a value.
+WRAPPERS = {
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"}, "doas": {"-u", "-C"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir"}, "nice": {"-n"}, "nohup": set(), "time": set(),
+    "command": set(), "builtin": set(), "exec": {"-a"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "xargs": {"-n", "-I", "-L", "-P", "-d", "-E", "-s", "-a", "-J", "-R"}, "stdbuf": {"-i", "-o", "-e"},
+}  # fmt: skip
+POSITIONAL = {"timeout": 1}  # `timeout 10 cmd`
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+WRITE_REDIRECTS = {">", ">>", ">|", "&>", "&>>", ">&"}
+READ_REDIRECTS = {"<", "<<", "<<-", "<<<", "<>", "<&"}
+PUNCTUATION = "();<>|&\n"
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1([^\n]*\n).*?\n[ \t]*\2[ \t]*(?=\n|$)", re.DOTALL)
+DEPTH = 8  # `sh -c` inside `sh -c` ... a line deeper than this is not read
+
+WRITERS = {
+    "rm",
+    "rmdir",
+    "mv",
+    "tee",
+    "touch",
+    "mkdir",
+    "chmod",
+    "chown",
+    "truncate",
+    "ln",
+    "cp",
+    "install",
+    "rsync",
+}
+LAST_ONLY = {"cp", "ln", "install", "rsync"}  # these only write their last argument
+TARGET_DIR = {"cp", "mv", "ln", "install"}  # `-t DIR` / `--target-directory=DIR`: they write into DIR
 GIT_NEVER = {"push", "switch", "worktree", "stash", "update-ref", "symbolic-ref"}
-KILL_BY_NAME = {"pkill", "killall", "killall5"}
 BRANCH_FLAGS = {"-d", "-D", "-f", "-m", "-M", "-c", "-C", "--delete", "--force", "--move", "--copy"}
+GIT_PLACE_ENV = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"}
+GIT_RUN_ENV = re.compile(
+    r"^GIT_(CONFIG_COUNT|CONFIG_PARAMETERS|EXEC_PATH|SSH|SSH_COMMAND|ASKPASS|EXTERNAL_DIFF|PROXY_COMMAND)$"
+)
+# Settings under which git runs a program of the setting's choosing.
+GIT_RUN_KEYS = re.compile(
+    r"^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy)|sequence\.editor|pager\..+"
+    r"|alias\..+|filter\..+|credential\..*|include\.path|includeif\..+|diff\.external|diff\..+\.(textconv|command)"
+    r"|merge\..+\.driver|gpg\.(.+\.)?program|uploadpack\..+|remote\..+\.(uploadpack|receivepack|vcs)"
+    r"|protocol\..+|ssh\..+)$",
+    re.IGNORECASE,
+)
+KILL_BY_NAME = {"pkill", "killall", "killall5"}
+FIND_PIDS = {"pgrep", "pidof"}  # `kill $(pgrep x)` and `pgrep x | xargs kill` kill by name too
+
+
+class Unreadable(ValueError):
+    pass
+
+
+@dataclass
+class Simple:
+    """One simple command: its words (the program first), the assignments and wrappers in front of
+    it, the files its redirections write, and where it runs (None after a `cd` that cannot be followed)."""
+
+    words: list[str]
+    cwd: Path | None
+    lead: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    writes: list[str] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        return Path(self.words[0]).name if self.words else ""
+
+
+def _tokens(command: str) -> list[str]:
+    command = HEREDOC.sub(lambda m: "<< _" + m.group(3), command.replace("\\\n", " "))
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=PUNCTUATION)
+    lexer.whitespace, lexer.whitespace_split = " \t\r", True
+    try:
+        return list(lexer)
+    except ValueError as e:
+        raise Unreadable(f"the guard cannot read this command ({e}): write it more simply") from None
+
+
+def _unwrap(words: list[str], cmd: Simple) -> list[str]:
+    """Take off assignments, grammar words and wrappers, keeping them in `cmd`; return the rest."""
+    while words:
+        word = words[0]
+        if word in GRAMMAR or ASSIGNMENT.match(word):
+            if ASSIGNMENT.match(word):
+                k, _, v = word.partition("=")
+                cmd.env[k] = v
+            cmd.lead.append(words.pop(0))
+        elif (wrapper := Path(word).name) in WRAPPERS:
+            cmd.lead.append(words.pop(0))
+            while words and words[0].startswith("-"):
+                flag = words.pop(0)
+                cmd.lead.append(flag)
+                if flag in WRAPPERS[wrapper] and words:
+                    cmd.lead.append(words.pop(0))
+            for _ in range(POSITIONAL.get(wrapper, 0)):
+                if words:
+                    cmd.lead.append(words.pop(0))
+        else:
+            break
+    return words
+
+
+def _cd(cmd: Simple) -> Path | None:
+    """Where the commands after this `cd`/`pushd` run, or None if that cannot be known."""
+    args = [a for a in cmd.words[1:] if not a.startswith("-")]
+    if cmd.name == "popd" or cmd.cwd is None or (args and ("$" in args[0] or "`" in args[0])):
+        return None
+    target = os.path.expanduser(args[0]) if args else str(Path.home())
+    return Path(os.path.realpath(cmd.cwd / target))
+
+
+def commands(command: str, cwd: Path | None, depth: int = 0) -> list[Simple]:
+    """Every simple command the line runs, in order, the strings of `sh -c` and `eval` included.
+    Raises Unreadable for a line it cannot read."""
+    if depth > DEPTH:
+        raise Unreadable("the guard cannot read a command nested this deep: write it more simply")
+    tokens, found = _tokens(command), []
+    cmd, words, i = Simple([], cwd), [], 0
+    while i <= len(tokens):
+        token = tokens[i] if i < len(tokens) else ";"
+        target = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if token in WRITE_REDIRECTS:
+            if not (token == ">&" and (target.isdigit() or target == "-")):
+                cmd.writes.append(target)
+            i += 2
+            continue
+        if token in READ_REDIRECTS:
+            words.append(target)
+            i += 2
+            continue
+        if not set(token) <= set(PUNCTUATION):
+            words.append(token)
+            i += 1
+            continue
+        cmd.words = _unwrap(words, cmd)
+        if cmd.words or cmd.writes:
+            found.append(cmd)
+            found += _inner(cmd, depth)
+        if cmd.name in ("cd", "pushd", "popd"):
+            cwd = _cd(cmd)
+        cmd, words, i = Simple([], cwd), [], i + 1
+    return found
+
+
+def _inner(cmd: Simple, depth: int) -> list[Simple]:
+    """The commands a shell's `-c` string or `eval` runs."""
+    args = cmd.words[1:]
+    if cmd.name == "eval":
+        return commands(" ".join(args), cmd.cwd, depth + 1)
+    if cmd.name in SHELLS:
+        at = next(
+            (i for i, a in enumerate(args) if a.startswith("-") and not a.startswith("--") and "c" in a), -1
+        )
+        if at >= 0 and at + 1 < len(args):
+            return commands(args[at + 1], cmd.cwd, depth + 1)
+    return []
 
 
 def scratch() -> list[str]:
@@ -44,29 +204,46 @@ def roots(cwd: Path, extra: list[str]) -> list[Path]:
     return [here, *(Path(os.path.realpath(p)) for p in extra), *(p for p in spare if p not in here.parents)]
 
 
-def inside(path: str, here: Path, allowed: list[Path]) -> bool:
-    """True if `path` is in an allowed folder, or cannot be judged (a variable or a substitution)."""
+def inside(path: str, here: Path | None, allowed: list[Path]) -> bool:
+    """True if `path` is in an allowed folder, or cannot be judged (a variable or a substitution). A
+    relative path is outside when `here` is unknown."""
     if "$" in path or "`" in path or path.startswith("/dev/"):
         return True
-    full = Path(os.path.realpath(here / os.path.expanduser(path)))
+    path = os.path.expanduser(path)
+    if here is None and not os.path.isabs(path):
+        return False
+    full = Path(os.path.realpath((here or Path("/")) / path))
     return any(full == root or root in full.parents for root in allowed)
 
 
-def _is_branch(name: str, here: Path) -> bool:
-    cmd = ["git", "-C", str(here), "rev-parse", "-q", "--verify", f"refs/heads/{name}"]
-    return subprocess.run(cmd, capture_output=True, check=False).returncode == 0
+def _git_ask(here: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def _git(words: list[str], here: Path, allowed: list[Path]) -> str:
-    args = words[1:]
+def _git(cmd: Simple, allowed: list[Path]) -> str:
+    here, args = cmd.cwd, cmd.words[1:]
+    if place := GIT_PLACE_ENV & set(cmd.env):
+        return f"git may only act on your own worktree: do not set {min(place)}"
+    if run := [k for k in cmd.env if GIT_RUN_ENV.match(k)]:
+        return f"setting {run[0]} makes git run other programs: it is not allowed"
     while args and args[0].startswith("-"):  # options before the subcommand
         flag = args.pop(0)
-        if flag in ("-C", "--git-dir", "--work-tree") or flag.startswith(("--git-dir=", "--work-tree=")):
-            target = flag.partition("=")[2] or (args.pop(0) if args else "")
-            if flag != "-C" or not inside(target, here, allowed):
+        value = flag.partition("=")[2] if "=" in flag else ""
+        name = flag.partition("=")[0]
+        if name in ("-C", "--git-dir", "--work-tree"):
+            target = value or (args.pop(0) if args else "")
+            if name != "-C" or not inside(target, here, allowed):
                 return "git may only act on your own worktree"
-        elif flag == "-c" and args:
-            args.pop(0)
+            here = Path(os.path.realpath((here or Path("/")) / os.path.expanduser(target)))
+        elif name in ("-c", "--config-env"):
+            key = (value or (args.pop(0) if args else "")).partition("=")[0]
+            if GIT_RUN_KEYS.match(key):
+                return f"`git -c {key}` makes git run another program: it is not allowed"
+        elif name == "--exec-path" and value:
+            return "`git --exec-path=` makes git run other programs: it is not allowed"
+    if here is None:
+        return "the guard cannot tell which repository this git command acts on: cd to a literal path first"
     sub, rest = (args[0], args[1:]) if args else ("", [])
     names = [a for a in rest if not a.startswith("-")]
     if sub in GIT_NEVER:
@@ -75,102 +252,80 @@ def _git(words: list[str], here: Path, allowed: list[Path]) -> str:
         return "deleting, moving or forcing branches is not allowed"
     if sub == "checkout" and "--" not in rest:
         flags = {"-b", "-B", "--detach", "--orphan"} & set(rest)
-        if flags or (names and _is_branch(names[0], here)):
+        if flags or (names and _git_ask(here, "rev-parse", "-q", "--verify", f"refs/heads/{names[0]}")):
             return "switching branches is not allowed: stay on your own branch"
-    if (
-        sub == "config"
-        and names
-        and not {"--get", "--get-all", "--list", "-l"} & set(rest)
-        and len(names) > 1
-    ):
+    if sub in ("fetch", "pull"):
+        own = _git_ask(here, "symbolic-ref", "-q", "HEAD")
+        for spec in names[1:]:
+            dst = spec.lstrip("+").partition(":")[2]
+            if (
+                ":" in spec
+                and "://" not in spec
+                and dst
+                and dst not in (own, own.removeprefix("refs/heads/"))
+            ):
+                return f"`git {sub}` into {dst} moves a ref that is not your branch: fetch without `:<ref>`"
+    if sub == "config" and len(names) > 1 and not {"--get", "--get-all", "--list", "-l"} & set(rest):
         return "changing git's configuration is not allowed"
     if sub == "remote" and names and names[0] in ("add", "remove", "rm", "rename", "set-url"):
         return "changing git's remotes is not allowed"
     return ""
 
 
-def _runs_string(flag: str) -> bool:
-    """`-c`, or a bundle of short options that ends in it, like Codex's `-lc`."""
-    return flag.startswith("-") and not flag.startswith("--") and flag.endswith("c")
+def _written(cmd: Simple) -> list[str]:
+    """The paths a writer program writes, by its arguments."""
+    args = cmd.words[1:]
+    paths = [a for a in args if not a.startswith("-")]
+    if cmd.name in TARGET_DIR:
+        named = [a.partition("=")[2] for a in args if a.startswith("--target-directory=")]
+        named += [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-t"]
+        if named:
+            return named
+    if cmd.name == "dd":
+        return [a[3:] for a in args if a.startswith("of=")]
+    return paths[-1:] if cmd.name in LAST_ONLY else paths if cmd.name in WRITERS else []
+
+
+def _writes(cmd: Simple, allowed: list[Path]) -> str:
+    paths = [a for a in cmd.words[1:] if not a.startswith("-")]
+    written = cmd.writes + _written(cmd)
+    moved = paths[:1] if cmd.name in ("cd", "pushd") else []
+    for path in [*written, *moved]:
+        if inside(path, cmd.cwd, allowed):
+            continue
+        if cmd.cwd is None and not os.path.isabs(os.path.expanduser(path)):
+            return "the guard cannot tell where this runs after that `cd`: cd to a literal path first"
+        if path in moved:
+            return "leaving your worktree is not allowed: work inside it"
+        return "that would write outside your worktree: work inside it"
+    return ""
 
 
 def check(command: str, cwd: Path, allowed: list[Path], rule: str = "") -> str:
     """Why this shell command is refused, or '' if it may run. `rule` limits it to the built-in rule
     "writes" or "git"."""
-    want = rule in ("", "writes")
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return ""  # not something this can read; the harness's own rules still apply
-    here, words, out = cwd, [], "that would write outside your worktree: work inside it"
-    for i, token in enumerate([*tokens, ";"]):
-        if token in REDIRECTS:
-            if want and i + 1 < len(tokens) and not inside(tokens[i + 1], here, allowed):
-                return out
-        elif token not in ENDS:
-            words.append(token)
-            continue
-        while words and (words[0] in PREFIXES or ("=" in words[0] and not words[0].startswith("-"))):
-            words.pop(0)
-        name, args = (Path(words[0]).name, words[1:]) if words else ("", [])
-        paths = [a for a in args if not a.startswith("-")]
-        if name == "cd" and paths:
-            if want and not inside(paths[0], here, allowed):
-                return "leaving your worktree is not allowed: work inside it"
-            here = Path(os.path.realpath(here / os.path.expanduser(paths[0])))
-        elif name == "git":
-            why = _git(words, here, allowed) if rule in ("", "git") else ""
-            if why:
-                return why
-        elif (
-            name in ("bash", "sh", "zsh")
-            and (at := next((i for i, a in enumerate(args) if _runs_string(a)), -1)) >= 0
-        ):
-            why = check("".join(args[at + 1 : at + 2]), here, allowed, rule)
-            if why:
-                return why
-        elif (
-            name in WRITERS
-            and want
-            and not all(inside(p, here, allowed) for p in (paths[-1:] if name in LAST_ONLY else paths))
-        ):
-            return out
-        words = []
+        found = commands(command, cwd)
+    except Unreadable as e:
+        return str(e)
+    for cmd in found:
+        if rule in ("", "writes") and (why := _writes(cmd, allowed)):
+            return why
+        if rule in ("", "git") and cmd.name == "git" and (why := _git(cmd, allowed)):
+            return why
     return ""
-
-
-def simple_commands(command: str) -> list[tuple[list[str], list[str]]]:
-    """Each simple command in a shell command line as (leading prefixes like `sudo`, the words after them)."""
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return []
-    found, words = [], []
-    for token in [*tokens, ";"]:
-        if token not in ENDS:
-            words.append(token)
-            continue
-        lead = 0
-        while lead < len(words) and (
-            words[lead] in PREFIXES or ("=" in words[lead] and not words[lead].startswith("-"))
-        ):
-            lead += 1
-        if words[lead:]:
-            found.append((words[:lead], words[lead:]))
-        words = []
-    return found
 
 
 def executed(command: str) -> str:
     """The command's words that would run: a `swarm` command keeps its subcommand, not its quoted text."""
-    found = simple_commands(command)
-    if not found:
+    try:
+        found = commands(command, None)
+    except Unreadable:
         return command
-    return " ; ".join(" ".join(lead + (w[:2] if Path(w[0]).name == "swarm" else w)) for lead, w in found)
+    return (
+        " ; ".join(" ".join(c.lead + (c.words[:2] if c.name == "swarm" else c.words)) for c in found)
+        or command
+    )
 
 
 def worktree(cwd: Path) -> Path:
@@ -182,13 +337,13 @@ def worktree(cwd: Path) -> Path:
     return Path(os.environ.get("SWARM_WORKTREE") or top.stdout.strip() or cwd)
 
 
-SHELLS = {"Bash", "shell", "shell_command", "exec_command", "local_shell"}  # Claude Code's and Codex's names
+TOOLS = {"Bash", "shell", "shell_command", "exec_command", "local_shell"}  # Claude Code's and Codex's names
 PATCH_FILES = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
 
 
 def command_of(call: dict) -> str | None:
     """The shell command a tool call runs, or None if it is not a shell call."""
-    if call.get("tool_name") not in SHELLS:
+    if call.get("tool_name") not in TOOLS:
         return None
     args = call.get("tool_input") or {}
     command = args.get("command") or args.get("cmd") or ""
@@ -223,25 +378,23 @@ def git(call: dict, allowed: list[Path], cwd: Path) -> str:
 @mods.guard("kills")
 def kills(call: dict, allowed: list[Path], cwd: Path) -> str:
     """No process is killed by name or pattern: that reaches processes the agent did not start."""
-    command = command_of(call)
-    if any(Path(w[0]).name in KILL_BY_NAME for _, w in simple_commands(command or "")):
+    try:
+        names = {c.name for c in commands(command_of(call) or "", cwd)}
+    except Unreadable as e:
+        return str(e)
+    if names & KILL_BY_NAME or ("kill" in names and names & FIND_PIDS):
         return "killing processes by name or pattern is not allowed: it can stop other agents' work"
     return ""
 
 
-def _words(call: dict) -> list[str]:
-    """What a tool call names: the words of a shell command, or the paths a file tool is given."""
+def _words(call: dict, cwd: Path) -> list[tuple[str, Path | None]]:
+    """What a tool call names, each with where it is read from: the words of a shell command, or the
+    paths a file tool is given."""
     if (command := command_of(call)) is None:
         args = call.get("tool_input") or {}
-        return [str(args[k]) for k in ("file_path", "notebook_path", "path") if args.get(k)] + written_files(
-            call
-        )
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        return list(lexer)
-    except ValueError:
-        return []
+        paths = [str(args[k]) for k in ("file_path", "notebook_path", "path") if args.get(k)]
+        return [(p, cwd) for p in paths + written_files(call)]
+    return [(w, c.cwd) for c in commands(command, cwd) for w in [*c.lead, *c.words, *c.writes]]
 
 
 @mods.guard("data")
@@ -251,10 +404,15 @@ def data(call: dict, allowed: list[Path], cwd: Path) -> str:
     if not os.environ.get("SWARM_DATA_DIR"):
         return ""
     closed = Path(os.path.realpath(os.environ["SWARM_DATA_DIR"]))
-    for word in _words(call):
-        if "$" in word or "`" in word or not word.strip("-"):
+    try:
+        named = _words(call, cwd)
+    except Unreadable as e:
+        return str(e)
+    for word, here in named:
+        word = os.path.expanduser(word.partition("=")[2] or word)
+        if "$" in word or "`" in word or not word.strip("-") or (here is None and not os.path.isabs(word)):
             continue
-        full = Path(os.path.realpath(cwd / os.path.expanduser(word.partition("=")[2] or word)))
+        full = Path(os.path.realpath((here or Path("/")) / word))
         if (full == closed or closed in full.parents) and not any(
             full == a or a in full.parents for a in allowed
         ):

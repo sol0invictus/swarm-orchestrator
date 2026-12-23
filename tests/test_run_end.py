@@ -49,10 +49,12 @@ def test_an_idle_agent_is_woken_for_open_work_instead_of_the_run_finishing(make)
     started(db, "a")
     started(db, "b")
     add_task(db)
-    ctl.offered = {"a": {1}, "b": {1}}  # both were offered it and did not take it
-    assert ended(ctl) == ""
-    assert ctl.offered == {}  # the next look at the task counts as an offer
+    for name in "ab":  # both were offered it and did not take it
+        ctl.runtime[name].offered = frozenset({1})
     ctl._tasks_at = 0
+    assert ctl._next_prompt(ctl.specs["a"], db.agent("a")) is None
+    assert ended(ctl) == ""
+    ctl._tasks_at = 0  # woken: the next look at the task counts as an offer
     assert "#1 work" in ctl._next_prompt(ctl.specs["a"], db.agent("a"))[0]
 
 
@@ -63,17 +65,16 @@ def test_an_agent_not_taking_the_work_is_woken_a_few_times_and_then_the_task_is_
     add_task(db)
     reasons = [ended(ctl) for _ in range(5)]
     assert reasons[:3] == ["", "", ""]
-    assert reasons[3] == "stuck: tasks 1 have no one who can close them"
+    assert reasons[3] == "stuck: a did not take tasks 1, offered 3 times"
 
 
 def test_a_failure_that_may_clear_holds_the_run_open(make):
     _, db, ctl = make(TWO)
     started(db, "a")
     add_task(db)
-    ctl.not_before["a"] = time.time() + 600  # a rate limit or an outage
+    db.x("UPDATE agents SET not_before=? WHERE name='a'", time.time() + 600)  # a rate limit or an outage
     assert ended(ctl) == ""
-    ctl.not_before.clear()
-    ctl.retry.add("a")  # a failed turn waiting to be retried
+    db.x("UPDATE agents SET not_before=0, retry=1 WHERE name='a'")  # a failed turn waiting to be retried
     assert ended(ctl) == ""
 
 
@@ -144,7 +145,7 @@ def test_a_run_whose_agents_spend_their_turns_ends_out_of_budget_and_says_so(mak
 def test_a_run_with_agents_that_never_take_the_work_ends_stuck_and_says_so(make):
     db = served(make, "max_turns = 50")
     reason = db.meta("finish_reason")
-    assert reason.startswith("stuck: tasks 1 ")
+    assert reason == "stuck: a, b did not take tasks 1, offered 3 times"
     assert any("@human" in b and reason in b for b in blockers(db))
 
 
@@ -157,4 +158,4 @@ def test_wake_counts_start_again_when_the_open_tasks_change(make):
     db.x("UPDATE tasks SET status='done' WHERE id=?", first)
     add_task(db, "more")
     assert [ended(ctl) for _ in range(3)] == ["", "", ""]  # woken again for the new task
-    assert ended(ctl).startswith("stuck: tasks 2 ")
+    assert ended(ctl) == "stuck: a did not take tasks 2, offered 3 times"

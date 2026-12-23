@@ -1,64 +1,46 @@
-from conftest import WITH_MODS, WORKERS, commit, drain
+"""merge.rerun_failed: a failing test command is run again, whole, once; only a full pass merges."""
 
-from swarm.reruns import pytest_failures
+from conftest import HEAD, WORKERS, commit, drain
 
+# Fails the first time it runs (a flaky test); with BROKEN it also always reports an error of its own.
 FLAKY = """
-if [ -e {marker} ]; then exit 0; fi
-touch {marker}
-echo "FAILED tests/test_x.py::test_a - boom"
-echo "FAILED tests/test_x.py::test_a - boom"
-echo "FAILED tests/test_y.py::test_b[a b] - boom"
-exit 1
+echo run >> {log}
+fail=0
+if [ ! -e {marker} ]; then touch {marker}; echo "FAILED tests/test_x.py::test_a - boom"; fail=1; fi
+if [ -n "$BROKEN" ]; then echo "ERROR tests/test_y.py::test_b - fixture broken"; fail=1; fi
+exit $fail
 """
 
 
-def gate(make, tmp_path, test_command, rerun="bash {rerun} {{failed}} > {log}", extra=""):
-    script, rerun_sh, log = tmp_path / "t.sh", tmp_path / "r.sh", tmp_path / "rerun.log"
-    script.write_text(test_command.format(marker=tmp_path / "ran"))
-    rerun_sh.write_text('echo "$@"\nexit ${RERUN_RC:-0}\n')
+def gate(make, tmp_path, rerun=True):
+    script, log = tmp_path / "t.sh", tmp_path / "runs.log"
+    script.write_text(FLAKY.format(marker=tmp_path / "ran", log=log))
     cfg, db, ctl = make(
-        WITH_MODS.replace('"quiescent"', '"never"')
-        + f'[merge]\ntest_command = "bash {script}"\nrerun_failed = true\n{extra}'
-        + f'rerun_command = "{rerun.format(rerun=rerun_sh, log=log)}"\n'
+        HEAD.replace('"quiescent"', '"never"')
+        + f'[merge]\ntest_command = "bash {script}"\nrerun_failed = {str(rerun).lower()}\n'
         + WORKERS.format(n=2)
     )
     commit(cfg, "w1", "a.txt", "x\n")
     ctl.mq.submit("w1", "change")
     drain(ctl)
-    return db, log
+    runs = len(log.read_text().splitlines())
+    return [(s["status"], s["reason"]) for s in db.q("SELECT * FROM submissions")], runs, db
 
 
-def test_the_parser_reads_unique_failed_names():
-    out = "FAILED a.py::t - x\nPASSED b\nFAILED a.py::t - x\nFAILED c.py::u[1 2]\n"
-    assert pytest_failures(out) == ["a.py::t", "c.py::u[1 2]"]
-    assert pytest_failures("all fine") == []
-
-
-def test_a_failure_that_passes_alone_merges_and_is_named_as_flaky(make, tmp_path):
-    db, log = gate(make, tmp_path, FLAKY)
-    assert [s["status"] for s in db.q("SELECT * FROM submissions")] == ["merged"]
-    assert log.read_text().strip() == "tests/test_x.py::test_a tests/test_y.py::test_b[a b]"
+def test_a_failure_that_passes_when_run_again_merges_and_is_named_as_flaky(make, tmp_path):
+    subs, runs, db = gate(make, tmp_path)
+    assert subs == [("merged", "")] and runs == 2
     (inc,) = db.q("SELECT * FROM incidents WHERE rule='flaky'")
-    assert "tests/test_x.py::test_a" in inc["excerpt"]
+    assert "then passed when run again" in inc["excerpt"] and "tests/test_x.py::test_a" in inc["excerpt"]
 
 
-def test_a_failure_that_fails_again_is_rejected(make, tmp_path, monkeypatch):
-    monkeypatch.setenv("RERUN_RC", "1")
-    db, _ = gate(make, tmp_path, FLAKY)
-    assert [(s["status"], s["reason"]) for s in db.q("SELECT * FROM submissions")] == [("rejected", "tests")]
+def test_a_failure_with_another_cause_is_rejected_although_the_flaky_test_passes(make, tmp_path, monkeypatch):
+    monkeypatch.setenv("BROKEN", "1")
+    subs, runs, db = gate(make, tmp_path)
+    assert subs == [("rejected", "tests")] and runs == 2
     assert not db.q("SELECT * FROM incidents WHERE rule='flaky'")
 
 
-def test_no_names_parsed_means_no_rerun(make, tmp_path):
-    db, log = gate(make, tmp_path, "echo broken\nexit 1\n")
-    assert [s["status"] for s in db.q("SELECT * FROM submissions")] == ["rejected"]
-    assert not log.exists()
-
-
-def test_a_mod_replaces_how_the_names_are_read(make, tmp_path):
-    db, log = gate(
-        make, tmp_path, "if [ -e {marker} ]; then exit 0; fi\ntouch {marker}\necho t_one t_two\nexit 1\n",
-        extra='failed_kind = "t-words"\n',
-    )  # fmt: skip
-    assert [s["status"] for s in db.q("SELECT * FROM submissions")] == ["merged"]
-    assert log.read_text().split() == ["t_one", "t_two"]
+def test_without_rerun_failed_a_failure_is_rejected_at_once(make, tmp_path):
+    subs, runs, _ = gate(make, tmp_path, rerun=False)
+    assert subs == [("rejected", "tests")] and runs == 1

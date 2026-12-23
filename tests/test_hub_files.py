@@ -70,7 +70,7 @@ def test_a_bad_file_is_refused_and_nothing_is_written(hub):
     code, body = call("POST", f"{base}/swarm.toml", {"text": "[run\nname="})
     assert code == 400 and "not valid TOML" in body["detail"]
     code, body = call("POST", f"{base}/swarm.toml", {"text": BASE + "[bogus]\n"})
-    assert code == 400 and "unknown top-level keys" in body["detail"]
+    assert code == 400 and "the config: unknown key 'bogus'" in body["detail"]
     assert call("POST", f"{base}/swarm.toml", {"text": "x = 1"})[1]["detail"].startswith("neither")
     assert (call.project / "swarm.toml").read_text() == BASE
     assert "already exists" in call("POST", f"{base}/swarm.toml", {"new": True, "text": BASE})[1]["detail"]

@@ -18,5 +18,5 @@ def test_merge_steps_are_named_and_ordered(make, tmp_path):
     assert [(s["status"], s["reason"]) for s in db.q("SELECT * FROM submissions")] == [
         ("rejected", "no-todo")
     ]
-    with pytest.raises(ConfigError, match=r"\[merge\] steps must be one of: .*tests"):
+    with pytest.raises(ConfigError, match=r"\[merge\] steps must be one of tests.*, not 'nope'"):
         load(tmp_path / "swarm.toml", {"merge.steps": ["tests", "nope"]})

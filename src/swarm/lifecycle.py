@@ -8,10 +8,13 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import board, mods, org, protocols
+from . import board, change, mods, org, protocols
 from .config import AgentSpec
 from .db import LOGS
-from .mergeq import INTEGRATION, SwarmError, git, kill, stand_ins
+from .errors import SwarmError
+from .mergeq import INTEGRATION, git
+from .plants import stand_ins
+from .proc import terminate
 
 log = logging.getLogger(__name__)
 
@@ -57,46 +60,50 @@ class Lifecycle:
                 self.db.x("UPDATE agents SET also=? WHERE name=?", ",".join(found), name)
 
     def checkpoint(self, label: str = "") -> dict:
-        """Save the run as it stands, so it can be forked from here later (see fork.py)."""
-        cfg, db = self.cfg, self.db
-        number = int(db.meta("checkpoints", "0")) + 1
-        db.set_meta("checkpoints", str(number))
-        out = cfg.data_dir / "checkpoints" / f"{number:03d}"
-        out.mkdir(parents=True)
-        now = time.time()
-        db.x("VACUUM INTO ?", str(out / "swarm.db"))  # a consistent copy, taken while the run goes on
-        marks = _trim_logs(out / "swarm.db")
-        shutil.copytree(self.notes_dir, out / "notes")
-        heads = git(
-            cfg.run.repo,
-            "for-each-ref",
-            "--format=%(refname:short) %(objectname)",
-            f"refs/heads/swarm/{cfg.run.name}/",
-        )
-        refs = {}
-        for line in heads.splitlines():
-            branch, sha = line.split()
-            agent = branch.rsplit("/", 1)[1]
-            refs[INTEGRATION if branch == cfg.integration_branch else agent] = sha
-            # Pinned under its own ref, so the commit survives even if the agent rewrites its branch.
-            git(cfg.run.repo, "update-ref", f"refs/swarm-checkpoints/{cfg.run.name}/{number}/{agent}", sha)
-        info = {
-            "id": number, "ts": now, "label": label, "refs": refs, "marks": marks,
-            "minute": round((now - float(db.meta("started_at"))) / 60, 1),
-            "merged": db.val("SELECT COUNT(*) FROM submissions WHERE status='merged'"),
-            "tasks_done": db.val("SELECT COUNT(*) FROM tasks WHERE status='done'"),
-            "agents": db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'"),
-        }  # fmt: skip
-        (out / "checkpoint.json").write_text(json.dumps(info))
-        keep = cfg.run.keep_checkpoints
-        files = sorted((cfg.data_dir / "checkpoints").glob("*/checkpoint.json"))
-        autos = [f for f in files if json.loads(f.read_text())["label"] == "auto"]
-        for old in autos[:-keep] if keep and label == "auto" else []:
-            pinned = f"refs/swarm-checkpoints/{cfg.run.name}/{int(old.parent.name)}/"
-            for ref in git(cfg.run.repo, "for-each-ref", "--format=%(refname)", pinned).splitlines():
-                git(cfg.run.repo, "update-ref", "-d", ref)
-            shutil.rmtree(old.parent)
-        return info
+        """Save the run as it stands, so it can be forked from here later (see fork.py). One at a
+        time: two at once would take the same number."""
+        with self.saving:
+            cfg, db = self.cfg, self.db
+            number = int(db.meta("checkpoints", "0")) + 1
+            db.set_meta("checkpoints", str(number))
+            out = cfg.data_dir / "checkpoints" / f"{number:03d}"
+            out.mkdir(parents=True)
+            now = time.time()
+            db.x("VACUUM INTO ?", str(out / "swarm.db"))  # a consistent copy, taken while the run goes on
+            marks = _trim_logs(out / "swarm.db")
+            shutil.copytree(self.notes_dir, out / "notes")
+            heads = git(
+                cfg.run.repo,
+                "for-each-ref",
+                "--format=%(refname:short) %(objectname)",
+                f"refs/heads/swarm/{cfg.run.name}/",
+            )
+            refs = {}
+            for line in heads.splitlines():
+                branch, sha = line.split()
+                agent = branch.rsplit("/", 1)[1]
+                refs[INTEGRATION if branch == cfg.integration_branch else agent] = sha
+                # Pinned under its own ref, so the commit survives even if the agent rewrites its branch.
+                git(
+                    cfg.run.repo, "update-ref", f"refs/swarm-checkpoints/{cfg.run.name}/{number}/{agent}", sha
+                )
+            info = {
+                "id": number, "ts": now, "label": label, "refs": refs, "marks": marks,
+                "minute": round((now - float(db.meta("started_at"))) / 60, 1),
+                "merged": db.val("SELECT COUNT(*) FROM submissions WHERE status='merged'"),
+                "tasks_done": db.val("SELECT COUNT(*) FROM tasks WHERE status='done'"),
+                "agents": db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'"),
+            }  # fmt: skip
+            (out / "checkpoint.json").write_text(json.dumps(info))
+            keep = cfg.run.keep_checkpoints
+            files = sorted((cfg.data_dir / "checkpoints").glob("*/checkpoint.json"))
+            autos = [f for f in files if json.loads(f.read_text())["label"] == "auto"]
+            for old in autos[:-keep] if keep and label == "auto" else []:
+                pinned = f"refs/swarm-checkpoints/{cfg.run.name}/{int(old.parent.name)}/"
+                for ref in git(cfg.run.repo, "for-each-ref", "--format=%(refname)", pinned).splitlines():
+                    git(cfg.run.repo, "update-ref", "-d", ref)
+                shutil.rmtree(old.parent)
+            return info
 
     def _org_change(self, agent: str, boss: str, by: str) -> None:
         self.db.x(
@@ -104,83 +111,79 @@ class Lifecycle:
         )
 
     def set_boss(self, agent: str, boss: str, by: str) -> None:
-        """Move an agent under another manager ('' = to the top) while the run is live."""
-        t = org.tree(self.db)
-        if agent not in t or (boss and boss not in t):
-            raise SwarmError("no such agent")
-        if boss == agent or boss in org.subtree(t, agent):
-            raise SwarmError(f"{agent} cannot report to {boss}: that would make a loop")
-        if t[agent] == boss:
-            return
-        self.db.x("UPDATE agents SET boss=? WHERE name=?", boss, agent)
-        self._org_change(agent, boss, by)
-        if by != agent:
-            board.tell(self.db, agent, f"You now report to {boss or 'nobody'} (changed by {by}).")
-        if boss and by != boss:
-            board.tell(self.db, boss, f"{agent} now reports to you.")
+        """Move an agent under another manager ('' = to the top) while the run is live. The check for a
+        loop and the move are one transaction, so two moves at once cannot make one."""
+        with change.atomic(self.db):
+            t = org.tree(self.db)
+            if agent not in t or (boss and boss not in t):
+                raise SwarmError("no such agent")
+            if boss == agent or boss in org.subtree(t, agent):
+                raise SwarmError(f"{agent} cannot report to {boss}: that would make a loop")
+            if t[agent] == boss:
+                return
+            self.db.x("UPDATE agents SET boss=? WHERE name=?", boss, agent)
+            self._org_change(agent, boss, by)
+            if by != agent:
+                board.tell(self.db, agent, f"You now report to {boss or 'nobody'} (changed by {by}).")
+            if boss and by != boss:
+                board.tell(self.db, boss, f"{agent} now reports to you.")
 
     def pause_run(self, name: str, turn: int, why: str) -> None:
         """The harness is not signed in: every further turn would fail, so hold every agent and tell the operator."""
-        self.failure_paused |= {r["name"] for r in self.db.q("SELECT name FROM agents WHERE hold=''")}
-        self.db.x("UPDATE agents SET hold='paused', note=? WHERE hold=''", why)
+        self.db.x("UPDATE agents SET hold='paused', held_by='login', note=? WHERE hold=''", why)
         self.incident(name, turn, "login", why)
         board.post(self.db, "swarm", "general", f"@human the run is paused: {why}")
 
-    def back_off(self, name: str, turn: int, reset: float, why: str) -> None:
+    def back_off(self, name: str, turn: int, reset: float, why: str) -> float:
         """A rate limit or an unreachable API: wait for the reset the harness named, or for growing waits (30 s, 60 s, ... 15 min),
-        and hold every turn start meanwhile, since the limit is the account's. It is not the agent's failure."""
+        and hold every turn start meanwhile, since the limit is the account's. It is not the agent's failure.
+        Returns the time before which this agent's next turn does not start."""
         self.rate_hits += 1
         wait = min(reset or 30 * 2 ** (self.rate_hits - 1), 6 * 3600 if reset else 900)
-        until = time.time() + wait
-        self.not_before[name] = self.next_start = max(self.next_start, until)
+        self.next_start = max(self.next_start, time.monotonic() + wait)
         self.incident(name, turn, "rate-limit", f"waiting {wait:.0f} s: {why}")
+        return time.time() + wait
 
     def retire(self, name: str, by: str, why: str, heir: str = "") -> None:
         """Take an agent out of the swarm for good, without losing what it held. Its reports and
         claimed tasks go to `heir`; with none, the reports move up to its own manager and the tasks
         are open again. What it was asking is withdrawn, and a handoff says where its notes and
-        its unmerged work are."""
-        cfg, db, row = self.cfg, self.db, self.db.agent(name)
-        if not row or row["hold"] == "retired":
-            return
-        mine, now = org.reports(org.tree(db), name), time.time()
-        db.x("UPDATE agents SET hold='retired', retired=?, note=? WHERE name=?", now, why[:300], name)
-        for report in mine:
-            self.set_boss(report, heir or row["boss"], by)
-        held = db.q("SELECT id, title FROM tasks WHERE status='claimed' AND owner=?", name)
-        if heir:
+        its unmerged work are. All of it is one transaction: if a step fails, nothing has changed."""
+        cfg, db = self.cfg, self.db
+        with change.atomic(db):
+            row = db.agent(name)
+            if not row or row["hold"] == "retired":
+                return
+            mine, now = org.reports(org.tree(db), name), time.time()
+            db.x("UPDATE agents SET hold='retired', retired=?, note=? WHERE name=?", now, why[:300], name)
+            for report in mine:
+                self.set_boss(report, heir or row["boss"], by)
+            held = db.q("SELECT id, title FROM tasks WHERE status='claimed' AND owner=?", name)
+            for t in held:
+                board.transition(db, t["id"], "assign" if heir else "release", "swarm", to=heir)
             db.x(
-                "UPDATE tasks SET owner=?, assigned_by='swarm' WHERE status='claimed' AND owner=?", heir, name
+                f"UPDATE messages SET answered=?, answered_by='swarm' WHERE author=? AND {board.is_ask(db)} "
+                "AND answered IS NULL",
+                now, name,
+            )  # fmt: skip
+            db.x("DELETE FROM inbox WHERE agent=?", name)
+            protocols.recount(db)
+            tasks = "; ".join(f"#{t['id']} {t['title']}" for t in held) or "none"
+            text = (
+                f"{name} has left the swarm ({why}). "
+                + (f"Its tasks are now yours: {tasks}. " if heir else f"Its tasks are open again: {tasks}. ")
+                + f"Its notes are in {self.notes_dir / (name + '.md')} and its unmerged work is on branch "
+                f"{cfg.branch(name)}; `git merge {cfg.branch(name)}` brings that into your copy."
             )
-        else:
-            db.x(
-                "UPDATE tasks SET status='open', owner='', assigned_by='' WHERE status='claimed' AND owner=?",
-                name,
-            )
-        db.x(
-            f"UPDATE messages SET answered=?, answered_by='swarm' WHERE author=? AND {board.is_ask(db)} "
-            "AND answered IS NULL",
-            now, name,
-        )  # fmt: skip
-        db.x("DELETE FROM inbox WHERE agent=?", name)
-        protocols.recount(db)
-        db.x("DELETE FROM bids WHERE agent=? AND task IN (SELECT id FROM tasks WHERE status='open')", name)
-        if name in self.procs:
-            kill(self.procs[name])
-        tasks = "; ".join(f"#{t['id']} {t['title']}" for t in held) or "none"
-        text = (
-            f"{name} has left the swarm ({why}). "
-            + (f"Its tasks are now yours: {tasks}. " if heir else f"Its tasks are open again: {tasks}. ")
-            + f"Its notes are in {self.notes_dir / (name + '.md')} and its unmerged work is on branch "
-            f"{cfg.branch(name)}; `git merge {cfg.branch(name)}` brings that into your copy."
-        )
-        if heir:
-            board.tell(db, heir, text)
-        else:
-            board.post(
-                db, "swarm", "general", text + (f" @{row['boss']}" if row["boss"] else ""), kind="handoff"
-            )
-        self.emit("agent_left", agent=name, by=by, why=why)
+            if heir:
+                board.tell(db, heir, text)
+            else:
+                board.post(
+                    db, "swarm", "general", text + (f" @{row['boss']}" if row["boss"] else ""), kind="handoff"
+                )
+            change.later(db, "agent_left", agent=name, by=by, why=why)
+        if (rt := self.runtime.get(name)) and rt.proc:
+            terminate(rt.proc)
 
     def _put(self, me: str, question: str, action: dict) -> int:
         """Put a hire or a retirement to a vote. `_act` carries it out if the answer is yes."""
@@ -205,18 +208,27 @@ class Lifecycle:
         why = mods.hire.get(o.hire)(self, me)
         if why:
             raise SwarmError(why)
-        size = self.db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'")
-        if count < 1 or size + count > o.max_agents:
-            raise SwarmError(f"the swarm has {size} agents and is capped at {o.max_agents}")
-        cost = o.hire_cost_turns * count if lim.max_turns else 0
-        left = lim.max_turns + row["extra_turns"] - row["turns"]
-        if cost > left:
-            raise SwarmError(f"hiring {count} costs {cost} of your own turns, and you have {left} left")
-        if mods.hire.about(o.hire).get("vote") and not decided:
-            question = f"Hire {count} more {template} agent(s), reporting to {me}?"
-            return {"decision": self._put(me, question, {"do": "hire", "template": template, "count": count})}
-        self.db.x("UPDATE agents SET extra_turns=extra_turns-? WHERE name=?", cost, me)
-        return {"added": self.scale(template, count, boss=me, by=me)}
+        with self.growing:  # the cap is checked and the agents added as one step
+            size = self.db.val("SELECT COUNT(*) FROM agents WHERE hold!='retired'")
+            if count < 1 or size + count > o.max_agents:
+                raise SwarmError(f"the swarm has {size} agents and is capped at {o.max_agents}")
+            cost = o.hire_cost_turns * count if lim.max_turns else 0
+            left = lim.max_turns + row["extra_turns"] - row["turns"]
+            if cost and cost > left:
+                raise SwarmError(f"hiring {count} costs {cost} of your own turns, and you have {left} left")
+            if mods.hire.about(o.hire).get("vote") and not decided:
+                question = f"Hire {count} more {template} agent(s), reporting to {me}?"
+                return {
+                    "decision": self._put(me, question, {"do": "hire", "template": template, "count": count})
+                }
+            if cost and not self.db.x(  # a compare-and-set: two hires at once cannot spend the same turns
+                "UPDATE agents SET extra_turns=extra_turns-? WHERE name=? AND ?<=?+extra_turns-turns",
+                cost, me, cost, lim.max_turns,
+            )[1]:  # fmt: skip
+                raise SwarmError(
+                    f"hiring {count} costs {cost} of your own turns, and you no longer have them"
+                )
+            return {"added": self.scale(template, count, boss=me, by=me)}
 
     def fire(self, me: str, name: str, why: str, decided: bool = False) -> dict:
         """An agent retires another, if the run's `[org] fire` policy lets it (mods.fire)."""
@@ -265,19 +277,22 @@ class Lifecycle:
         """Add `count` more agents from a template while the run is live, optionally under a manager."""
         if template not in self.cfg.templates:
             raise SwarmError(f"no agent template {template!r}")
-        have = self.db.val("SELECT COUNT(*) FROM agents WHERE template=?", template)
-        taken = set(stand_ins(self.db).values()) | {r["name"] for r in self.db.q("SELECT name FROM agents")}
-        added: list[AgentSpec] = []
-        while len(added) < count:
-            have += 1
-            added += [e for e in self.cfg.expand(template, have, 1) if e.name not in taken]
-        self._worktrees([spec.name for spec in added])
-        for i, spec in enumerate(added):
-            self._register(template, spec, boss, by)
-            self.specs[spec.name] = spec
-            self._launch(spec.name, i * self.cfg.run.stagger_seconds)
-        self.link_dotted([s.name for s in added])
-        return [s.name for s in added]
+        with self.growing:  # two at once would pick the same new names
+            have = self.db.val("SELECT COUNT(*) FROM agents WHERE template=?", template)
+            taken = set(stand_ins(self.db).values()) | {
+                r["name"] for r in self.db.q("SELECT name FROM agents")
+            }
+            added: list[AgentSpec] = []
+            while len(added) < count:
+                have += 1
+                added += [e for e in self.cfg.expand(template, have, 1) if e.name not in taken]
+            self._worktrees([spec.name for spec in added])
+            for i, spec in enumerate(added):
+                self._register(template, spec, boss, by)
+                self.specs[spec.name] = spec
+                self._launch(spec.name, i * self.cfg.run.stagger_seconds)
+            self.link_dotted([s.name for s in added])
+            return [s.name for s in added]
 
     # ---- prompts -----------------------------------------------------------------------
 
@@ -303,7 +318,9 @@ class Lifecycle:
             return "run time limit reached"
         if lim.max_run_usd and self.db.totals()["usd"] >= lim.max_run_usd:
             return "run cost limit reached"
-        return next((why for fn in mods.budget.each(self.cfg.mods) if (why := fn(self, row))), "")
+        return next(
+            (why for fn in mods.budget.each(self.cfg.mods, self.mod_failed) if (why := fn(self, row))), ""
+        )
 
 
 def _trim_logs(path: Path) -> dict[str, int]:

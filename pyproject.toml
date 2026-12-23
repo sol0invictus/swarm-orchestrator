@@ -4,9 +4,9 @@ version = "0.1.0"
 description = "Run a swarm of Claude Code and Codex agents with a message board, merge queue and budgets"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.115",
-    "mcp>=2",
-    "uvicorn>=0.30",
+    "fastapi>=0.115,<1",
+    "mcp>=2,<3",
+    "uvicorn>=0.30,<1",
 ]
 
 [project.scripts]
@@ -33,7 +33,7 @@ line-length = 110
 "examples/make_library.py" = ["PLC3002", "RUF007"]  # compact reference implementations
 
 [tool.ruff.lint.flake8-bugbear]
-extend-immutable-calls = ["fastapi.Body", "fastapi.Depends", "fastapi.Header"]
+extend-immutable-calls = ["fastapi.Body", "fastapi.Depends", "fastapi.Header", "swarm.schema.checked"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

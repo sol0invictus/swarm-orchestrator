@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import explore as explorer
 from . import judge
-from .config import ConfigError, build
+from .config import ConfigError, parse
 
 ASK = """You are setting up a team of AI agents that will work on one goal in a shared workspace. Each
 agent is a headless coding agent with its own copy of the workspace. They coordinate on a message board
@@ -99,9 +99,9 @@ def _toml(value) -> str:
 
 
 def _table(header: str, row: dict) -> str:
-    return "\n".join(
-        [header, *(f"{k} = {_toml(v)}" for k, v in row.items() if v not in ("", [], None, False))]
-    )
+    """A TOML table of the values that are set. Compared by type: a count of 0 is a value, not unset."""
+    unset = [k for k, v in row.items() if v is None or v is False or (isinstance(v, str | list) and not v)]
+    return "\n".join([header, *(f"{k} = {_toml(v)}" for k, v in row.items() if k not in unset)])
 
 
 def render(goal: str, plan: dict, repo: str, harness: str, model: str, max_turns: int) -> str:
@@ -139,12 +139,16 @@ def propose(
         plan = judge.ask(harness, model, prompt)
     text = render(goal.strip(), plan, repo, harness, model, max_turns)
     try:
-        cfg = build(tomllib.loads(text), out.resolve().parent)
+        cfg = parse(tomllib.loads(text), out.resolve().parent)
+        n = sum(t.count for t in cfg.templates.values())
+        if n > agents:
+            raise ConfigError(f"it has {n} agents, and at most {agents} were asked for")
+        if sum(t.can_verify for t in cfg.templates.values()) != 1:
+            raise ConfigError("it needs exactly one verifier template")
     except (ConfigError, tomllib.TOMLDecodeError) as e:
         raise ValueError(f"the proposed plan is not a valid config ({e}). Run it again.") from None
     out.write_text(text)
     team = ", ".join(f"{t.count} x {name}" for name, t in cfg.templates.items())
-    n = sum(t.count for t in cfg.templates.values())
     return (
         f"proposed: {team}; {len(cfg.tasks)} tasks; at most {n * max_turns} turns in all\n"
         f"written to {out}. Nothing has started. Read it, then: swarm serve {out}"

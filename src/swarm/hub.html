@@ -128,10 +128,9 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const hash = location.hash.match(/token=([^&]+)/), want = location.hash.match(/p=([^&]+)/), code = location.hash.match(/code=([^&]+)/);
-if (hash) localStorage.swarmToken = hash[1];
+const want = location.hash.match(/p=([^&]+)/), code = location.hash.match(/code=([^&]+)/);
 if (want) localStorage.swarmProject = want[1];
-if (hash || want) history.replaceState(null, "", location.pathname);
+if (want) history.replaceState(null, "", location.pathname);
 // a one-time link (`swarm link`): exchanged for the token, which never shows in the URL
 if (code) {
   const x = new XMLHttpRequest();
@@ -306,7 +305,7 @@ document.addEventListener("submit", async e => {
   }
 });
 
-if (!token) document.body.innerHTML = '<p style="padding:24px">Open the link printed by <code>swarm hub</code>; it carries your operator token.</p>';
+if (!token) document.body.innerHTML = '<p style="padding:24px">Open the one-time link that <code>swarm hub</code> printed, or make a new one with <code>swarm link</code>.</p>';
 else { poll(true).catch(err => { $("top").innerHTML = `<div class="sect">${esc(err.message)}</div>`; }); setInterval(() => poll().catch(() => {}), 3000); }
 </script>
 </body>

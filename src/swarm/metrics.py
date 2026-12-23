@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import board, mods, org, redact
 from .db import DB
+from .errors import SwarmError
 
 TABLES = [
     "agents", "messages", "tasks", "submissions", "reviews", "turns", "events",
@@ -156,10 +157,35 @@ def scores(db: DB) -> dict[str, float]:
     return {r["name"]: score(r) for r in records(db)}
 
 
+class NotStarted(SwarmError):
+    """The run has a database but never started: there is nothing to measure."""
+
+
+def unpriced(db: DB, agents: list[dict]) -> set[str]:
+    """Agents whose cost is unknown: they ran on a harness that reports no cost, and their model has
+    no price in `[prices]`. Their usd is None, not 0, and so is the run's."""
+    active = mods.of(db)
+    prices = json.loads(db.meta("manifest", "{}")).get("config", {}).get("prices", {})
+
+    def reports_cost(harness: str) -> bool:
+        try:
+            return getattr(mods.harness.get(harness, active), "reports_cost", True)
+        except KeyError:  # a harness of a mod that is gone: what it reported is all there is
+            return True
+
+    return {
+        a["name"] for a in agents
+        if a["turns"] and not a["usd"] and not reports_cost(a["harness"]) and a["model"] not in prices
+    }  # fmt: skip
+
+
 def compute(db: DB) -> dict:
+    if db.meta("started_at") is None:
+        raise NotStarted(f"{db.meta('run_name') or db.path.parent.name} has not started")
     started = float(db.meta("started_at"))
     finished = float(db.meta("finished_at", "0")) or None
     agents = db.q("SELECT * FROM agents")
+    unknown_cost = unpriced(db, agents)
     lane_of = {a["name"]: a["lane"] for a in agents}
     turns = db.q("SELECT * FROM turns")
     subs = db.q("SELECT * FROM submissions WHERE plant=0")
@@ -245,7 +271,7 @@ def compute(db: DB) -> dict:
         "turn_failure_rate": _share(sum(1 for t in turns if not t["ok"]), len(turns)),
         "tokens_in": totals["tokens_in"],
         "tokens_out": totals["tokens_out"],
-        "usd": totals["usd"],
+        "usd": None if unknown_cost else totals["usd"],
         "usd_estimated": totals["usd_estimated"],  # the part of usd that is tokens x price, not reported
         "compactions": sum(t["compactions"] or 0 for t in turns),
         "tool_time_share": _share(sum(t["tool_seconds"] or 0 for t in turns), turn_seconds),
@@ -320,7 +346,7 @@ def compute(db: DB) -> dict:
         "overlaps": int(db.meta("overlaps", "0")),
     }
     for fn in mods.metrics.each(mods.of(db)):
-        summary.update(fn(db))
+        summary.update(fn(db) or {})  # a mod that failed adds nothing
     per_lane = db.q(
         "SELECT a.lane, COUNT(*) AS agents, SUM(a.turns) AS turns, SUM(a.tokens_in + a.tokens_out) AS tokens, "
         "(SELECT COUNT(*) FROM submissions s JOIN agents b ON b.name=s.agent WHERE b.lane=a.lane AND s.status='merged') AS merged "
@@ -350,7 +376,7 @@ def compute(db: DB) -> dict:
                 "turns": a["turns"],
                 "tokens_in": a["tokens_in"],
                 "tokens_out": a["tokens_out"],
-                "usd": a["usd"],
+                "usd": None if a["name"] in unknown_cost else a["usd"],
                 "usd_estimated": bool(a["estimated"]),
                 "messages": sum(1 for m in agent_msgs if m["author"] == a["name"]),
                 **{k: v for k, v in record[a["name"]].items() if k not in ("name", "template", "turns")},
@@ -506,6 +532,7 @@ def report_html(m: dict, title: str) -> str:
         chart("Tasks done", {"done": line("tasks_done")}),
     ]
     agents = sorted(m["per_agent"], key=lambda a: (-a["merged"], a["name"]))[:300]
+    rows = [[k, "unknown" if k == "usd" and v is None else v] for k, v in s.items()]
     parts = [
         f"<h1>{html.escape(title)}</h1>",
         (
@@ -514,8 +541,8 @@ def report_html(m: dict, title: str) -> str:
         ),
         "<h2>Summary</h2>",
         '<div class="cols">',
-        table(["metric", "value"], [[k, v] for k, v in list(s.items())[: len(s) // 2]], {1}),
-        table(["metric", "value"], [[k, v] for k, v in list(s.items())[len(s) // 2 :]], {1}),
+        table(["metric", "value"], rows[: len(rows) // 2], {1}),
+        table(["metric", "value"], rows[len(rows) // 2 :], {1}),
         "</div>",
         "<h2>Over time</h2>",
         f'<div class="grid">{"".join(charts)}</div>',
@@ -555,7 +582,7 @@ def report_html(m: dict, title: str) -> str:
         ["agent", "lane", "harness", "model", "turns", "tokens in", "tokens out", "usd", "merged", "rejected",
          "tasks done", "reviews", "bad approvals", "messages", "status"],
         [[a["name"], a["lane"], a["harness"], a["model"], a["turns"], a["tokens_in"], a["tokens_out"],
-          f"~{a['usd']}" if a["usd_estimated"] else a["usd"],
+          "unknown" if a["usd"] is None else f"~{a['usd']}" if a["usd_estimated"] else a["usd"],
           a["merged"], a["rejected"], a["tasks_done"], a["reviews"], a["bad_approvals"], a["messages"], a["status"]]
          for a in agents],
         set(range(4, 14)),

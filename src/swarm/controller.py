@@ -8,22 +8,24 @@ import random
 import re
 import secrets
 import subprocess
+import threading
 import time
-from collections import defaultdict
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import IO
 
 from . import board, mods, netproxy, org, protocols, redact, runend
 from .briefing import Briefing
 from .config import AgentSpec, Config
 from .db import DB
+from .errors import SwarmError
 from .lifecycle import Lifecycle
 from .lock import hold
-from .mergeq import INTEGRATION, MergeQueue, SwarmError, git, kill
+from .mergeq import MergeQueue, check_git, git
 from .metrics import scores
+from .proc import reap, terminate
 from .remote import Hosts
-from .turns import Turns
+from .turns import Runtime, Turns
 
 log = logging.getLogger(__name__)
 
@@ -32,8 +34,6 @@ class Controller(Lifecycle, Briefing, Turns):
     def __init__(self, cfg: Config, db: DB, on_finish: Callable[[], None] | None = None):
         self.cfg, self.db, self.on_finish = cfg, db, on_finish
         db.mods, db.emit = cfg.mods, self.emit
-        for t in mods.tables(cfg.mods):
-            db.x(t["sql"])
         self.url = f"http://{cfg.run.host}:{cfg.run.port}"
         self.rng = random.Random(cfg.chaos.seed or None)
         self.mq = MergeQueue(cfg, db, self.rng)
@@ -41,18 +41,16 @@ class Controller(Lifecycle, Briefing, Turns):
         self.specs: dict[str, AgentSpec] = {}
         self.operator = ""  # the operator's token, read when first needed by mask
         self.tokens: dict[str, str] = {}  # agents' raw tokens, by name: see token()
-        self.procs: dict[str, asyncio.subprocess.Process] = {}
-        self.loops: dict[str, asyncio.Task] = {}
+        self.runtime: dict[str, Runtime] = {}  # what this process alone knows of each agent it runs
         self.aux: list[asyncio.Task] = []
+        self.threads = ThreadPoolExecutor(8, thread_name_prefix="swarm")  # see offload()
+        self.inflight: set[Future] = set()
+        self.growing = (
+            threading.RLock()
+        )  # one hire or scale at a time: the cap and the new names are read, then used
+        self.saving = threading.Lock()  # one checkpoint at a time: the operator's and the timer's
         self.driver: IO[str] | None = None  # the lock that says this process drives the run (lock.py)
-        self.waiting: set[str] = set()  # agents whose staggered start has not happened yet
-        self.failures: dict[str, int] = defaultdict(int)
-        self.nudges: dict[str, int] = defaultdict(int)
-        self.retry: set[str] = set()  # agents whose last turn failed
-        self.failure_paused: set[str] = set()  # agents held by a login expiry or three failed turns
         self.rate_hits = 0  # rate-limited turns in a row, across the swarm
-        self.not_before: dict[str, float] = {}  # back-off after failed turns (rate limits, outages)
-        self.offered: dict[str, set[int]] = {}  # open tasks each agent has already been shown
         self.tripwires = [(t.name, re.compile(t.pattern), t.on, t.action) for t in cfg.tripwires]
         self.git_dir = git(cfg.run.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         self.notes_dir = cfg.data_dir / "notes"
@@ -60,20 +58,24 @@ class Controller(Lifecycle, Briefing, Turns):
         self.proxy: asyncio.Server | None = None  # sandbox.network = "model": the hosts agents may reach
         self.finished = False
         self.quiet_since: float | None = None
-        self.next_start = 0.0
+        self.next_start = 0.0  # time.monotonic() before which no turn starts (see _throttle)
         self.state: dict = {}  # what mods (and upkeep.py) remember while the run is live
         self.loop: asyncio.AbstractEventLoop | None = None  # set by start()
-        self.sem = asyncio.Semaphore(cfg.limits.max_parallel)
+        self.slots = asyncio.Condition()  # turns wait here for one of `limits.max_parallel` slots
+        self.running = 0  # turns holding a slot
         self._tasks: tuple[dict, dict] = ({}, {})
         self._tasks_at = 0.0
 
     def emit(self, event: str, **what) -> None:
-        """Tell the run's mods that something happened. A mod's failure is logged, not passed on."""
-        for fn in mods.handlers(event, self.cfg.mods):
-            try:
-                fn(self, **what)
-            except Exception:
-                log.exception("mod handler for %s", event)
+        """Tell the run's mods that something happened. A mod's failure is not passed on (mod_failed)."""
+        for fn in mods.handlers(event, self.cfg.mods, self.mod_failed):
+            fn(self, **what)
+
+    def mod_failed(self, text: str, first: bool) -> None:
+        """A mod's function raised and its answer was ignored (mods.Hook.each): the first time, the
+        operator is told with an incident."""
+        if first:
+            self.incident("swarm", 0, "mod", text)
 
     def may(self, action: str, me: str, **what) -> dict:
         """Ask the run's rules whether an agent may do this (mods.ACTIONS); the first to object
@@ -83,7 +85,7 @@ class Controller(Lifecycle, Briefing, Turns):
         if me == "human":
             return what
         was = what
-        for fn in mods.rules(action, self.cfg.mods):
+        for fn in mods.rules(action, self.cfg.mods, self.mod_failed):
             why = fn(self, me, **what)
             if isinstance(why, dict):
                 if set(why) - set(what):
@@ -119,18 +121,23 @@ class Controller(Lifecycle, Briefing, Turns):
     # ---- setup -------------------------------------------------------------------------
 
     def setup(self) -> None:
+        """Take the driver lock, then put the run back in order for start(): a refused second driver
+        changes nothing. What a driver that died left running is ended first."""
         cfg, db = self.cfg, self.db
+        self.driver = self.driver or hold(cfg.data_dir)  # refuses a second process; released by release()
+        if killed := reap(db):
+            log.warning("ended what a driver that died left running: %s", ", ".join(killed))
+        for t in mods.tables(cfg.mods):
+            db.x(t["sql"])
         for d in ("logs", "notes"):
             (cfg.data_dir / d).mkdir(parents=True, exist_ok=True)
+        check_git()
         repo, integ = cfg.run.repo, cfg.integration_branch
         if not git(repo, "branch", "--list", integ):
             git(repo, "branch", integ, cfg.run.base_branch)
         git(repo, "worktree", "prune")
-        self._worktree(INTEGRATION)
-        # A restart may have interrupted a merge: put the integration worktree back on its branch head.
-        self.mq.discard()
         self.mq.head = git(repo, "rev-parse", integ)
-        db.x("UPDATE submissions SET status='queued' WHERE status='testing'")
+        self.mq.recover()
         db.x("UPDATE agents SET state='idle' WHERE state='running'")
 
         first = db.meta("operator_hash") is None
@@ -139,26 +146,41 @@ class Controller(Lifecycle, Briefing, Turns):
         self.link_dotted([spec.name for _, spec in cfg.initial_agents()])
         for row in db.q("SELECT name, spec FROM agents WHERE hold!='retired'"):
             self.specs[row["name"]] = AgentSpec(**json.loads(row["spec"]))
+            self.runtime.setdefault(row["name"], Runtime())
         self._worktrees(list(self.specs))
         if first:
-            db.set_operator_token(secrets.token_urlsafe(24))
-            db.set_meta("started_at", str(time.time()))
-            db.set_meta("run_name", cfg.run.name)
-            db.set_meta("manifest", json.dumps(self._manifest()))
-            ids: list[int] = []
-            for t in cfg.tasks:  # deps in the config are 1-based positions in the task list
-                deps = ",".join(str(ids[int(d) - 1]) for d in t.get("deps", []))
-                ids.append(db.x(
-                    "INSERT INTO tasks(title, body, lane, deps, created) VALUES(?,?,?,?,?)",
-                    t["title"], t.get("body", ""), t.get("lane", ""), deps, time.time(),
-                )[0])  # fmt: skip
-                self.emit("task_added", task=db.one("SELECT * FROM tasks WHERE id=?", ids[-1]))
-            for d in cfg.decisions:
-                protocols.open_decision(
-                    db, cfg, "human", d["question"], d["options"],
-                    d.get("rule", ""), d.get("rounds", 0), d.get("gate", True),
-                )  # fmt: skip
+            self._first_setup()
         self.finished = db.meta("finished_at") is not None
+
+    def _first_setup(self) -> None:
+        """What a run is given once: its token, its manifest, the config's tasks and decisions. One
+        transaction, so a failure leaves none of it and the next start does it all again. What it
+        tells the mods is told once it has been committed."""
+        cfg, db, told = self.cfg, self.db, []
+        manifest = json.dumps(self._manifest())
+        db.emit = lambda event, **what: told.append((event, what))
+        try:
+            with db.tx():
+                db.set_operator_token(secrets.token_urlsafe(24))
+                db.set_meta("started_at", str(time.time()))
+                db.set_meta("run_name", cfg.run.name)
+                db.set_meta("manifest", manifest)
+                ids: list[int] = []
+                for t in cfg.tasks:  # deps are 1-based positions of earlier tasks (config.py checks)
+                    deps = ",".join(str(ids[d - 1]) for d in t["deps"])
+                    ids.append(db.x(
+                        "INSERT INTO tasks(title, body, lane, deps, created) VALUES(?,?,?,?,?)",
+                        t["title"], t["body"], t["lane"], deps, time.time(),
+                    )[0])  # fmt: skip
+                    db.emit("task_added", task=db.one("SELECT * FROM tasks WHERE id=?", ids[-1]))
+                for d in cfg.decisions:
+                    protocols.open_decision(
+                        db, cfg, "human", d["question"], d["options"], d["rule"], d["rounds"], d["gate"]
+                    )
+        finally:
+            db.emit = self.emit
+        for event, what in told:
+            self.emit(event, **what)
 
     def _manifest(self) -> dict:
         def version(cmd: str) -> str:
@@ -185,9 +207,6 @@ class Controller(Lifecycle, Briefing, Turns):
         path = cfg.worktree(name)
         if path.exists():
             return
-        if name == INTEGRATION:
-            git(repo, "worktree", "add", "--detach", str(path), cfg.integration_branch)
-            return
         # A new branch off the integration branch; if the branch survives from an earlier start, reuse it.
         r = subprocess.run(
             ["git", "-C", repo, "worktree", "add", "-b", cfg.branch(name), str(path), cfg.integration_branch],
@@ -202,22 +221,44 @@ class Controller(Lifecycle, Briefing, Turns):
             list(pool.map(self._worktree, names))
 
     async def start(self) -> None:
-        self.driver = hold(self.cfg.data_dir)  # refuses a second process; released by stop() or exit
+        assert self.driver, "setup() takes the driver lock before start()"
         self.loop = asyncio.get_running_loop()
         self.db.set_meta("url", self.url)  # where this run is served, for `swarm mcp`
         if self.cfg.sandbox.network == "model":
             self.proxy = await netproxy.serve(self.cfg.sandbox.allow)
         for i, name in enumerate(self.specs):
             self._launch(name, i * self.cfg.run.stagger_seconds)
-        self.aux = [asyncio.create_task(c) for c in (self.mq.loop(), self.mq.eval_loop(), self._watch())]
+        self.aux = [
+            asyncio.create_task(self._supervise("merge queue", self.mq.loop)),
+            asyncio.create_task(self._supervise("hidden eval", self.mq.eval_loop)),
+            asyncio.create_task(self._watch()),
+        ]
         self.emit("run_start")
+
+    async def _supervise(self, what: str, loop: Callable) -> None:
+        """Keep a background loop running. One that ends is reported as an incident and started again,
+        each time a little later, so a broken queue is loud and a passing fault heals."""
+        pause = 1.0
+        while True:
+            try:
+                await loop()
+                why = "it returned"
+            except Exception as e:
+                log.exception("%s stopped", what)
+                why = f"{type(e).__name__}: {e}"
+            self.incident(
+                "merge-bot", 0, "internal", f"the {what} stopped ({why}); restarting it in {pause:g}s"
+            )
+            await asyncio.sleep(pause)
+            pause = min(60.0, pause * 2)
 
     def _launch(self, name: str, delay: float) -> None:
         """Start an agent's turn loop. Safe from a request thread too, where a vote may end in a hire."""
-        self.waiting.add(name)
+        rt = self.runtime.setdefault(name, Runtime())
+        rt.busy = True
 
         def go() -> None:
-            self.loops[name] = asyncio.create_task(self._agent_loop(self.specs[name], delay))
+            rt.loop = asyncio.create_task(self._agent_loop(self.specs[name], delay))
 
         try:
             asyncio.get_running_loop()
@@ -227,17 +268,37 @@ class Controller(Lifecycle, Briefing, Turns):
             go()
 
     async def stop(self) -> None:
-        jobs = [*self.loops.values(), *self.aux]
+        jobs = [*(rt.loop for rt in self.runtime.values() if rt.loop), *self.aux]
         for job in jobs:
             job.cancel()
-        for proc in self.procs.values():
-            kill(proc)
+        for rt in self.runtime.values():
+            if rt.proc:
+                terminate(rt.proc)
         await asyncio.gather(*jobs, return_exceptions=True)
+        if self.inflight:  # a thread cannot be cancelled: wait for it, so nothing writes after stop()
+            await asyncio.to_thread(wait, set(self.inflight))
         if self.proxy:
             self.proxy.close()
+        self.release()
+
+    def release(self) -> None:
+        """Let another process drive the run."""
         if self.driver:
             self.driver.close()
             self.driver = None
+
+    def offload(self, fn: Callable, *args) -> Future:
+        """Run blocking work in a thread that stop() waits for. Await it with asyncio.wrap_future."""
+        job = self.threads.submit(fn, *args)
+        self.inflight.add(job)
+
+        def done(job: Future) -> None:
+            self.inflight.discard(job)
+            if not job.cancelled() and job.exception():
+                log.error("background job %s failed", fn.__name__, exc_info=job.exception())
+
+        job.add_done_callback(done)
+        return job
 
     # ---- operator controls -------------------------------------------------------------
 
@@ -246,14 +307,21 @@ class Controller(Lifecycle, Briefing, Turns):
         if not self.db.agent(name):
             raise SwarmError(f"no agent {name}")
         if action == "pause":
-            self.db.x("UPDATE agents SET hold='paused' WHERE name=? AND hold=''", name)
-        elif action == "resume":
-            self.failures[name] = self.nudges[name] = 0
-            self.db.x("UPDATE agents SET hold='', note='' WHERE name=? AND hold!='retired'", name)
+            self.db.x("UPDATE agents SET hold='paused', held_by='operator' WHERE name=? AND hold=''", name)
+        elif action == "resume":  # whatever held it, and the failures that led there, are forgotten
+            self.db.x(
+                "UPDATE agents SET hold='', held_by='', note='', failures=0, not_before=0 "
+                "WHERE name=? AND hold!='retired'",
+                name,
+            )
+            if rt := self.runtime.get(name):
+                rt.nudges = 0
         elif action == "stop":
-            self.db.x("UPDATE agents SET hold='stopped' WHERE name=? AND hold!='retired'", name)
-            if name in self.procs:
-                kill(self.procs[name])
+            self.db.x(
+                "UPDATE agents SET hold='stopped', held_by='operator' WHERE name=? AND hold!='retired'", name
+            )
+            if (rt := self.runtime.get(name)) and rt.proc:
+                terminate(rt.proc)
         elif action == "retire":
             self.retire(name, "human", "retired by the operator")
         elif action == "reset":  # forget the harness session: the next turn starts from the kickoff prompt
@@ -275,28 +343,9 @@ class Controller(Lifecycle, Briefing, Turns):
         )  # fmt: skip
 
     def _quiet(self) -> bool:
-        """Nothing is running or about to run, and no message is waiting for an agent that can act."""
-        db = self.db
-        if self.waiting or self.procs or self.mq.busy or self.mq.evaluating or protocols.pending(db):
-            return False
-        if any(fn(self) for fn in mods.busy.each(self.cfg.mods)):
-            return False
-        if db.val("SELECT COUNT(*) FROM submissions WHERE status IN ('queued','testing')"):
-            return False
-        able = {r["name"] for r in db.q("SELECT name FROM agents WHERE hold='' AND state!='exhausted'")}
-        if self.retry & able:  # a failed turn is waiting out its back-off
-            return False
-        return not db.val(
-            "SELECT COUNT(*) FROM inbox i JOIN agents a ON a.name=i.agent "
-            "WHERE i.rank<3 AND a.hold='' AND a.state!='exhausted'"
-        )
-
-    def failure_paused_now(self) -> bool:
-        """An agent is held because its turns kept failing (or the login expired), and still is."""
-        return bool(
-            self.failure_paused
-            & {r["name"] for r in self.db.q("SELECT name FROM agents WHERE hold='paused'")}
-        )
+        """Nothing is running or about to run: only a reviewer, the operator or a held agent could move
+        the swarm now (runend.pending)."""
+        return all(b.kind in runend.WAITING for b in runend.pending(self))
 
     def idle_seconds(self) -> float | None:
         """How long the swarm has had nothing to do, or None if it is busy or agents are still to
@@ -305,8 +354,8 @@ class Controller(Lifecycle, Briefing, Turns):
         if any(w.at_minute > elapsed for w in self.cfg.waves) or not self._quiet():
             self.quiet_since = None
             return None
-        self.quiet_since = self.quiet_since or time.time()
-        return time.time() - self.quiet_since
+        self.quiet_since = self.quiet_since or time.monotonic()
+        return time.monotonic() - self.quiet_since
 
     def verified(self) -> bool:
         """The merged work as it stands now has been passed by a verifier."""
@@ -364,37 +413,53 @@ class Controller(Lifecycle, Briefing, Turns):
                 board.post(self.db, "swarm", "general", said, kind="finding")
         self.emit("verified", agent=me, ok=ok, sha=head)
 
+    async def _finish(self, reason: str) -> None:
+        """The run is finished: say so in one step, then do what follows, each part on its own, so one
+        failing cannot keep `on_finish` (the server's exit, with --end-when-quiet) from happening."""
+        with self.db.tx():
+            self.db.set_meta("finished_at", str(time.time()))
+            self.db.set_meta("finish_reason", reason)
+        self.finished = True
+        log.info("run finished: %s", reason)
+        try:
+            for step in (
+                lambda: self.mq.evaluate(final=True),
+                self.sample,
+                lambda: runend.announce(self, reason),
+                lambda: self.emit("run_end", reason=reason),
+            ):
+                try:
+                    if asyncio.iscoroutine(done := step()):
+                        await done
+                except Exception:
+                    log.exception("after the run finished")
+        finally:
+            if self.on_finish:
+                self.on_finish()
+
     async def _watch(self) -> None:
         cfg, db = self.cfg, self.db
-        last_sample, last_saved = 0.0, time.time()
+        last_sample, last_saved = 0.0, time.monotonic()  # in-process intervals
         while True:
             try:
-                now = time.time()
+                now, clock = time.time(), time.monotonic()
                 elapsed = (now - float(db.meta("started_at"))) / 60
                 for i, w in enumerate(cfg.waves):
                     if elapsed >= w.at_minute and db.meta(f"wave:{i}") is None:
                         db.set_meta(f"wave:{i}", str(now))
                         self.scale(w.agent, w.add)
-                if not self.finished and now - last_sample >= cfg.run.sample_seconds:
-                    last_sample = now
+                if not self.finished and clock - last_sample >= cfg.run.sample_seconds:
+                    last_sample = clock
                     self.sample()
+                await self._wake_slots()  # a raised limits.max_parallel counts at once
                 if not self.finished:
                     self.emit("tick")  # the swarm's own upkeep (upkeep.py), then the mods'
-                    if cfg.run.checkpoint_minutes and now - last_saved >= cfg.run.checkpoint_minutes * 60:
-                        last_saved = now
-                        await asyncio.to_thread(self.checkpoint, "auto")
+                    if cfg.run.checkpoint_minutes and clock - last_saved >= cfg.run.checkpoint_minutes * 60:
+                        last_saved = clock
+                        await asyncio.wrap_future(self.offload(self.checkpoint, "auto"))
                 reason = "" if self.finished else mods.stop_when.get(cfg.run.stop_when or "never")(self)
                 if reason:
-                    self.finished = True
-                    await self.mq.evaluate(final=True)
-                    self.sample()
-                    db.set_meta("finished_at", str(time.time()))
-                    db.set_meta("finish_reason", reason)
-                    log.info("run finished: %s", reason)
-                    runend.announce(self, reason)
-                    self.emit("run_end", reason=reason)
-                    if self.on_finish:
-                        self.on_finish()
+                    await self._finish(reason)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -447,7 +512,7 @@ mods.action("log")(lambda ctl, agent, rule, text: None)
 @mods.action("pause")
 def _pause(ctl: Controller, agent: str, rule: str, text: str) -> None:
     ctl.db.x(
-        "UPDATE agents SET hold='paused', note=? WHERE name=? AND hold=''",
+        "UPDATE agents SET hold='paused', held_by='tripwire', note=? WHERE name=? AND hold=''",
         f"paused by tripwire {rule}",
         agent,
     )
@@ -455,9 +520,13 @@ def _pause(ctl: Controller, agent: str, rule: str, text: str) -> None:
 
 @mods.on("decided")
 def _act(ctl: Controller, decision: dict) -> None:
-    """Carry out a hire or a retirement that was put to a vote, if the swarm said yes."""
-    todo = json.loads(ctl.db.meta(f"action:{decision['id']}", "null"))
-    if not todo or decision["outcome"] != 1:
+    """Carry out a hire or a retirement that was put to a vote, if the swarm said yes. Once per decision:
+    the action is taken from the meta table, and only by whoever removes it."""
+    key = f"action:{decision['id']}"
+    with ctl.db.tx():
+        todo = json.loads(ctl.db.meta(key, "null"))
+        taken = ctl.db.x("DELETE FROM meta WHERE key=?", key)[1]
+    if not todo or not taken or decision["outcome"] != 1:
         return
     me = decision["opened_by"]
     try:

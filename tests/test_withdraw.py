@@ -1,7 +1,8 @@
 import pytest
 from conftest import HEAD, WORKERS, commit, drain, serving
 
-from swarm.mergeq import SwarmError, git
+from swarm.errors import SwarmError
+from swarm.mergeq import git
 
 
 def test_withdraw_frees_the_slot_and_is_not_a_rejection(make):

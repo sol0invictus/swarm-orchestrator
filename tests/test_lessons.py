@@ -112,7 +112,8 @@ def test_first_time_merge_rate_of_tasks_shown_a_lesson_against_those_not(make):
 
 
 def test_the_claim_and_the_diff_carry_the_lessons_over_the_api(make):
-    cfg, db, ctl = make(REVIEWED)
+    # A run that never ends by itself: a quiescent one could finish between the test's own calls.
+    cfg, db, ctl = make(REVIEWED.replace('stop_when = "quiescent"', 'stop_when = "never"'))
     lessons.remember(cfg, db, "w2", "parser.py needs spaces", "parser.py")
     task_id = db.x("INSERT INTO tasks(title, body, created) VALUES('Fix parser.py', '', 1)")[0]
     with serving(cfg, db, ctl) as (call, _):
@@ -236,3 +237,57 @@ def test_the_operator_lists_forgets_exports_and_imports(make, tmp_path, capsys):
     (tmp_path / "dump.jsonl").write_text(dump)
     assert run("import", str(tmp_path / "dump.jsonl")).strip() == "imported 1 lessons, 0 facts"
     assert len(run("list").splitlines()) == 2
+
+
+def test_memory_commands_name_a_bad_line_refuse_unknown_kinds_and_create_nothing(make, tmp_path, capsys):
+    cfg, db, _ = make(HEAD + WORKERS.format(n=1))
+    lessons.remember(cfg, db, "w1", "kept", "a.py")
+    project, nowhere = str(cfg.project_dir.parent), tmp_path / "nowhere"
+    nowhere.mkdir()
+
+    def run(action, arg=None, where=project):
+        try:
+            cli_memory.run(argparse.Namespace(action=action, arg=arg, project=str(where)))
+        except SystemExit as e:
+            return f"exit: {e.code}"
+        return capsys.readouterr().out.strip()
+
+    good = json.dumps({"kind": "lesson", "text": "only the text"})  # the optional fields take their defaults
+    for lines, said in (
+        ([good, "{not json"], "line 2 is not JSON"),
+        (
+            [good, json.dumps({"kind": "rumour", "text": "x"})],
+            "line 2: the kind is one of lesson, fact, not 'rumour'",
+        ),
+        ([json.dumps({"kind": "fact", "key": "k"})], "line 1: a fact needs body"),
+        ([json.dumps({"kind": "lesson", "text": " "})], "line 1: a lesson needs text"),
+    ):
+        (tmp_path / "in.jsonl").write_text("\n".join(lines) + "\n")
+        assert run("import", str(tmp_path / "in.jsonl")).startswith(f"exit: swarm: {said}")
+    assert [r["text"] for r in lessons.listing(cfg.project_dir)] == ["kept"]  # a bad file imports nothing
+    (tmp_path / "in.jsonl").write_text(
+        good + "\n" + json.dumps({"kind": "fact", "key": "k", "body": "b"}) + "\n"
+    )
+    assert run("import", str(tmp_path / "in.jsonl")) == "imported 1 lessons, 1 facts"
+    assert (
+        run("forget", "abc")
+        == "exit: swarm: memory forget needs a lesson id (a number from `swarm memory list`), not 'abc'"
+    )
+    assert run("import", str(tmp_path / "missing.jsonl")).startswith("exit: swarm: [Errno 2]")
+    for action in ("list", "export"):
+        assert (
+            run(action, where=nowhere)
+            == f"exit: swarm: there is no project memory at {nowhere}/.swarm/memory.db"
+        )
+    assert run("forget", "1", where=nowhere).startswith("exit: swarm: there is no project memory")
+    assert not (nowhere / ".swarm").exists()
+
+
+def test_a_cap_of_one_brings_one_lesson_from_the_project(make, tmp_path):
+    cfg, _db, _ = make(HEAD + "[limits]\nmax_lessons = 1\n" + WORKERS.format(n=1))
+    for n in range(3):
+        lessons.keep(
+            cfg, "INSERT INTO lessons(key, text, about, by, ts, run, origin) VALUES(?,?,?,?,?,?,?)",
+            f"p{n}", f"p{n}", "", "w1", n, "t", "agent",
+        )  # fmt: skip
+    assert _later_run(cfg, tmp_path, "second").db.val("SELECT COUNT(*) FROM lessons") == 1

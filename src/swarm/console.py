@@ -8,8 +8,9 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import fork, live, metrics, mods, org
-from .mergeq import SwarmError, git
+from . import fork, live, metrics, mods, org, runend
+from .errors import SwarmError
+from .mergeq import git
 
 
 def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
@@ -75,6 +76,7 @@ def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
             "incidents": db.q("SELECT * FROM incidents ORDER BY id DESC LIMIT 100"),
             "incident_count": db.val("SELECT COUNT(*) FROM incidents"),
             "idle_with_work": ctl.idle_with_work(),
+            "pending": [asdict(b) for b in runend.pending(ctl)],  # what the run waits on, and who
             "eval": db.one(
                 "SELECT score, sha, ts FROM evals WHERE score IS NOT NULL ORDER BY id DESC LIMIT 1"
             ),
@@ -89,6 +91,8 @@ def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
         )  # fmt: skip
         ctl.emit("setting", key=key, was=was, now=now)
         return {"key": key, "was": was, "now": now}
+
+    app.state.links = links  # `swarm serve` prints the first one-time link before it serves
 
     @app.post("/api/link")
     def link(_: str = Depends(operator)):
@@ -287,13 +291,15 @@ def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
         return {"text": mods.describe(cfg.mods), "mods": specs}
 
     @app.post("/api/commands/{name}")
-    def command(name: str, body: dict = Body(default={}), me: str = Depends(who)):
+    def command(name: str, body: dict = Body(default={}), me=Depends(who)):
         """An agent command that a mod provides: `swarm <name> <args>`."""
         if name not in mods.command.names(cfg.mods) or (
-            mods.command.about(name).get("operator") and me != "human"
+            mods.command.about(name).get("operator") and not me.operator
         ):
             raise SwarmError(f"there is no `swarm {name}` in this run; `swarm --help` lists the commands")
-        return {"text": str(mods.command.get(name)(ctl, me, [str(a) for a in body.get("args", [])]) or "")}
+        return {
+            "text": str(mods.command.get(name)(ctl, me.name, [str(a) for a in body.get("args", [])]) or "")
+        }
 
     @app.get("/api/commands")
     def commands(_: str = Depends(operator)):

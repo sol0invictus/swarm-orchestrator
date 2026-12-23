@@ -1,7 +1,6 @@
 """`swarm plan` and `swarm go`: propose a config for a goal, and for go, start it."""
 
 import argparse
-import sys
 from pathlib import Path
 
 
@@ -31,17 +30,16 @@ def add(sub) -> None:
     go.add_argument("--yes", action="store_true", help="start without asking")
 
 
-def run(a) -> None:
-    from . import cli
+def run(a) -> int:
+    from .cliutil import serve
+    from .errors import SwarmError
     from .plan import propose
 
     args = (a.goal, Path(a.out), a.repo, a.harness, a.model, a.agents, a.max_turns)
-    try:
-        print(propose(*args, a.explore, getattr(a, "explore_over", 0), a.explore_usd))
-    except (ValueError, OSError) as e:
-        sys.exit(f"swarm: {e}")
-    if a.cmd == "go":
-        print(Path(a.out).read_text())
-        if not a.yes and input("Start this? [y/N] ").strip().lower() not in ("y", "yes"):
-            sys.exit(f"swarm: not started. Change {a.out} if you like, then: swarm serve {a.out}")
-        cli.serve(argparse.Namespace(config=a.out, set=None, data_dir=None), headless=False)
+    print(propose(*args, a.explore, getattr(a, "explore_over", 0), a.explore_usd))
+    if a.cmd != "go":
+        return 0
+    print(Path(a.out).read_text())
+    if not a.yes and input("Start this? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise SwarmError(f"not started. Change {a.out} if you like, then: swarm serve {a.out}")
+    return serve(argparse.Namespace(config=a.out, set=None, data_dir=None), headless=False)

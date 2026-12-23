@@ -19,12 +19,13 @@ def test_the_guard_refuses_what_leaves_the_worktree(make, tmp_path):
         "git branch -D swarm/t/w2", f"git -C {cfg.worktree('w2')} commit -am x", "git config user.name evil",
         "git worktree add ../x", "echo hi > ../w2/a.txt", "cd .. && rm -rf w2", f"rm -rf {cfg.run.repo}",
         "true; cp a.txt ~/a.txt", 'bash -c "git push"', "FOO=1 sudo tee /etc/hosts", "git remote add o url",
+        'echo "unterminated',
     ]  # fmt: skip
     fine = [
         "git status && git add -A && git commit -m 'x y'", "git merge swarm/t/main", "git checkout -- a.txt",
         "git checkout a.txt", "git branch", "git config user.name", "echo hi > a.txt", "mkdir -p src && cd src",
         f"echo note >> {notes}/w1.md", "cat /etc/hosts | head > /dev/null", "python3 -m pytest 2>&1 | tail",
-        "cp /etc/hosts hosts.txt", "rm -rf build/ dist", 'echo "unterminated', "ls > $OUT",
+        "cp /etc/hosts hosts.txt", "rm -rf build/ dist", "ls > $OUT",
     ]  # fmt: skip
     assert [c for c in refused if not guard.check(c, wt, allowed)] == []
     assert [(c, guard.check(c, wt, allowed)) for c in fine if guard.check(c, wt, allowed)] == []

@@ -1,76 +1,153 @@
-"""How a run with a goal (`stop_when = "tasks_done"` or `"verified"`) ends: one decision, with a reason.
+"""What the swarm is still waiting on, and how a run with a goal (`stop_when = "tasks_done"` or
+`"verified"`) ends: one decision, with a reason.
 
-It does not end while an open task could still be taken by an agent with budget (that agent is woken
-instead), or while agents are only held by failures that may clear. When it ends without the goal,
-the reason names the cause and goes to the operator as a blocker."""
+`pending` is the one answer to "is the swarm still busy": each Blocker names who it waits on. The
+swarm is quiet when only a reviewer, the operator or a held agent could move it. A goal run then does
+not end while work waits on the operator or on agents held by failures that may clear, nor while an
+open task could still be taken by an agent with budget (that agent is offered it again instead). When
+it ends without the goal, the reason names the cause and goes to the operator as a blocker."""
 
-import time
 from collections import defaultdict
+from dataclasses import dataclass, field
 
-from . import board, mods
+from . import board, mods, protocols
+from .mergeq import PENDING
 
-WAKES = 3  # how often one agent is woken for work it has not taken up, before the tasks count as stuck
+WAKES = 3  # how often one agent is offered work it has not taken up, before the tasks count as stuck
 GOALS = ("tasks_done", "verified", "quiescent")
 
 
-def held_by_failure(ctl) -> bool:
-    """Agents are waiting out something that may clear: an expired login, a rate limit or outage, a retry."""
-    now = time.time()
-    able = {r["name"] for r in ctl.db.q("SELECT name FROM agents WHERE hold='' AND state!='exhausted'")}
-    return ctl.failure_paused_now() or any(t > now for t in ctl.not_before.values()) or bool(ctl.retry & able)
+@dataclass(frozen=True)
+class Blocker:
+    """Something the run waits on. kind: turn | message | retry | vote | merge | mod (the swarm is
+    busy with it) or review | operator | failure (nothing moves until someone acts)."""
+
+    kind: str
+    who: str  # an agent's name (or several, comma separated), "agents", "operator" or "merge queue"
+    what: str
 
 
-def decide(ctl, goal: str) -> str:
-    """The run's finish reason, or "" while it should go on. Asked once a second."""
+WAITING = ("review", "operator", "failure")  # the swarm is quiet while only these are left
+
+
+def pending(ctl) -> list[Blocker]:
+    db, out = ctl.db, []
+    for name, rt in list(ctl.runtime.items()):  # a request thread may ask while agents are added
+        if rt.busy:
+            doing = "is running a turn" if rt.proc else "is about to run a turn"
+            out.append(Blocker("turn", name, f"{name} {doing}"))
+    if ctl.mq.busy:
+        out.append(Blocker("merge", "merge queue", "a merge is in progress"))
+    if ctl.mq.evaluating:
+        out.append(Blocker("merge", "merge queue", "the eval is scoring the merged work"))
+    if protocols.pending(db):
+        out.append(Blocker("vote", "agents", "a decision or a task auction is open"))
+    if any(fn(ctl) for fn in mods.busy.each(ctl.cfg.mods, ctl.mod_failed)):
+        out.append(Blocker("mod", "agents", "a mod says the run is busy"))
+    for r in db.q(f"SELECT name FROM agents WHERE {board.ABLE} AND retry=1"):
+        out.append(
+            Blocker("retry", r["name"], f"{r['name']} will try again after a turn that did not end well")
+        )
+    for r in db.q(
+        f"SELECT DISTINCT i.agent FROM inbox i JOIN agents a ON a.name=i.agent WHERE i.rank<3 AND a.{board.ABLE}"
+    ):
+        out.append(Blocker("message", r["agent"], f"{r['agent']} has messages to read"))
+    able = {r["name"] for r in db.q(f"SELECT name FROM agents WHERE {board.ABLE}")}
+    marks = ",".join("?" * len(PENDING))
+    for s in db.q(
+        f"SELECT id, status, reviewers FROM submissions WHERE status IN ({marks}) ORDER BY id", *PENDING
+    ):
+        sub = f"submission #{s['id']}"
+        if s["status"] in ("queued", "testing"):
+            out.append(Blocker("merge", "merge queue", f"{sub} is in the merge queue"))
+            continue
+        done = {r["reviewer"] for r in db.q("SELECT reviewer FROM reviews WHERE sub=?", s["id"])}
+        asked = sorted((set(s["reviewers"].strip(",").split(",")) - {""} - done) & able)
+        if s["status"] == "in_review" and asked:
+            out.append(
+                Blocker("review", ",".join(asked), f"{sub} waits for a review from {', '.join(asked)}")
+            )
+        else:
+            out.append(
+                Blocker("operator", "operator", f"{sub} waits for the operator to approve or review it")
+            )
+    for r in db.q(
+        "SELECT name, note FROM agents WHERE hold='paused' AND held_by IN ('failure', 'login') "
+        "AND state!='exhausted'"
+    ):
+        out.append(Blocker("failure", r["name"], f"{r['name']} is paused: {r['note']}"))
+    return out
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What the run-end rule decided: end with a reason, close finished tasks, or offer tasks again;
+    all empty while the run goes on."""
+
+    end: str = ""
+    close: list[dict] = field(default_factory=list)
+    wake: list[str] = field(default_factory=list)
+
+
+def decide(ctl, goal: str) -> Verdict:
+    """The run's next step towards its end. Changes nothing; `finish_when` carries it out."""
     idle = ctl.idle_seconds()
     if idle is None:
-        return ""
+        return Verdict()
     db, quiet = ctl.db, ctl.cfg.run.quiet_seconds
     total, left = db.val("SELECT COUNT(*) FROM tasks"), db.q("SELECT * FROM tasks WHERE status!='done'")
     if total and not left and (goal != "verified" or ctl.verified()):
-        return goal
-    if held_by_failure(ctl) or idle < quiet:
-        return ""
+        return Verdict(goal)
+    blockers = pending(ctl)
+    if any(b.kind in ("operator", "failure") for b in blockers) or idle < quiet:
+        return Verdict()  # waiting: for the operator, or for agents held by something that may clear
     if not total:
-        return "unverified" if goal == "verified" else "quiescent"
+        return Verdict("unverified" if goal == "verified" else "quiescent")
     if not left:
-        return "unverified"
-    if close_finished(ctl, left) or wake(ctl, left):
-        return ""
-    return cause(ctl, left)
+        return Verdict("unverified")
+    able = {r["name"] for r in db.q(f"SELECT name FROM agents WHERE {board.ABLE}")}
+    if close := [t for t in left if t["owner"] not in able and board.finished_unowned(db, t["id"])]:
+        return Verdict(close=close)
+    count = offers(ctl, left)
+    if wake := [n for n in ctl.idle_with_work() if count[n] < WAKES]:
+        return Verdict(wake=wake)
+    declined = [n for n, c in sorted(count.items()) if c >= WAKES and n in able]
+    return Verdict(cause(ctl, left, blockers, declined))
 
 
-def close_finished(ctl, left: list[dict]) -> bool:
-    """Close a task whose work is finished (its subtasks are done, or a merged submission names it)
-    when its owner is gone, so a parent task nobody can close does not hold the run open."""
-    able = {r["name"] for r in ctl.db.q("SELECT name FROM agents WHERE hold='' AND state!='exhausted'")}
-    mine = [t for t in left if t["owner"] not in able and board.finished_unowned(ctl.db, t["id"])]
-    for t in mine:
+def offers(ctl, left: list[dict]) -> defaultdict:
+    """How often each agent was offered the open tasks as they are now; when they change, it starts again."""
+    if ctl.state.get("run_end_open") != frozenset(t["id"] for t in left):
+        return defaultdict(int)
+    return ctl.state["run_end_wakes"]
+
+
+def finish_when(ctl, goal: str) -> str:
+    """The stop rule of a goal run: decide, then do what was decided. Asked once a second."""
+    v = decide(ctl, goal)
+    for t in v.close:  # its work is finished and its owner is gone: nobody else would close it
         board.close_task(ctl.db, t["id"], "swarm", "closed by the swarm: its work is finished")
-    return bool(mine)
+    if v.wake:
+        left = ctl.db.q("SELECT id FROM tasks WHERE status!='done'")
+        count = offers(ctl, left)
+        ctl.state["run_end_open"], ctl.state["run_end_wakes"] = frozenset(t["id"] for t in left), count
+        for n in v.wake:
+            count[n] += 1
+            ctl.runtime[n].offered = frozenset()  # its next look at the open tasks is an offer again
+        ctl.quiet_since = None
+    return v.end
 
 
-def wake(ctl, left: list[dict]) -> bool:
-    """Give each idle agent that could take an open task another offer of it, a few times per set of
-    open tasks: when a task is claimed, closed or added, the counts start again. True if any."""
-    open_ids = frozenset(t["id"] for t in left)
-    if ctl.state.get("run_end_open") != open_ids:
-        ctl.state["run_end_open"], ctl.state["run_end_wakes"] = open_ids, defaultdict(int)
-    count = ctl.state["run_end_wakes"]
-    names = [n for n in ctl.idle_with_work() if count[n] < WAKES]
-    for n in names:
-        count[n] += 1
-        ctl.offered.pop(n, None)
-    ctl.quiet_since = None
-    return bool(names)
-
-
-def cause(ctl, left: list[dict]) -> str:
+def cause(ctl, left: list[dict], blockers: list[Blocker], declined: list[str]) -> str:
     spent = ctl.db.q("SELECT note FROM agents WHERE state='exhausted' AND hold!='retired'")
-    able = ctl.db.val("SELECT COUNT(*) FROM agents WHERE hold='' AND state!='exhausted'")
+    able = ctl.db.val(f"SELECT COUNT(*) FROM agents WHERE {board.ABLE}")
     if spent and not able:
         return "out of time" if any("time" in r["note"] for r in spent) else "out of budget"
     ids = ", ".join(str(t["id"]) for t in left[:10]) + (", ..." if len(left) > 10 else "")
+    if declined:
+        return f"stuck: {', '.join(declined)} did not take tasks {ids}, offered {WAKES} times"
+    if reviews := [b.what for b in blockers if b.kind == "review"]:
+        return f"stuck: tasks {ids} are open and {reviews[0]}"
     return f"stuck: tasks {ids} have no one who can close them"
 
 
@@ -83,4 +160,4 @@ def announce(ctl, reason: str) -> None:
 
 
 for goal in ("tasks_done", "verified"):
-    mods.stop_when(goal)(lambda ctl, goal=goal: decide(ctl, goal))
+    mods.stop_when(goal)(lambda ctl, goal=goal: finish_when(ctl, goal))

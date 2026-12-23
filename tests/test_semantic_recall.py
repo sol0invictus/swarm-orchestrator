@@ -3,7 +3,7 @@ import sys
 import pytest
 from conftest import HEAD, WORKERS
 
-from swarm import memory, mods, semantic
+from swarm import board, memory, mods, semantic
 from swarm.config import ConfigError, load
 
 # What was written down, and what someone later asks, in other words.
@@ -128,3 +128,21 @@ def test_recall_uses_the_configured_ranking(make):
     memory.remember(db, "w", "Fails under load, passes alone", "auction")
     assert memory.recall(db, "flaky test", lambda c: True)[0]["what"] == "lesson"
     assert memory.recall(db, "flaky test", lambda c: True, "bm25") == []
+
+
+def test_recall_searches_the_newest_posts_and_the_cache_drops_vectors_of_what_is_gone(
+    db, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(memory, "CORPUS", 3)
+    board.post(db, "human", "general", "the cat sat on the mat")  # the oldest: past what recall searches
+    for n in range(3):
+        board.post(db, "human", "general", f"a dog ran, number {n}")
+    assert memory.recall(db, "cat", lambda c: True, "keyword") == []
+    script, log = tmp_path / "embed.py", tmp_path / "calls.txt"
+    script.write_text(SCRIPT)
+    command = f"{sys.executable} {script} {log}"
+    memory.recall(db, "dog", lambda c: True, "embeddings", embed=command)
+    assert db.val("SELECT COUNT(*) FROM embeddings") == 4  # three posts and the query
+    db.x("DELETE FROM messages WHERE body LIKE '%number 0' OR body LIKE '%cat%'")
+    memory.recall(db, "dog", lambda c: True, "embeddings", embed=command)
+    assert db.val("SELECT COUNT(*) FROM embeddings") == 3  # the deleted post's vector is gone

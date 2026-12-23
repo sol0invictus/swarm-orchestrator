@@ -11,7 +11,7 @@ def test_a_gate_ended_by_a_signal_is_gated_again_once_then_rejected_as_interrupt
     assert (sub["status"], sub["reason"]) == ("rejected", "interrupted") and "ended by a signal" in sub[
         "detail"
     ]
-    assert ctl.mq.interrupted == {sub["id"]}  # it was queued again once before that
+    assert sub["regated"] == 1  # it was queued again once before that
 
 
 def test_an_interrupted_gate_that_passes_the_second_time_merges(make, tmp_path):

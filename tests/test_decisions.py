@@ -41,7 +41,12 @@ def test_decisions_take_rounds_and_follow_their_rule(make):
     # Round one is split, so everyone sees the reasons and votes again.
     for agent, choice in (("boss", 1), ("w1", 1), ("w2", 2), ("w3", 2)):
         assert protocols.vote(db, cfg, agent, 1, choice, f"{agent} says so") == "open"
-    assert "round 2 of 2" in told("w2") and "w3 chose 2: w3 says so" in told("w2")
+    # it quotes a few reasons, one for each option first: not every voter's to every voter
+    said = told("w2")
+    assert "round 2 of 2" in said and "split: 2 for 1, 2 for 2" in said
+    assert (
+        "boss chose 1: boss says so" in said and "w2 chose 2: w2 says so" in said and "w3 says so" not in said
+    )
     for agent, choice in (("boss", 1), ("w1", 1), ("w2", 1)):
         protocols.vote(db, cfg, agent, 1, choice, "")
     assert protocols.vote(db, cfg, "w3", 1, 2, "") == "decided"
@@ -140,3 +145,15 @@ def test_a_round_does_not_wait_for_a_voter_who_can_no_longer_vote(make):
     db.x("UPDATE agents SET state='exhausted' WHERE name='w3'")  # w3 ran out of turns after the others voted
     protocols.tick(db, cfg)
     assert db.one("SELECT status, outcome FROM decisions") == {"status": "decided", "outcome": 1}
+
+
+def test_a_round_quotes_a_few_reasons_cut_short(make):
+    from swarm import protocols
+
+    cfg, db, _ = make(NEVER + "[decide]\nrounds = 2\n" + WORKERS.format(n=6))
+    d = protocols.open_decision(db, cfg, "w1", "Which?", ["a", "b"])
+    for n in range(1, 7):
+        protocols.vote(db, cfg, f"w{n}", d, 1 + (n == 6), f"reason {n} " + "x" * 2000)
+    said = board.inbox(db, "w1")[-1]["body"]
+    assert "split: 5 for 1, 1 for 2" in said and "w6 chose 2: reason 6" in said
+    assert said.count(" chose ") == protocols.QUOTED and len(said) < 2000

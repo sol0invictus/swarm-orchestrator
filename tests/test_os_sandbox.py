@@ -60,7 +60,10 @@ def test_the_config_is_refused_where_the_tool_is_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name: None)
     for system, tool in (("Darwin", "sandbox-exec"), ("Linux", "bwrap")):
         monkeypatch.setattr(platform, "system", lambda system=system: system)
-        (tmp_path / "s.toml").write_text('[run]\nname = "t"\nrepo = "."\n[sandbox]\nkind = "os"\n')
+        (tmp_path / "s.toml").write_text(
+            '[run]\nname = "t"\nrepo = "."\n[sandbox]\nkind = "os"\n[[agents]]\nname = "w"\nharness = "command"\n'
+            'command = "true"\n'
+        )
         with pytest.raises(ConfigError, match=f"needs `{tool}`"):
             load(tmp_path / "s.toml", {})
     monkeypatch.setattr(platform, "system", lambda: "Windows")
@@ -69,21 +72,20 @@ def test_the_config_is_refused_where_the_tool_is_missing(tmp_path, monkeypatch):
 
 
 def test_both_tools_are_told_the_same_folders(tmp_path):
-    data = tmp_path / "data"
-    own = [str(data / "worktrees" / "a")]
-    mac = sandbox.profile(data, own, ["/checks"])
-    assert f'(deny file-read* file-write* (subpath "{data.resolve()}"))' in mac
-    assert f'(allow file-read* file-write* (subpath "{data.resolve() / "worktrees" / "a"}"))' in mac
-    assert (
-        mac.index("deny file-read*") < mac.index("allow file-read* file-write* (subpath")
-        and '(subpath "/checks")' in mac
+    data = tmp_path.resolve() / "data"
+    data.mkdir()
+    own = str(data / "worktrees" / "a")
+    inside = own + "/.git"  # denied although it is in an own folder
+    p = sandbox.Policy([own], ["/checks"], [str(data), inside], None)
+    mac = sandbox.profile(p)
+    assert f'(deny file-read* file-write* (subpath "{data}") (subpath "{inside}"))' in mac
+    assert mac.index("(deny file-read*") < mac.index(f'(allow file-read* file-write* (subpath "{own}"))')
+    assert mac.index('(allow file-read* (subpath "/checks"))') < mac.rindex(
+        f'(deny file-read* file-write* (subpath "{inside}"))'
     )
-    linux = sandbox.bwrap_args(data, own, ["/checks"])
+    linux = sandbox.bwrap_args(p)
     assert linux[:4] == ["bwrap", "--ro-bind", "/", "/"]
-    assert linux.index("--tmpfs") < linux.index(
-        "--bind", linux.index("--tmpfs")
-    )  # own folders come back after the hide
     assert (
-        linux[linux.index("--tmpfs") + 1] == str(data.resolve())
-        and ["--ro-bind", "/checks", "/checks"] == linux[-3:]
-    )
+        linux.index("--tmpfs") + 1 == linux.index(str(data)) < linux.index(own)
+    )  # own folders come back after
+    assert linux[-6:] == ["--ro-bind", "/checks", "/checks", "--ro-bind", "/dev/null", inside]

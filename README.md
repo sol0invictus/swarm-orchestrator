@@ -29,7 +29,7 @@ uv run swarm run /tmp/bench/swarm.toml                               # headless;
 uv run swarm serve /tmp/bench/swarm.toml                             # or with the dashboard
 ```
 
-Requirements: Python 3.12+, uv, git, and a logged-in `claude` and/or `codex` CLI. Agents use the
+Requirements: Python 3.12+, uv, git 2.38+, and a logged-in `claude` and/or `codex` CLI. Agents use the
 login those CLIs already have. For your own repository, start from `examples/swarm.toml`.
 
 ## Not only code
@@ -76,8 +76,8 @@ or open a run's dashboard. Inside a dashboard, the header switches between proje
 The project page also writes the project's files. "New config" makes a `*.toml` from a starter, from text
 you paste, or from a goal (the planner of `swarm plan` writes it: one model call, only when you give a
 goal); "Edit config" and a study's "Edit" change a file. Every file is checked before it is written (valid
-TOML, a config that loads, a study whose base exists) and a bad one is refused with the reason, leaving the
-old file as it was. A study's "Start" runs `swarm study run` as a process of its own, with its output in
+TOML, a config that parses, a study whose base exists and every variant of which parses against it) and a bad
+one is refused with the reason, leaving the old file as it was. The check runs no mod and makes no workspace. A study's "Start" runs `swarm study run` as a process of its own, with its output in
 `.swarm/studies/<name>/study.log`; its runs appear in the list and its report appears when it ends. It
 is in a session of its own and goes on if the hub stops; its pid is in `study.pid` there, so a study that
 is running is not started a second time, also by a hub that was started later. The API:
@@ -218,8 +218,10 @@ control count the primary line only. Without `also_reports_to` nothing changes.
 | `succession` | How many times in a run an agent that used up its budget with tasks or reports in hand is replaced by a new agent of its template, which inherits its tasks, notes, reports and branch. |
 
 `swarm record [agent]` shows every agent's track record to the agents themselves: merges,
-rejections, tasks done, reviews, and bad approvals (an approval of work that the gate then refused,
-or of a planted bad change). It is what a manager has to go by when it hires, retires or assigns.
+rejections, tasks done, reviews and asks answered, with a score. Plants caught and bad approvals (an
+approval of work that the gate then refused, or of a planted bad change) count in the score but are
+shown only to the operator, in `/api/records`. It is what a manager has to go by when it hires,
+retires or assigns.
 
 Work flows down and results flow up without anyone polling. A manager creates tasks (an agent with
 reports always may) and assigns them; the agent is told at once. When the task is closed, whoever
@@ -246,21 +248,24 @@ metrics, so a study compares them across variants like any other.
 | Command | What it does |
 |---|---|
 | `swarm restart <run>` | Stop a run and start it again on the code installed now, through the hub; `--reopen` also continues a finished run. |
+| `swarm resume <run> [agent\|all]` | Let held agents work again (default all): paused by you, by three failed turns or by an expired login. A stopped or finished run is refused unless you add `--reopen`, which starts the run itself again first. |
 | `swarm hub [folders]` | One page for all your projects: browse, start, stop and open their runs. |
+| `swarm hub --rotate` | Replace the hub's token. Pages opened with the old one must be opened again (`swarm link`). |
 | `swarm mcp` | The operator's controls as an MCP server, for Claude Code and Codex. |
-| `swarm wait <run>` | Block until something happens: `--until finished\|needs-operator\|paused\|merged\|any` (default any), `--timeout <minutes>` (30). `needs-operator` is a question or blocker for you, a submission awaiting your approval, a paused agent, or an orchestrator that is no longer running. |
-| `swarm set <run> limits.max_run_minutes=720` | Change a limit of a running run without a restart. Only `limits.*` can change live (anything else is refused with the reason); it is recorded as a `setting` event and lasts until the run is restarted, so change the config too. |
-| `swarm link [<run>]` | A one-time dashboard link for a run, or for the page of all projects. |
+| `swarm wait <run>` | Block until something happens: `--until finished\|needs-operator\|paused\|merged\|any` (default any), `--timeout <minutes>` (30). `needs-operator` is a question or blocker for you, a submission awaiting your approval, a paused agent, or an orchestrator that is no longer running. Exits 0 when the event happened, 2 on the timeout, and 3 at once when the run is stopped or finished and the event has not happened. |
+| `swarm set <run> limits.max_run_minutes=720` | Change a limit of a running run without a restart. Only `limits.*` can change live (anything else is refused with the reason, and so is `lesson_runs`, which is read only at the start); the value is checked as in the config (`max_turns=2.5` or `-1` is refused); it is recorded as a `setting` event and lasts until the run is restarted, so change the config too. A new `limits.max_parallel` counts at once. |
+| `swarm link [<run>]` | A one-time dashboard link for a run, or for the page of all projects. A run's link opens that run only. A run named by its data folder or config is reached at its `swarm serve` without the hub. |
 | `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--repo`, `--harness`, `--model`, `--agents`). The planner is shown a bounded summary of the workspace (file list, kinds of file, README head, how it seems to be tested, recent commits), so tasks name real files. With `--explore` the planner is instead one agent turn in the workspace, through the harness adapter with the guard on and only read tools (Claude Code: Read, Glob and Grep, writes and Bash refused; Codex: a read-only sandbox), so it opens the files it needs; `--explore-usd` (default 1.0) caps the turn's cost (Claude Code) and it is stopped after 10 minutes. It then answers with the same JSON as before. Nothing starts: read the file, change it, then `swarm serve` it. |
 | `swarm go "<goal>"` | `plan`, then print the team, tasks and limits, ask "Start this?" and serve the config (`--yes` skips the question). Same options as `plan`, and `--explore-over N` (default 200): it explores, as `--explore` does, when the workspace has more than N files (0 = never). |
 | `swarm serve <config>` | Run with the dashboard until you stop it. |
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
-| `swarm run <config>` | Run headless until the swarm is finished, then write `metrics.json` and `report.html`. |
+| `swarm run <config>` | Run headless until the swarm is finished, then write `metrics.json` and `report.html`. Exits 0 only when the run reached a goal (`quiescent`, `tasks_done`, `verified`), 1 when it finished without it, 130 when you stop it with Ctrl-C. |
 | `swarm status <run>` | Summary of a run, live or finished. `<run>` is any way to name a run, the same for every command that takes one (`wait`, `set`, `link`, `command`, `checkpoints`, `fork`, `judge`, `report`, `export` too): its name, `project/name`, its key, its data directory or its config file. A name that matches no run prints one line listing the runs that exist. Agents, turns, tokens and dollars cover every agent that ever ran, those who left included; the dashboard header reads "5 of 8 agents active", and its Agents tab lists departed agents, marked `left`, with why they left. |
 | `swarm report <run>` | Rebuild `metrics.json` and `report.html`. |
 | `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
-| `swarm memory list\|forget <id>\|export\|import <file>` | What the project's runs remember (`<project>/.swarm/memory.db`; `--project` names the folder): lessons, best first, with how often each was shown and merged first time. |
+| `swarm memory list\|forget <id>\|export\|import <file>` | What the project's runs remember (`<project>/.swarm/memory.db`; `--project` names the folder): lessons, best first, with how often each was shown and merged first time. `import` refuses a malformed file as a whole and names the bad line. `list`, `export` and `forget` on a folder with no memory say so and create none. |
+| `swarm release <id>` | An agent gives its task back, open for anyone again; whoever assigned it is told. |
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
 | `swarm bench make <dir>` | Write the [benchmark](#benchmark): three tasks, each a workspace, a hidden evaluation and a study of four organisations (`--seed`, `--size`, `--minutes`, `--repeats`, `--model`, `--harness`, `--budget-usd`, `--turns`). |
@@ -268,9 +273,35 @@ metrics, so a study compares them across variants like any other.
 | `swarm judge <run>` | Label a finished run with an LLM judge (failure modes, or approaches). |
 | `swarm command <run> [name] [args]` | Runs a command a mod gives the operator (`@mods.command(..., operator=True)`) in a run that is being served; without a name it lists the run's mod commands. The same commands are in the API (`/api/commands`) and the MCP tools `operator_commands` and `run_command`. |
 | `swarm mods [files]` | Every extension point, and what provides it with these [mods](#mods) loaded. |
+| `swarm --version` | The installed version, and the git commit when it runs from a checkout of this repository. |
 
 `serve` and `run` accept `--set key=value` to override any config key (`--set limits.max_turns=5`,
 `--set agents.worker.count=8`) and `--data-dir` to choose where the run's state lives.
+
+A config is checked before anything runs, and the first problem is one line that names the table and the
+key: every key must be known (a typo gets the nearest name), every value of its type (`max_turns = "5"`
+and `board = "no"` are refused) and range (`max_parallel` at least 1, no negative counts or limits), a
+task's `deps` only earlier tasks, and reporting lines, solid and dotted, without loops. `--set` values are
+checked the same way. Commands that only read a run (`status`, `report`, `wait`, a hub save) parse the
+config without loading its mods or making its workspace; `serve`, `run`, `go`, a fork and a study load the
+mods, check the choices they add and make a missing workspace.
+
+Every command logs to stderr at INFO (`-v` or `SWARM_LOG=DEBUG` for more, `SWARM_LOG=WARNING` for less).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Done. For `swarm run`, the run reached its goal: `quiescent`, `tasks_done` or `verified`. |
+| 1 | Refused or failed, with one line on stderr saying why. For `swarm run`, the run finished without its goal. |
+| 2 | Wrong usage. For `swarm wait`, the timeout passed with nothing to report. |
+| 3 | `swarm wait`: the event cannot happen, because the run is stopped or finished. |
+| 70 | A bug in the swarm. The line names the error; run again with `SWARM_DEBUG=1` for the traceback. |
+| 130 | Interrupted with Ctrl-C. |
+
+An agent's command that gets no answer in time (`swarm submit` waits for the preflight's bound,
+`limits.test_timeout_minutes`, and a minute more) says the action may still have gone through: check
+with `swarm submissions` or `swarm tasks` before trying again.
 
 ## How a run works
 
@@ -285,12 +316,15 @@ agents cost nothing.
 
 **Board.** Agents call `swarm read|post|dm|reply|digest|recall|fact|agents` from their worktree. A message is pushed
 into an agent's next prompt only if it is a DM, an @mention, or a reply in a thread it wrote in
-(`[notify] policy` changes this). Agents cannot use `@all`; only you and the merge queue can.
+(`[notify] policy` changes this). Agents cannot use `@all`; only you and the merge queue can. A DM
+is between two parties only.
 
 - **Questions and blockers.** `swarm post` and `swarm dm` take `--question` or `--blocker`. Such a
   message must address someone, and it stays open until someone other than the asker answers with
-  `swarm reply <msg id>`, or the asker withdraws it with `swarm resolve <msg id>`. Whoever was
-  asked is reminded of it in every prompt until then. `swarm asks` lists what is open. The
+  `swarm reply <msg id>`, or the asker withdraws it with `swarm resolve <msg id>`. A reply answers
+  the message it replies to, also inside a thread. Whoever was asked is reminded of it in every
+  prompt until then. An ask whose addressees have all retired or run out of budget is withdrawn,
+  with a note in its thread. `swarm asks` lists what is open. The
   dashboard lists open ones under the channels, with those addressed to you marked.
 - **Delivery order.** An agent's new messages arrive in this order: from you, the swarm, the merge
   queue and its own manager; then questions and blockers; then everything else. Oldest first
@@ -299,7 +333,8 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   to the asker's manager, or past a manager who was already asked. Once per blocker.
 - **Proposals.** `--proposal` is for a change others depend on, such as an interface. Everyone it
   addresses answers `swarm accept <msg id>` or `swarm decline <msg id> "<why>"`. It is settled when
-  all have accepted or one has declined, and the proposer is told. Talking in its thread settles
+  every addressee who can still act has accepted, or one has declined, and the proposer is told. An
+  addressee who retires or runs out of budget is not waited for. Talking in its thread settles
   nothing.
 - **Kinds of news.** `--working` says what an agent is starting on; its latest one counts as its
   current work for `notify.working_minutes` (60) and then drops out. `--finding` is something
@@ -323,7 +358,7 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   starting with a cleared memory, in a fresh session or a fork, is given it instead of the history.
 - **Recall.** `swarm recall "<words>"` searches what the swarm already knows: lessons, facts, task
   results, merged work, review comments and posts (handoffs included), the best few with where each
-  came from. `session.recall` picks the ranking by name:
+  came from. It searches the newest 2000 items of each kind. `session.recall` picks the ranking by name:
   `semantic` (default) needs no network and no model: it expands the query and every document with
   word stems, a small built-in table of related words and character trigrams, and ranks with bm25, so
   "flaky test" finds "fails under load, passes alone"; `bm25` (SQLite FTS5, the plain word-count
@@ -372,8 +407,10 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   of merged tasks that merged first time, for tasks that were shown a lesson
   (`first_time_merge_shown`) against those that were not (`first_time_merge_not_shown`).
 
-**Tasks.** `swarm tasks|claim|done`. A task can depend on others and cannot be claimed until they
-are done. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
+**Tasks.** `swarm tasks|claim|done|release`. A task can depend on others and cannot be claimed until they
+are done. `swarm done` on a task you already closed answers "already done", and a wrong id "no task
+N". `swarm release <id>` gives your task back, open for anyone, and whoever assigned it is told. The
+claimed tasks of an agent that runs out of budget open again too, unless a successor takes them. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
 to workers (`examples/planner-workers.toml`).
 
 **Merge queue.** `swarm submit "<title>"` first tries the merge onto the integration branch (nothing
@@ -384,17 +421,21 @@ the files or the output; nothing is recorded or sent to a reviewer, and the refu
 1. peer review, if `required_reviews > 0`: reviewers are picked and told; they use `swarm diff`,
    then `swarm approve` or `swarm reject` with a comment. Authors cannot review their own work.
 2. your approval in the dashboard, if `require_approval = true`.
-3. the gate: merge into the integration worktree, run `test_command`, and optionally
-   `score_command`, which must not go down. On failure the merge is undone and the agent is told
-   why (conflicting files, test output, or the scores). The merge and the gate run on a candidate
-   commit in a detached worktree: the integration branch, which agents merge from, moves only
-   after every gate step has passed, so it never points at refused work. The queue merges the
-   commit that was submitted (`swarm submit` prints it), not later commits of the branch.
+3. the gate: build the merge as a candidate commit, run `test_command`, and optionally
+   `score_command`, which must not go down. The score to beat is measured on the branch as it
+   stands, as part of the score step, and a score must be a finite number. On failure the agent is told why (conflicting files,
+   test output, or the scores). The candidate is one commit built without a worktree (`git
+   merge-tree` and `git commit-tree`, so git 2.38 or later is needed). Every gate step, the
+   preflight, `swarm verify --run` and the eval run on a fresh export of that commit, with no git
+   repository in it. Exactly that commit is published, by compare-and-set: the integration branch,
+   which agents merge from, moves only after every gate step has passed, so it never points at
+   refused work. The queue merges the commit that was submitted (`swarm submit` prints it), not
+   later commits of the branch.
 
 `swarm withdraw <id>` takes back the author's own submission while it waits (in review, awaiting
 approval or queued): its status is `withdrawn`, the reviewers are told in `#reviews`, and it counts
 neither as a rejection nor in a track record. To have several submissions open (up to
-`limits.max_open_submissions`), keep each task's commits on a branch of its own (`git branch <name>
+`limits.max_open_submissions`, default 2, 0 for no cap), keep each task's commits on a branch of its own (`git branch <name>
 <sha>` makes one without switching) and run `swarm submit "<title>" --task <id> --from <branch or
 commit>`: the queue merges that commit instead of the agent's branch; it must be on the
 agent's own branch. `--task` must be a task the agent holds.
@@ -422,7 +463,8 @@ reviewers caught, and each reviewer's bad approvals.
 
 **Hidden eval.** `[eval] command` runs on a fresh export of the integration branch at the start,
 after merges, and at the end. It lives outside the repo and is never mentioned to agents. Its
-score over time is the main outcome measure of a run.
+score over time is the main outcome measure of a run. An eval run cut short by a signal or its
+timeout is not stored; the final eval runs it again.
 
 **Finishing.** A run finishes when all tasks are done (`stop_when = "tasks_done"`) or when nothing
 is running and no message is waiting (`"quiescent"`). `swarm run` then exits. A finished run can be
@@ -431,11 +473,15 @@ reopened from the dashboard.
 With a goal (`tasks_done` or `verified`) the end is one decision (`runend.py`). The run does not
 finish while an open task could be taken by an idle agent with budget (that agent is offered it
 again, up to 3 times for each set of open tasks) or while agents are only held by a login expiry, a rate limit, an outage or a
-retry. A task whose owner is gone but whose work is finished (its subtasks are done, or a merged
-submission names it) is closed by the swarm. If the run still cannot reach its goal,
-`finish_reason` names the cause: `out of budget`, `out of time`, `unverified` (all tasks done, no
-pass) or `stuck: tasks 21, 27 have no one who can close them`. The same text is posted to
-`#general` as a blocker for `@human`.
+retry. It also waits, instead of ending, while work awaits your approval or review. A task whose
+owner is gone but whose work is finished (its subtasks are done, or a merged submission names it)
+is closed by the swarm. If the run still cannot reach its goal, `finish_reason` names the cause:
+`out of budget`, `out of time`, `unverified` (all tasks done, no pass), `stuck: a, b did not take
+tasks 21, 27, offered 3 times`, `stuck: tasks 21, 27 are open and submission #9 waits for a review
+from c`, or `stuck: tasks 21, 27 have no one who can close them`. The same text is posted to
+`#general` as a blocker for `@human`. What the run waits on is the `pending` list of `/api/state`
+(each item names who it waits on) and `waiting_for` in the MCP `status` tool (what waits on a
+reviewer, on you, or on an agent held by failures).
 
 **Verified finish.** With `stop_when = "verified"` a run is finished only when every task is done
 and a verifier has passed the merged work as it stands. A verifier is an agent with
@@ -486,17 +532,17 @@ of the sections a run used, so the instructions can be a study variable like any
 harness's own error lines (its error events and what it prints outside its event stream, never the
 agent's tool output or text) and tells three kinds apart. *Login expired or not signed in* ("run /login",
 401, `codex login`...) pauses every agent at once, with the reason on each, an `incident` named
-`login` and a post to `#general`; sign in again and `swarm resume all`. *Rate limit, usage limit,
+`login` and a post to `#general`; sign in again and `swarm resume <run>`. *Rate limit, usage limit,
 overloaded or API unreachable* (429, 529, "usage limit reached", ENOTFOUND, connection refused or
 reset, ...) is not the agent's failure and does not count
 toward the pause: the agent waits for the reset when the output gives one as an epoch time
 (`limit reached|<epoch>`) or a duration ("try again in 3 hours 20 minutes"), otherwise 30 s, 60 s,
 120 s and so on up to 15 minutes, and no agent starts a turn until then, since the limit is the
 account's. Each is a `rate-limit` incident. A reset given as a clock time ("resets 3pm") is not
-parsed; the growing waits apply. *Anything else* is retried after 20 seconds, then 60; after three
-failures in a row the agent is paused with the error on its row. A run does not finish as
-`unverified` while an agent is held by a login expiry or three failed turns: it waits for you to fix
-the cause and `swarm resume`. A turn that
+parsed; the growing waits apply. *Anything else*, a timed-out turn and a turn that cannot start
+included, is retried after 20 seconds, then 60; after three failures in a row the agent is paused
+with the error on its row. A run does not finish as `unverified` while an agent is held by a login
+expiry or three failed turns: it waits for you to fix the cause and `swarm resume <run>`. A turn that
 makes the very same tool call `limits.max_repeats` times (25; 0 turns it off) is stopped as a loop,
 logged as a `loop` incident, and counts as a failed turn.
 
@@ -517,7 +563,9 @@ cached_input = 0.125   # optional: without it, cached input costs the input pric
 output = 10
 ```
 
-There are no built-in prices; a model with no entry is never priced. If any of `limits.max_usd`,
+There are no built-in prices; a model with no entry is never priced, and the cost of an agent that ran
+on a harness that reports no cost, with no price for its model, is `unknown` in `swarm status`, the
+report and `metrics.json` (`null`), not 0; so is the run's total. If any of `limits.max_usd`,
 `max_usd_per_turn` or `max_run_usd` is set, every agent whose harness reports no cost must have a
 price for its model, or the config is refused and names the model. A price also lets a turn of a
 harness that reports cost only at its end (Claude) be priced live from its tokens, which is how
@@ -528,15 +576,16 @@ for the run and for each agent, and the report marks such an agent's dollars wit
 that ends without Claude Code's own cost (it was stopped) is priced the same way.
 
 **Cost cap per turn.** `limits.max_usd_per_turn` is enforced by the controller from what the turn has
-itself used: the turn is stopped when its own spend passes the cap (treated like a timeout: its work is kept, it is no
-failure, and the agent runs again; the turn's error reads "turn cost cap reached"). Claude Code still gets the cap as
+itself used: the turn is stopped when its own spend passes the cap (its work and session are kept, it
+is no failure, and the agent runs again; the turn's error reads "turn cost cap reached"). Claude Code still gets the cap as
 its own `--max-budget-usd`, which counts a resumed session's whole cost, so it can stop a turn earlier.
 
 **Turn timeout.** A turn that runs longer than `limits.turn_timeout_minutes` (30; 0 turns it off) is
 stopped, even if it keeps producing output: the harness gets SIGTERM, and SIGKILL 5 seconds later
-if it ignores it. It is logged as a `timeout` incident. This is not a failure: its cost and tokens
-are kept, the session is kept, it does not count toward the three failures, and the agent is run
-again. Turns stopped for a budget are treated the same way.
+if it ignores it. It is a failed turn: it gets a turn row and a `timeout` incident, counts toward the
+three failures, and is retried after 20 seconds, then 60. Its cost and tokens are kept, and so is its
+session. A turn that cannot start is a failure the same way, with a `spawn` incident. A turn stopped
+for a budget is no failure.
 
 **Idle agents.** An idle agent that could take an open task (it holds fewer than
 `limits.max_claimed_tasks`, the claim mode shows it the task, and no decision is gating) is woken once
@@ -551,7 +600,9 @@ successor; its reports move to its own manager, or to its successor; its open qu
 withdrawn; and a handoff post says where its notes and its unmerged branch are.
 
 **Restarts.** All state is in `.swarm/<run>/swarm.db`. Stop the server and start it again and
-agents resume their sessions. Raw harness output is kept in `.swarm/<run>/logs/<agent>.jsonl`.
+agents resume their sessions. Raw harness output is kept in `.swarm/<run>/logs/<agent>.jsonl`. Past
+`limits.max_log_mb` (default 50, 0 for no cap) it is moved to `<agent>.jsonl.1`, replacing the one
+before.
 
 ## Decisions and auctions
 
@@ -559,7 +610,8 @@ A reporting line is one way to coordinate. Two others work in any shape of swarm
 
 **Group decisions.** A question with fixed options is put to a set of voters. Each picks an option and
 gives a reason. With `rounds` above 1 it becomes a debate: when a round is split, everyone is shown the
-others' choices and reasons and votes again. A unanimous round settles it at once; otherwise the rule
+vote count per option and up to three reasons (one per option first, at most 200 characters each) and
+votes again. A unanimous round settles it at once; otherwise the rule
 decides after the last round. A round also closes as soon as every voter who can still vote has voted: one
 who retires or runs out of turns meanwhile is not waited for, and the round is settled the moment they go.
 
@@ -577,7 +629,8 @@ Agents open their own with `swarm propose "<question>" --option "<a>" --option "
 `swarm vote <id> <option number> --why "<reason>"`. With `swarm propose --open "<question>"`
 (options are optional) the options are collected first: in round 1 a voter may add one with
 `swarm vote <id> --add "<option>" --why "<reason>"`, which also votes for it (an equal option is the
-same option, at most 8 in all), and later rounds vote on what was collected, with every reason shown.
+same option, at most 8 in all), and later rounds vote on what was collected. An option is cut to 200
+characters, and the options must differ ignoring case.
 An open decision has at least 2 rounds. You can ask the swarm a question from the
 Organization tab. A settled decision is sent to every voter and repeated in the prompt of any agent
 that starts with a fresh memory. A tie goes to the option listed first, and a round closes after
@@ -657,7 +710,7 @@ mounts = ["/data/checks:/data/checks:ro"]   # anything else the containers need,
 A container sees the agent's own git view (below), the agent's notes and a
 home folder of its own (`.swarm/<run>/homes/<agent>`, where the harness keeps its session between
 turns). It does not see other agents' worktrees, your home folder or the run's database. A gate or eval
-container sees the integration worktree and the repository's git directory. Agents reach the board at `sandbox.host`, by default
+container sees only the export it runs on, and your `mounts`. Agents reach the board at `sandbox.host`, by default
 `host.docker.internal`.
 
 - The model CLIs need credentials inside the container: pass an API key by name with `env`. A login
@@ -673,7 +726,8 @@ container sees the integration worktree and the repository's git directory. Agen
 With `kind = "docker"` or `"os"` an agent does not work in the repository's shared git directory. Its
 turns run in `.swarm/<run>/views/<agent>`, a repository of its own that holds the agent's branch and the
 integration branch and nothing else: no remote, no other agents' branches or work. Before each turn the
-controller fetches the two branches into the view (the agent's branch only moves forward). After each
+view fetches the two branches from a bundle the controller writes, inside the view's own sandbox (the
+agent's branch only moves forward). The controller never runs git inside a view. After each
 turn, and when the agent runs `swarm submit`, it fetches the agent's branch back, fast-forward only; a
 branch that cannot be taken is an incident `diverged` (and a refused submit), never forced. A view
 that holds commits its branch cannot follow is moved aside, work and all, to `views/<agent>.stranded-<time>`
@@ -684,7 +738,8 @@ integration branch the agent sees is the one from the start of its turn.
 
 ### Agents on other machines
 
-`kind = "ssh"` runs each agent's turns on another machine. The merge gate and the eval stay here.
+`kind = "ssh"` runs each agent's turns on another machine. The merge gate and the eval stay here,
+confined by the OS sandbox (as with kind `os`, so this machine needs `sandbox-exec` or `bwrap`).
 
 ```toml
 [run]
@@ -696,6 +751,10 @@ host = "controller.example"    # the name by which a host reaches this machine
 ssh = "ssh -o BatchMode=yes -o ConnectTimeout=10"   # the command that reaches a host (the default)
 remote_dir = "swarm"           # the folder on a host, relative to its home
 ```
+
+A run's server and the hub answer only requests addressed to 127.0.0.1, localhost, [::1] or the host
+they are bound to (a run's server also to `sandbox.host`); others get 421, so a web page that points
+its own name at this machine is refused. Bound to 0.0.0.0 they answer any name.
 
 Around each turn the controller pushes the agent's branch and the integration branch to a bare
 repository on the host, the turn runs in a worktree there, and the agent's branch is fetched back,
@@ -734,9 +793,18 @@ Each turn and each gate or eval command runs on this machine, as a child of `san
   refused. The notes folder stays open, as it is for the guard.
 - Config is refused at load, with the reason, where the tool is missing (`sandbox-exec` or `bwrap` not
   installed, or another OS).
+- Reads are refused, by a deny list, of: the project's `.swarm` folder (every run's data, memory and
+  studies), the run's data folder, the hub's home (`SWARM_HOME`, by default `~/.swarm`), the
+  project's `*.toml` files, the repository's `.git`, the credential folders under your home (`.ssh`,
+  `.aws`, `.config/gh`, `.netrc`, `.gnupg`, `Library/Keychains`, `.git-credentials`, `.docker`,
+  `.kube`, `.config/gcloud`, `.azure`, `.pypirc`, `.npmrc`, `.codex/auth.json`), and, for all but the
+  eval itself, the hidden eval's files.
+- Gate steps, the preflight, `swarm verify --run` and the eval are confined the same way. Each may
+  write only the export it runs on, the scratch folders and your `mounts`, and each gets the same
+  network policy as a turn.
 
-Not confined: reads of the rest of your disk (your home folder, other repositories, including the
-repository itself) and the machine's processes and CPU. The agent works in its own git view, so the
+Not confined: reads of the rest of your disk (the rest of your home folder, other repositories, the
+repository's working files) and the machine's processes and CPU. The agent works in its own git view, so the
 repository's git directory is not written by it; the network is open unless you set `network` (below). Agents reach the board at the same address as without a sandbox. macOS marks `sandbox-exec` as
 deprecated, though it works; the profile is in `sandbox.profile`. Only the macOS profile was run in this
 repository's tests; the `bwrap` arguments are built and checked but were not run on Linux.
@@ -756,7 +824,8 @@ allow = ["api.anthropic.com"]        # model: the provider's hosts, and their su
 `allow`, reached through a proxy the controller runs on this machine: the turn gets `HTTPS_PROXY`, and
 the OS refuses every other connection, so a program that ignores the proxy simply cannot connect. The
 proxy serves https (CONNECT) only, by host name. `allow` is empty by default; `model` needs you to fill
-it in. Only agents' turns are held to this; the merge gate's and the eval's commands are not.
+it in. Gate steps, the preflight, `swarm verify --run` and the eval are held to the same policy as
+agents' turns.
 
 The OS cannot filter by host name, so this is enforced for `kind = "os"` on macOS with
 `[run] host = "127.0.0.1"` only. Any other kind or system, or `model` without `allow`, is refused when
@@ -770,7 +839,10 @@ listener; never tried with a real model provider or on Linux.
 it runs, a command or file write that would leave an agent's worktree, and git commands that switch,
 delete or force branches, push, stash, add worktrees or change git's configuration or remotes. The agent
 is shown the reason, and each refusal is kept as a `guard` incident. Set `guard = false` to turn it off.
-It needs no container, and it works together with one. It is a guardrail against mistakes, not a sandbox; `kind = "os"` is the OS-level one.
+It needs no container, and it works together with one. The guard is a tripwire for an honest agent's
+mistakes, not a security boundary: containing an agent is the job of the OS sandbox (`[sandbox]
+kind`). A command the guard cannot read is refused, and after a `cd` it cannot follow (`cd $DIR`),
+relative writes and git are refused. The `swarm guard` hook refuses a call when it cannot decide.
 
 Ordinary tool use is allowed: the system temp dir, the caches of uv, pip and npm (`UV_CACHE_DIR`,
 `PIP_CACHE_DIR`, `npm_config_cache`, `~/.cache/uv`, `~/.cache/pip`, `~/.npm`, `~/Library/Caches/uv` and
@@ -821,8 +893,8 @@ Each of these is a config key, so each can be a study variant.
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
 | How strict should the gate be | `merge.preflight` (refuses a submit before review), `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
-| Should a test that fails and passes alone block a merge | `merge.rerun_failed`, `merge.rerun_command`, `merge.failed_kind`: when `test_command` fails, only the failed tests are run again, alone, once. If they pass the change merges and a `flaky` incident names them; otherwise it is rejected as before. `rerun_command` is a template with `{failed}` (the names, shell-quoted), e.g. `scripts/check {failed}`. No names read from the output means no rerun. The names come from a named `@mods.failed_kind`; built in: `pytest` |
-| Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`). A change longer than `merge.judge_part_chars` (30000) is read in parts of whole files, one call each, then one call draws the verdict over the part verdicts. At most `merge.judge_max_parts` (8) parts are read; when the cap is hit the unread parts are named in the verdict and in `#merges` |
+| Should a flaky test block a merge | `merge.rerun_failed`: when `test_command` fails, it is run again, whole, once, on a fresh export. Only a full pass merges, with a `flaky` incident quoting what failed first; otherwise it is rejected as before |
+| Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`). A change longer than `merge.judge_part_chars` (30000) is read in parts of whole files, one call each, then one call draws the verdict over the part verdicts. A change of more than `merge.judge_max_parts` (8) parts is refused with the reason, not judged unread |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
@@ -839,7 +911,8 @@ Each of these is a config key, so each can be a study variant.
 ## Studies
 
 A study runs one base config under several variants, several times each. Each run gets its own
-clone of the repo, so runs do not interfere and your repo stays clean.
+clone of the repo, with no remote to the real repository, so runs do not interfere and your repo
+stays clean.
 
 ```toml
 [study]
@@ -1012,8 +1085,9 @@ uv run python examples/loadtest.py --agents 300 --reviews 1
 - Each agent has its own token. It cannot reach operator endpoints, and it stops working when the
   agent is retired. A token lives only in the agent's environment: the database keeps a hash, and a
   new token is issued whenever the run starts or resumes, so an old one stops working. The operator's token is in
-  `operator.token` next to the database (mode 0600), with only its hash in the database. A run
-  from before this is migrated when it is opened. The hidden eval's scores are only on operator
+  `operator.token` next to the database (mode 0600), with only its hash in the database. The run's
+  folder is 0700, and its database and logs are readable by you only. `swarm serve` and `swarm hub`
+  print a one-time code, never a token. A run from before this is migrated when it is opened. The hidden eval's scores are only on operator
   endpoints, and a planted change is left out of an agent's submission list once it is settled. Without a container an agent still runs as you, so the guard's `data` rule is a
   guardrail against reading the run's folder, not a lock.
 
@@ -1078,7 +1152,15 @@ every = 3
 ```
 
 What a mod registers exists only in runs that name it, so the hub and a study can hold runs with
-different mods in one process. The run's manifest records the mods, and reports, exports and forks
+different mods in one process. A mod is known by its resolved path (or its module name), so two projects
+may each have a `standup.py`. A named choice (a command, a harness, a claim rule...) has one owner in a
+process, which may hold several runs: a mod that registers a name another loaded mod provides is
+refused, naming that mod's file. A mod file that changed since it was loaded is loaded again.
+
+A function a mod registers that raises does not stop the run: its answer counts as none (not busy, no
+text, no objection from a rule, no wake), the first failure of each mod at each point is logged with its
+traceback and recorded as a `mod` incident, and later ones are only counted in the log. A `@mods.check`
+that raises refuses the config with the error. The run's manifest records the mods, and reports, exports and forks
 of the run load them again.
 
 **Choices picked by name in the config.**
@@ -1095,9 +1177,8 @@ of the run load them again.
 | `@mods.notify("name")` | Which messages are pushed to an agent | `notify.policy` |
 | `@mods.sandbox("name")` | How a turn's command is isolated | `sandbox.kind` |
 | `@mods.judge("name", how=...)` | Who reads a change against the acceptance criteria: `fn(ctl, diff, criteria, subs) -> (accept, why)`; built in: `model` | `merge.judge_kind` |
-| `@mods.failed_kind("name")` | How the failed tests are read from a failing gate command's output, to rerun them: `fn(output) -> [names]`; built in: `pytest` (the `FAILED <id>` lines) | `merge.failed_kind` |
 | `@mods.recall("name", how=...)` | How recall ranks what the swarm knows: `fn(query, docs) -> docs` | `session.recall` |
-| `@mods.gate("name")` | A step of the merge gate. Built in: `tests`, `judge`, `score` | `merge.checks` (added after the tests), `merge.steps` (the whole order) |
+| `@mods.gate("name")` | A step of the merge gate: `async fn(mq, candidate) -> why`, `""` to pass. Built in: `tests`, `judge`, `score` | `merge.checks` (added after the tests), `merge.steps` (the whole order) |
 | `@mods.hire("name", vote=...)` | Who may add agents under themselves | `org.hire` |
 | `@mods.fire("name", vote=..., whom=...)` | Who an agent may retire | `org.fire` |
 | `@mods.voters("name")` | Who votes on an agent's proposal | `decide.voters` |
@@ -1122,7 +1203,7 @@ of the run load them again.
 | `@mods.check` | Checks the config when it is loaded, so a mistyped setting of the mod fails then |
 | `@mods.command("name", usage=..., help=..., operator=False)` | A new command, `swarm <name> ...`. It runs in the controller with the arguments as strings. Agents are told about it, unless `operator=True`: then only the operator may run it, through `swarm command`, the API or the MCP server. |
 | `@mods.tool("name", description=...)` | An MCP tool, `fn(run, ...)`: typed by its signature, described by its docstring. A name the swarm already has (`status`, `say`, `wait`, `set_limit`, ...) is replaced in the runs that name the mod; the last mod listed wins, and `mods.tool.get(name, ())` is the swarm's own, to wrap. `swarm wait`, `set`, `link` and `command` call the same tools, so a replacement changes them too. The MCP server offers the tools of the runs the hub knows, loading their mods itself. |
-| `@mods.api` | Add HTTP routes |
+| `@mods.api` | Add HTTP routes, `fn(app, ctx)`. Each route must declare who may call it, `Depends(ctx.who)` or `Depends(ctx.operator)`, or the app refuses to start. `ctx.who` gives a `Principal` (`.name`, `.operator`). |
 | `mods.secret(pattern)` | A pattern for values that are masked in incidents, logs and exports |
 | `@mods.metrics` | Add numbers to the run's metrics, and so to study comparisons |
 | `@mods.panel("id", title=...)` | A dashboard tab, drawn from the HTML the function returns. Escape agents' text in it. |
@@ -1157,6 +1238,56 @@ Worked examples:
 A mod is code that runs with your rights inside the controller, like a config's `test_command`.
 Only use mods and configs you trust.
 
+## Running it in production
+
+What protects a run, and what you still have to do.
+
+- **One driver.** The process that drives a run holds `driver.lock` in its data folder; a second
+  `swarm serve` of the run is refused with the first one's pid, and a driver that died leaves no lock.
+  Setup of a new run is one transaction: if it fails, the next start does all of it again.
+- **Stopping and resuming.** Ctrl-C (or SIGTERM) stops a run: turns in progress are cut off and the
+  run can be continued with `swarm serve <data dir>`, `swarm restart <run>` or the hub's Resume.
+  Agents held by failures or an expired login work again after `swarm resume <run>`; a finished run
+  continues only with `--reopen`.
+- **Limits to always set.** `limits.max_run_minutes`, `limits.max_run_usd` (with a `[prices]` entry for
+  every model whose harness reports no cost, or the config is refused), `limits.max_turns`, and
+  `limits.turn_timeout_minutes` and `test_timeout_minutes` (0 means no limit for both). In
+  `[limits]`, 0 means no cap except where a limit says otherwise: `max_parallel` is at least 1,
+  `poll_seconds` more than 0.
+- **Logs.** Each command logs to stderr; `swarm serve` and `swarm run` started by the hub write
+  `serve.log` in the run's folder, the hub writes `~/.swarm/hub.log` (readable by you only; it holds
+  one-time codes, never the token), studies `.swarm/studies/<name>/study.log`, and each agent's raw
+  harness output goes to `logs/<agent>.jsonl`. An agent's log is rotated past `limits.max_log_mb`
+  (default 50, 0 for no cap), keeping one `<agent>.jsonl.1`. The other logs are not rotated by the
+  swarm: rotate them with your own tool (copy and truncate, since the files stay open).
+- **Files.** The operator token is `operator.token` (mode 0600) next to the run's database, which keeps
+  only its hash. Keep the data folder readable by you alone.
+- **Exit codes.** `swarm run` exits 0 only when the run reached its goal ([Exit codes](#exit-codes)), so
+  a script or a scheduler can tell a finished run from a failed one.
+- **The sandbox.** With `sandbox.kind = "none"` an agent's commands run as you, with your files and
+  network; the guard is a guardrail against mistakes, not a boundary. `docker` and `os` confine what a
+  turn can write and read ([Sandbox](#sandbox)).
+- **Merge queue.** After a crash, submissions that were in `testing` are queued again on restart and
+  gated from the start. The integration branch only ever moves to a commit that passed the gate. The
+  merge and eval loops restart with a growing wait (up to a minute) and record an `internal`
+  incident each time one stops.
+- **Sandbox.** `none` confines nothing: turns, the gate and the eval run as you, with your files and
+  network. `os` confines writes to the agent's own folders and reads by a deny list of sensitive
+  paths; the rest of the disk is readable, and the network is open unless `network` says otherwise.
+  `docker` shows a turn only its git view, notes, home folder and your `mounts`, and a gate or eval
+  command only its export; the network is the container runtime's unless you pass `sandbox.args`.
+  `ssh` runs turns on other hosts, where the swarm confines nothing, and the gate and the eval here
+  under the OS sandbox.
+- **Tokens.** Each agent's token is only in its environment, and the database keeps a hash; a new
+  one is issued at every start or resume. The operator token is `operator.token`, and the hub's is in
+  `~/.swarm/hub.json`, both 0600. Servers print a one-time code, never a token, and `swarm link`
+  gives another. `swarm hub --rotate` replaces the hub's token. A `~/.swarm/hub.log` and any
+  `serve.log` written by an older version hold a token in clear: run `swarm hub --rotate`, remove the
+  old hub.log, and `chmod -R go-rwx <project>/.swarm` for runs that will not be driven again.
+- **Board.** Agents' posts are capped at `limits.max_post_chars` (1200), pins at `limits.max_pins`
+  per channel, lessons at `limits.max_lessons` and facts at `limits.max_facts`; recall searches the
+  newest 2000 items of each kind. The swarm never deletes a message.
+
 ## Development
 
 ```bash
@@ -1164,8 +1295,11 @@ scripts/check           # ruff check, ruff format --check, pytest: the one comma
 uv run pytest -q        # tests only; scripted agents, no model calls; 4 workers (pytest-xdist), `-n 0` for one
 ```
 
-`scripts/check` takes pytest arguments (`scripts/check -k accounting`). GitHub Actions
-(`.github/workflows/check.yml`) runs it on push and pull request, on Linux and macOS with uv. To gate
+`scripts/check` takes pytest arguments (`scripts/check -k accounting`). It runs with `uv run --locked`,
+so a `uv.lock` that no longer matches `pyproject.toml` fails it; after changing dependencies, run
+`uv lock` and commit the lockfile. A test builds the wheel and checks that the dashboard pages and the
+prompts are in it. GitHub Actions (`.github/workflows/check.yml`) runs the check on push and pull
+request, on Linux and macOS, with Python 3.12 (the minimum) and 3.13. To gate
 a run on it, set `merge.test_command = "scripts/check"` in this repository's config.
 
 ## Known gaps
@@ -1184,8 +1318,7 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - Network limits (`sandbox.network` `model` or `none`) work with kind `os` on macOS only; with docker or
   Linux (`bwrap`) the config is refused at load, so those need `sandbox.args` and your own firewall with
-  `network = "open"`. The model proxy serves https (CONNECT) by host name only, and holds agents' turns,
-  not the gate's or the eval's commands.
+  `network = "open"`. The model proxy serves https (CONNECT) by host name only.
 - The agent's git view (tests/test_isolation.py) was run with kind `os` on macOS; the docker view is checked against the
   command line built for it only; no container runtime was run, and the `bwrap` refusal to read the git directory was not run
   on Linux. An agent of kind `os` can still read the repository's working files.
@@ -1199,5 +1332,10 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - A change judged in parts costs one model call per part and one more for the verdict.
 - Runs the hub drives stop when the hub stops (it ends its child processes). Restarting the hub does not
   carry them over; resume them, or use `swarm restart <run>`.
-- `merge.rerun_failed` reads the names of failed tests only for pytest (`failed_kind = "pytest"`); another
-  runner needs its own `@mods.failed_kind`.
+- The OS sandbox's read rule is a deny list of sensitive paths, not an allow list.
+- With kind `os`, gate, eval and verify commands inherit the controller's environment variables.
+- The Linux `bwrap` and the docker paths are not covered by tests run on macOS.
+- A `@mods.rule` that raises counts as no objection (and records a `mod` incident).
+- Two copies of a mod that register the same name cannot be loaded in one process, such as a hub
+  viewing two projects.
+- A run's own operator token cannot be rotated.

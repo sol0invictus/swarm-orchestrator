@@ -7,47 +7,45 @@ import time
 from functools import partial
 
 from . import board, mods, org
-from .db import DB
-from .semantic import WORDS, embeddings
+from .db import DB, norm
+from .semantic import WORDS, embeddings, prune
 
 MAX_QUERY_WORDS = 30
+CORPUS = 2000  # recall searches the newest this many of each kind: messages, tasks, merges, reviews, lessons
 
 
 class RecallError(ValueError):
     pass
 
 
-def norm(text: str) -> str:
-    return " ".join(text.lower().split())
-
-
 def remember(
     db: DB, who: str, text: str, about: str = "", cap: int = 0, origin: str = "agent"
 ) -> tuple[int, bool]:
-    """Store a durable lesson. A lesson already stored (same words) is not stored twice.
-    Returns (its id, whether it is new)."""
+    """Store a durable lesson. A lesson already stored (same words) is not stored twice, and with a `cap`
+    no more than that many are kept. Returns (its id, whether it is new)."""
     text = text.strip()
     if not text:
         raise RecallError("say what the lesson is")
-    for row in db.q("SELECT id, text FROM lessons"):
-        if norm(row["text"]) == norm(text):
-            return row["id"], False
-    if cap and db.val("SELECT COUNT(*) FROM lessons") >= cap:
-        raise RecallError(f"there are already {cap} lessons; `swarm recall` finds one that this extends")
-    new = db.x(
-        "INSERT INTO lessons(text, about, by, ts, origin) VALUES(?,?,?,?,?)",
-        text, about.strip(), who, time.time(), origin,
-    )  # fmt: skip
+    with db.tx():
+        if (have := db.val("SELECT id FROM lessons WHERE key=?", norm(text))) is not None:
+            return have, False
+        if cap and db.val("SELECT COUNT(*) FROM lessons") >= cap:
+            raise RecallError(f"there are already {cap} lessons; `swarm recall` finds one that this extends")
+        new = db.x(
+            "INSERT INTO lessons(key, text, about, by, ts, origin) VALUES(?,?,?,?,?,?)",
+            norm(text), text, about.strip(), who, time.time(), origin,
+        )  # fmt: skip
     return new[0], True
 
 
-def documents(db: DB, readable) -> tuple[list[dict], list[dict]]:
-    """(lessons, everything else), each as {what, ref, by, ts, text}."""
+def documents(db: DB) -> tuple[list[dict], list[dict]]:
+    """(lessons, everything else), each as {what, ref, by, ts, text}, and a message also with its channel.
+    Of each kind only the newest CORPUS are searched, so a recall costs the same in a long run."""
+    newest = f"ORDER BY id DESC LIMIT {CORPUS}"
     lessons = [
-        {"what": "lesson", "ref": f"lesson {r['id']}", "by": r["by"], "ts": r["ts"],
-         "text": f"{r['text']} ({r['about']})" if r["about"] else r["text"]}
-        for r in db.q("SELECT * FROM lessons")
-    ]  # fmt: skip
+        {"what": "lesson", "ref": f"lesson {r['id']}", "by": r["by"], "ts": r["ts"], "text": lesson_text(r)}
+        for r in db.q(f"SELECT * FROM lessons {newest}")
+    ]
     found = [
         {"what": "fact", "ref": f["key"], "by": f["by"], "ts": f["ts"], "text": f"{f['key']}: {f['body']}"}
         for f in db.q("SELECT * FROM facts")
@@ -55,24 +53,29 @@ def documents(db: DB, readable) -> tuple[list[dict], list[dict]]:
     found += [
         {"what": "task", "ref": f"#{t['id']}", "by": t["owner"], "ts": t["done"] or t["created"],
          "text": " | ".join(x for x in (t["title"], t["body"], t["result"]) if x)}
-        for t in db.q("SELECT * FROM tasks")
+        for t in db.q(f"SELECT * FROM tasks {newest}")
     ]  # fmt: skip
     found += [
         {"what": "merged", "ref": f"submission {s['id']}", "by": s["agent"], "ts": s["finished"],
          "text": f"{s['title']} ({' '.join(s['files'].split())})"}
-        for s in db.q("SELECT * FROM submissions WHERE status='merged'")
+        for s in db.q(f"SELECT * FROM submissions WHERE status='merged' {newest}")
     ]  # fmt: skip
     found += [
         {"what": "review", "ref": f"submission {r['sub']}", "by": r["reviewer"], "ts": r["ts"],
          "text": f"{r['verdict']}: {r['comment']}"}
-        for r in db.q("SELECT r.* FROM reviews r JOIN submissions s ON s.id=r.sub WHERE s.plant=0")
+        for r in db.q(f"SELECT r.* FROM reviews r JOIN submissions s ON s.id=r.sub WHERE s.plant=0 ORDER BY r.id DESC LIMIT {CORPUS}")
     ]  # fmt: skip
     found += [
-        {"what": f"#{m['channel']}", "ref": f"msg {m['id']}", "by": m["author"], "ts": m["ts"], "text": m["body"]}
-        for m in db.q("SELECT * FROM messages WHERE author NOT IN ('merge-bot', 'swarm') AND channel!='facts'")
-        if readable(m["channel"])
+        {"what": f"#{m['channel']}", "ref": f"msg {m['id']}", "by": m["author"], "ts": m["ts"], "text": m["body"],
+         "channel": m["channel"]}
+        for m in db.q(f"SELECT * FROM messages WHERE author NOT IN ('merge-bot', 'swarm') AND channel!='facts' {newest}")
     ]  # fmt: skip
     return lessons, found
+
+
+def lesson_text(r: dict) -> str:
+    """A lesson as recall reads it."""
+    return f"{r['text']} ({r['about']})" if r["about"] else r["text"]
 
 
 def words(text: str) -> list[str]:
@@ -121,7 +124,10 @@ def recall(
     """The best matches, lessons first. `skip` is a ref to leave out, such as the task being asked about."""
     if not words(query):
         raise RecallError("search for words of 3 or more letters")
-    lessons, found = documents(db, readable)
+    lessons, found = documents(db)
+    if rank == "embeddings":  # the cache keeps vectors only for what recall can still return
+        prune(db, embed, [d["text"] for d in (*lessons, *found)])
+    found = [d for d in found if "channel" not in d or readable(d["channel"])]
     ranking = ranker(rank, db, embed)
     best = [d for d in [*ranking(query, lessons), *ranking(query, found)] if d["ref"] != skip][:limit]
     for key, n in (("recalls", 1), ("hits", len(best))):

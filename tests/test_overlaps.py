@@ -70,4 +70,4 @@ def test_a_pair_is_told_again_when_its_tasks_change(make):
 def test_overlap_warnings_can_be_switched_off(make):
     _, _, ctl = make(NEVER + "[limits]\noverlap_warnings = false\n" + TEAM)
     upkeep.watch_overlaps(ctl)
-    assert "overlap_thread" not in ctl.state
+    assert "overlap_scan" not in ctl.state

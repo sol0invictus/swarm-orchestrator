@@ -14,6 +14,8 @@ import sqlite3
 import subprocess
 import threading
 import tomllib
+import urllib.error
+import urllib.request
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,13 +23,13 @@ from pathlib import Path
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import fork, hubconfig, lock
+from . import fork, hubconfig, lock, private
 from .config import NAME, Config, load, parse_override
 from .controller import Controller
 from .db import DB, OPERATOR_FILE, TOTALS, check_version
-from .live import Links
+from .live import LINK_SECONDS, Links
 from .mergeq import git
-from .runproc import Children, forward
+from .runproc import Children, forward, local_only
 from .server import create_app
 
 PAGE = Path(__file__).with_name("hub.html")
@@ -89,16 +91,19 @@ def run_dirs(folder: Path) -> list[tuple[Path, str]]:
 
 class Hub:
     def __init__(self, home: Path, url: str):
-        self.file, self.url = home / "hub.json", url
-        home.mkdir(parents=True, exist_ok=True)
+        self.file, self.url = private.folder(home) / "hub.json", url
+        private.tighten(self.file, home / "hub.log")
         saved = json.loads(self.file.read_text()) if self.file.exists() else {}
         self.token: str = saved.get("token") or secrets.token_urlsafe(24)
-        self.folders: list[str] = saved.get("projects", [])
+        found = (str(Path(f).expanduser().resolve()) for f in saved.get("projects", []))
+        self.folders: list[str] = list(dict.fromkeys(found))  # one entry per folder, however it was written
         self.live: dict[str, Live] = {}  # runs opened for viewing
         self.children = Children()  # runs this hub drives, each in a process of its own
         self.studies: dict[tuple[str, str], subprocess.Popen] = {}  # (project, study) started here
         self._cache: dict[str, tuple[float, dict]] = {}
         self._lock = threading.Lock()
+        # One-time link codes: under "" those for the hub's page, under a run's key those for that run.
+        self.links: dict[str, Links] = {"": Links()}
         self._save()
 
     def _save(self) -> None:
@@ -107,7 +112,27 @@ class Hub:
             "projects": self.folders,
             "url": self.url,
         }  # url: where `swarm mcp` finds us
-        self.file.write_text(json.dumps(saved, indent=1))
+        private.write(self.file, json.dumps(saved, indent=1))
+
+    def rotate(self) -> None:
+        """A new token: the old one opens nothing from now on."""
+        self.token = secrets.token_urlsafe(24)
+        self._save()
+
+    def link(self, run: str = "") -> str:
+        """A one-time code for the hub's page, or for one run's dashboard only."""
+        if run and not self._find(run):
+            raise ValueError("no such run")
+        return self.links.setdefault(run, Links()).make()
+
+    def exchange(self, code: str, run: str = "") -> str:
+        """The token a one-time code stands for: the hub's, or the operator's token of its one run."""
+        links = self.links.get(run)
+        if not (links and links.take(code)):
+            raise PermissionError("this link was used or has expired")
+        if run and not (token := self.run_token(run)):
+            raise ValueError("this run has no operator token yet: start it first")
+        return token if run else self.token
 
     # ---- projects ----------------------------------------------------------------------
 
@@ -286,7 +311,7 @@ class Hub:
             raise ValueError(
                 f"this project already has a run named {cfg.run.name}: give this one another name"
             )
-        cfg.data_dir.mkdir(parents=True)
+        cfg.data_dir.mkdir(parents=True, mode=0o700)
         DB(cfg.data_dir / "swarm.db").close()  # the run exists from now on: its name is taken
         key = key_of(cfg.data_dir)
         await self._drive(key, cfg.data_dir, str(folder / config), "--set", f"run.name={cfg.run.name}")
@@ -360,17 +385,21 @@ def create_hub(hub: Hub):
         if not secrets.compare_digest(authorization.removeprefix("Bearer ").strip(), hub.token):
             raise HTTPException(401, "missing or invalid token")
 
-    links = Links()
-
     @app.post("/api/hub/link", dependencies=[Depends(operator)])
-    def link():
-        return {"code": links.make()}
+    def link(body: dict = Body(default={})):
+        return {"code": hub.link(str(body.get("run") or ""))}
 
     @app.post("/api/hub/exchange")
     def exchange(body: dict = Body(...)):
-        if not links.take(str(body.get("code", ""))):
-            raise HTTPException(401, "this link was used or has expired")
-        return {"token": hub.token}
+        try:
+            return {"token": hub.exchange(str(body.get("code", "")), str(body.get("run") or ""))}
+        except PermissionError as e:
+            raise HTTPException(401, str(e)) from None
+
+    @app.post("/api/hub/rotate", dependencies=[Depends(operator)])
+    def rotate():
+        hub.rotate()
+        return {"ok": True}
 
     @app.get("/", response_class=HTMLResponse)
     async def page():
@@ -468,9 +497,40 @@ def create_hub(hub: Hub):
 def serve(folders: list[str], host: str, port: int) -> None:
     import uvicorn
 
-    hub = Hub(Path(os.environ.get("SWARM_HOME", Path.home() / ".swarm")), f"http://{host}:{port}")
+    hub = Hub(home(), f"http://{host}:{port}")
     for folder in folders:
         hub.add(folder)
     print(f"projects: {len(hub.folders)}")
-    print(f"open:     {hub.url}/#token={hub.token}", flush=True)
-    uvicorn.run(create_hub(hub), host=host, port=port, log_level="warning")
+    print(
+        f"open:     {hub.url}/#code={hub.link()}  (one use, {LINK_SECONDS}s; another: swarm link)", flush=True
+    )
+    uvicorn.run(local_only(create_hub(hub), host, port), host=host, port=port, log_level="warning")
+
+
+def home() -> Path:
+    return Path(os.environ.get("SWARM_HOME", Path.home() / ".swarm"))
+
+
+def rotate() -> str:
+    """Replace the hub's token, in the running hub when there is one (the old token stops working at
+    once), else in hub.json. Returns what to tell the operator."""
+    file = home() / "hub.json"
+    saved = json.loads(file.read_text()) if file.exists() else {}
+    old, url = saved.get("token", ""), saved.get("url") or "http://127.0.0.1:8700"
+    req = urllib.request.Request(
+        f"{url}/api/hub/rotate", method="POST", headers={"Authorization": f"Bearer {old}"}
+    )
+    try:
+        urllib.request.urlopen(req, timeout=10).close()
+        where = f"the hub at {url} uses the new token now"
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"the hub at {url} refused: {e.reason}") from None
+    except OSError:
+        Hub(home(), url).rotate()
+        where = "the hub is not running; it uses the new token when it starts"
+    lines = [f"rotated: {where}. Open its page again with `swarm link`."]
+    log = home() / "hub.log"
+    if old and log.is_file() and old in log.read_text(errors="replace"):
+        lines.append(f"{log} holds the old token in clear (an older agent-swarm printed it there): it opens "
+                     "nothing now, but delete the file if others may have read it.")  # fmt: skip
+    return "\n".join(lines)

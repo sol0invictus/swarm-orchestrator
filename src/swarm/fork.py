@@ -18,10 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from . import mods
-from .config import NAME, Config, apply_overrides, build
+from .config import NAME, Config, apply_overrides, parse, prepare
 from .controller import Controller
 from .db import DB
-from .mergeq import INTEGRATION, SwarmError, git
+from .errors import SwarmError
+from .mergeq import INTEGRATION, git
 
 # Every timestamp in the database. A fork moves them all forward by the time that passed since the
 # checkpoint, so its clock carries on from the checkpoint instead of showing a gap.
@@ -41,7 +42,7 @@ def reload(data_dir: Path, overrides: dict[str, Any] | None = None) -> tuple[Con
         raw = copy.deepcopy(json.loads(db.meta("manifest"))["config"])
         raw.get("run", {}).pop("tasks_file", None)  # its tasks are already in the database
         apply_overrides(raw, overrides or {})
-        return build(raw, data_dir, data_dir), db
+        return prepare(parse(raw, data_dir, data_dir)), db
     except (TypeError, KeyError, ValueError) as e:
         db.close()
         raise ValueError(f"cannot read the config of the run in {data_dir}: {e}") from None
@@ -75,7 +76,7 @@ def fork(src: Path, at: str, name: str, overrides: dict[str, Any] | None = None)
         raw = copy.deepcopy(old["config"])
         raw.get("run", {}).pop("tasks_file", None)
         apply_overrides(raw, {**overrides, "run.name": name})
-        cfg = build(raw, dst, dst)
+        cfg = prepare(parse(raw, dst, dst))
         _rewrite(db, cfg, old, point, src, overrides)
         for agent, sha in point["refs"].items():
             branch = cfg.integration_branch if agent == INTEGRATION else cfg.branch(agent)
@@ -84,6 +85,7 @@ def fork(src: Path, at: str, name: str, overrides: dict[str, Any] | None = None)
         ctl = Controller(cfg, db)
         ctl.setup()  # worktrees on the new branches; agents the new config adds are registered here
         _reorganize(ctl, old["config"], raw)
+        ctl.release()
         db.close()
     except Exception:
         shutil.rmtree(dst, ignore_errors=True)
@@ -123,6 +125,7 @@ def _rewrite(db: DB, cfg: Config, old: dict, point: dict, src: Path, overrides: 
     db.set_meta("run_name", cfg.run.name)
     db.set_operator_token(secrets.token_urlsafe(24))
     db.x("UPDATE agents SET token=''")
+    db.x("DELETE FROM procs")  # the source run's live processes: the fork's setup must not end them
     db.set_meta("manifest", json.dumps({**old, "config": cfg.effective}))
     origin = {"run": was, "data_dir": str(src), "checkpoint": point["id"], "minute": point["minute"]}
     db.set_meta("forked_from", json.dumps({**origin, "overrides": overrides}))

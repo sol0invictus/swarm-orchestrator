@@ -1,3 +1,5 @@
+import time
+
 from conftest import HEAD, NEVER, WORKERS, run_to_finish, serving, wait_for
 
 from swarm import board, mods
@@ -197,9 +199,12 @@ def test_votes_can_hire_and_an_exhausted_agent_gets_a_successor(make):
             call(voter, "POST", f"/api/decisions/{asked}/vote", {"choice": 1})
         wait_for(lambda: db.agent("w4") and db.agent("w5"))
     # w1 ran its one turn with a task in hand, so a new agent took over its task and notes. The vote hired the other.
-    heir = db.val("SELECT owner FROM tasks WHERE id=1")
+    heir = db.val("SELECT agent FROM org_changes WHERE by='succession'")
     hired = ({"w4", "w5"} - {heir}).pop()
     assert heir in ("w4", "w5") and db.agent("w1")["hold"] == "retired" and heir in db.agent("w1")["note"]
+    # the heir holds the task until it, too, is out of turns (and no succession is left): then it is open again
+    owner = db.val("SELECT owner FROM tasks WHERE id=1")
+    assert owner == heir or (owner == "" and db.agent(heir)["state"] == "exhausted")
     assert (ctl.notes_dir / f"{heir}.md").read_text() == "half way through the long job\n"
     assert db.agent(hired)["boss"] == "w2" and db.agent(heir)["boss"] == ""
     assert compute(db)["summary"]["successions"] == 1
@@ -223,3 +228,24 @@ def test_chaos_removes_agents_and_a_loop_is_stopped(make, monkeypatch):
     assert db.val("SELECT note FROM agents WHERE hold='retired' LIMIT 1") == "removed by chaos injection"
     assert db.val("SELECT rule FROM incidents WHERE rule='loop' LIMIT 1") == "loop"
     assert "the same tool call 3 times" in db.val("SELECT error FROM turns WHERE error LIKE '%loop%' LIMIT 1")
+
+
+def test_a_hire_vote_waits_for_ballots_that_arrive_after_every_voter_ran_out_of_turns(make):
+    cfg, db, ctl = make(
+        NEVER + '[limits]\nmax_turns = 1\n[org]\nhire = "vote"\nmax_agents = 4\n' + WORKERS.format(n=3)
+    )
+    with serving(cfg, db, ctl) as (call, _):
+        wait_for(lambda: db.val("SELECT COUNT(*) FROM agents WHERE state='exhausted'") == 3)
+        asked = call("w2", "POST", "/api/hire", {"template": "w"})[1]["decision"]
+        time.sleep(3)  # a few ticks with nobody able to vote and no ballot: the round stays open
+        assert db.val("SELECT status FROM decisions WHERE id=?", asked) == "open"
+        for voter in ("w1", "w2", "w3"):
+            call(voter, "POST", f"/api/decisions/{asked}/vote", {"choice": 1})
+        wait_for(lambda: db.agent("w4"), 60)
+
+
+def test_hiring_costs_nothing_when_turns_are_not_capped(make):
+    cfg, db, ctl = make(NEVER + '[org]\nhire = "anyone"\nmax_agents = 3\n' + WORKERS.format(n=2))
+    db.x("UPDATE agents SET turns=5 WHERE name='w1'")
+    with serving(cfg, db, ctl) as (call, _):
+        assert call("w1", "POST", "/api/hire", {"template": "w"}) == (200, {"added": ["w3"]})

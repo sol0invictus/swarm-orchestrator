@@ -84,7 +84,7 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 ## tasks
 
 - The shared task list:
-    swarm tasks | swarm claim <id> | swarm done <id> --result "<text>"{{task_commands}}
+    swarm tasks | swarm claim <id> | swarm done <id> --result "<text>" | swarm release <id>{{task_commands}}
   {{taking}}
   Close a task with a result: what you did and where it is, or the answer if the task is a question.
   Whoever assigned or created the task is told, and so is the owner of its parent task when all

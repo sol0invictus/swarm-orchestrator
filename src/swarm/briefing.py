@@ -6,6 +6,7 @@ from collections import defaultdict
 
 from . import board, mods, org, prompts, protocols
 from .config import AgentSpec
+from .turns import Offer
 
 log = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ class Briefing:
         ]
         if extra:
             rule("commands", commands="\n".join(extra))
-        rules += [text for fn in mods.kickoff.each(cfg.mods) if (text := fn(self, spec))]
+        rules += [text for fn in mods.kickoff.each(cfg.mods, self.mod_failed) if (text := fn(self, spec))]
         rule("stop")
         again = say("fresh") if fresh and cfg.session.notes else ""
         intro = say(
@@ -169,8 +170,10 @@ class Briefing:
         """The guard is on and this agent's harness can run it (guard.py)."""
         return self.cfg.sandbox.guard and getattr(mods.harness.get(spec.harness), "guards", False)
 
-    def _next_prompt(self, spec: AgentSpec, row: dict) -> tuple[str, list[dict], str] | None:
-        name, lim = spec.name, self.cfg.limits
+    def _next_prompt(self, spec: AgentSpec, row: dict) -> Offer | None:
+        """The turn this agent is due now, or None. Asking changes nothing: what the offer showed is
+        recorded only when its turn starts (`_offered`)."""
+        name, lim, rt = spec.name, self.cfg.limits, self.runtime[spec.name]
         notes = board.inbox(self.db, name)
         news = [m for m in notes if m["rank"] < board.FYI]
         got = {m["id"] for m in notes}
@@ -187,17 +190,16 @@ class Briefing:
         # After its first turn an agent runs again only for news, for unfinished tasks it claimed
         # (a few times in a row), or for tasks that became claimable since its last turn.
         # Anything else would burn turns.
-        new = {t["id"] for t in free} - self.offered.get(name, set())
-        woken = any(fn(self, spec, row) for fn in mods.wake.each(self.cfg.mods))
+        shown = frozenset(t["id"] for t in free)
+        woken = any(fn(self, spec, row) for fn in mods.wake.each(self.cfg.mods, self.mod_failed))
         if (
-            board.wakes(notes, self.cfg.notify.batch_seconds) or first or name in self.retry or woken
+            board.wakes(notes, self.cfg.notify.batch_seconds) or first or row["retry"] or woken
         ):  # a failed turn is always retried
-            self.nudges[name] = 0
-        elif new or ((mine or owed) and self.nudges[name] < lim.idle_nudges):
-            self.nudges[name] += 1
+            nudges = 0
+        elif shown - rt.offered or ((mine or owed) and rt.nudges < lim.idle_nudges):
+            nudges = rt.nudges + 1
         else:
             return None
-        self.offered[name] = {t["id"] for t in free}
         parts = []
         if news:
             how = (
@@ -220,7 +222,11 @@ class Briefing:
             )
         if free and not first:
             parts.append(f"[swarm] {claim.offer}" + "; ".join(f"#{t['id']} {t['title']}" for t in free[:10]))
-        parts += [text for fn in mods.each_turn.each(self.cfg.mods) if (text := fn(self, spec, row))]
+        parts += [
+            text
+            for fn in mods.each_turn.each(self.cfg.mods, self.mod_failed)
+            if (text := fn(self, spec, row))
+        ]
         if not row["session_id"]:  # a new harness session: the first turn, or a fresh context
             parts, cause = [self._kickoff(spec, not first), *parts], "kickoff" if first else "fresh"
         else:
@@ -228,9 +234,9 @@ class Briefing:
             parts.append(self.text("continue", name=name, turn=row["turns"] + 1, budget=budget))
             cause = "inbox" if news else "nudge"
         prompt = "\n\n".join(parts)
-        for fn in mods.prompt.each(self.cfg.mods):
-            prompt = fn(self, spec, prompt, cause)
-        return prompt, notes, cause
+        for fn in mods.prompt.each(self.cfg.mods, self.mod_failed):
+            prompt = fn(self, spec, prompt, cause) or prompt  # a mod that failed changes nothing
+        return Offer(prompt, notes, cause, shown, nudges)
 
     def _may_take(self, row: dict, claim, mine: list[dict]) -> bool:
         """This agent could claim (or bid on) an open task now."""
@@ -252,7 +258,7 @@ class Briefing:
     def _task_view(self, agent: str, lane: str) -> tuple[list[dict], list[dict]]:
         """(tasks this agent has claimed, open tasks it could claim). One scan of the task table
         serves every agent for a second, so idle polling stays cheap with thousands of tasks."""
-        if time.time() - self._tasks_at > 1:
+        if time.monotonic() - self._tasks_at > 1:
             rows = self.db.q("SELECT id, title, lane, status, owner, deps FROM tasks WHERE status!='done'")
             done = {r["id"] for r in self.db.q("SELECT id FROM tasks WHERE status='done'")}
             claimed: dict[str, list[dict]] = defaultdict(list)
@@ -262,6 +268,6 @@ class Briefing:
                     claimed[t["owner"]].append(t)
                 elif t["status"] == "open" and all(int(d) in done for d in t["deps"].split(",") if d):
                     free[t["lane"]].append(t)
-            self._tasks, self._tasks_at = (claimed, free), time.time()
+            self._tasks, self._tasks_at = (claimed, free), time.monotonic()
         claimed, free = self._tasks
         return claimed.get(agent, []), free.get("", []) + (free.get(lane, []) if lane else [])

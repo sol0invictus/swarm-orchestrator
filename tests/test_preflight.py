@@ -1,7 +1,8 @@
 import pytest
 from conftest import HEAD, WORKERS, commit, drain
 
-from swarm.mergeq import SwarmError, git
+from swarm.errors import SwarmError
+from swarm.mergeq import git
 from swarm.metrics import compute
 
 CONFIG = HEAD + '[merge]\npreflight = "test ! -e bad.txt"\n' + WORKERS.format(n=2)

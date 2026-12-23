@@ -1,7 +1,8 @@
 #!/bin/sh
-# The one check for people, CI and the merge gate: lint, format, tests.
+# The one check for people, CI and the merge gate: lint, format, tests. --locked: a uv.lock that no
+# longer matches pyproject.toml fails here instead of being rewritten.
 set -e
 cd "$(dirname "$0")/.."
-uv run --quiet ruff check .
-uv run --quiet ruff format --check .
-uv run --quiet pytest -q -x "$@"
+uv run --locked --quiet ruff check .
+uv run --locked --quiet ruff format --check .
+uv run --locked --quiet pytest -q -x "$@"

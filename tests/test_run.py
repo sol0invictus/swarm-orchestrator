@@ -175,6 +175,7 @@ def test_study_runs_variants_and_compares_them(make, tmp_path):
         and len((root / "runs.csv").read_text().splitlines()) == 3
     )
     assert git(tmp_path / "repo", "branch", "--list", "swarm/size-*") == ""  # runs used their own clones
+    assert git(root / "one-r1" / "repo", "remote") == ""  # an agent cannot push to the real repository
 
 
 def test_many_agents_all_merge(make):

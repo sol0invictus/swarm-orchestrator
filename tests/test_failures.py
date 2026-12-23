@@ -5,7 +5,7 @@ import time
 import pytest
 from conftest import NEVER, serving
 
-from swarm import mods
+from swarm import mods, runend
 
 REAL_ERRORS = {  # what `claude -p` and `codex exec` print when a turn fails, and what it means
     "login": [
@@ -79,9 +79,10 @@ def test_a_rate_limit_backs_off_without_counting_as_a_failure(make):
     with serving(cfg, db, ctl):
         wait_for(lambda: db.val("SELECT COUNT(*) FROM incidents WHERE rule='rate-limit'") == 1)
         time.sleep(1)
-    assert db.agent("a")["hold"] == "" and ctl.failures["a"] == 0
-    assert db.val("SELECT turns FROM agents WHERE name='a'") == 1  # it waits for the reset, no retry
-    assert 3500 < ctl.next_start - time.time() <= 3600 and ctl.not_before["a"] == ctl.next_start
+    a = db.agent("a")
+    assert a["hold"] == "" and a["failures"] == 0
+    assert a["turns"] == 1  # it waits for the reset, no retry
+    assert 3500 < a["not_before"] - time.time() <= 3600 and 3500 < ctl.next_start - time.monotonic() <= 3600
 
 
 def test_a_rate_limit_without_a_reset_time_backs_off_with_growing_waits(make):
@@ -90,7 +91,7 @@ def test_a_rate_limit_without_a_reset_time_backs_off_with_growing_waits(make):
     for _ in range(3):
         ctl.next_start = 0
         ctl.back_off("a", 1, 0, "429")
-        waits.append(round(ctl.next_start - time.time()))
+        waits.append(round(ctl.next_start - time.monotonic()))
     assert waits == [30, 60, 120]
 
 
@@ -98,17 +99,19 @@ def test_a_network_failure_backs_off_and_does_not_pause(make):
     cfg, db, ctl = failing_run(make, "getaddrinfo ENOTFOUND api.anthropic.com")
     with serving(cfg, db, ctl):
         wait_for(lambda: db.val("SELECT COUNT(*) FROM incidents WHERE rule='rate-limit'") == 1)
-    assert db.agent("a")["hold"] == "" and ctl.failures["a"] == 0 and 25 < ctl.next_start - time.time() <= 30
+    assert db.agent("a")["hold"] == "" and db.agent("a")["failures"] == 0
+    assert 25 < ctl.next_start - time.monotonic() <= 30
 
 
 def test_a_run_whose_agents_are_failure_paused_does_not_finish_unverified(make):
     cfg, db, ctl = failing_run(make, "Invalid API key · Please run /login")
     with serving(cfg, db, ctl):
         wait_for(lambda: db.val("SELECT COUNT(*) FROM agents WHERE hold='paused'") == 2)
-        assert ctl.failure_paused_now()
+        assert "failure" in {b.kind for b in runend.pending(ctl)}
         ctl.idle_seconds = lambda: 9999.0  # as if the swarm had been quiet for hours
         assert mods.stop_when.get("verified")(ctl) == ""
-        ctl.failure_paused.clear()  # the same quiet swarm, held by the operator instead, is finished
+        held_by_operator = "UPDATE agents SET held_by='operator'"  # the same quiet swarm is then finished
+        db.x(held_by_operator)
         assert mods.stop_when.get("verified")(ctl) == "unverified"
 
 
@@ -116,7 +119,7 @@ def test_other_failures_are_retried_and_pause_after_three(make):
     cfg, db, ctl = failing_run(make, "Error: boom")
     with serving(cfg, db, ctl):
         wait_for(lambda: db.agent("a")["turns"] == 1)
-    assert ctl.failures["a"] == 1 and 15 < ctl.not_before["a"] - time.time() <= 20
+    assert db.agent("a")["failures"] == 1 and 15 < db.agent("a")["not_before"] - time.time() <= 20
     assert db.val("SELECT COUNT(*) FROM incidents WHERE rule IN ('login', 'rate-limit')") == 0
 
 
@@ -142,7 +145,7 @@ def test_what_the_agent_saw_never_decides_what_the_failure_was(make, tmp_path, m
     cfg, db, ctl = fake_claude(make, tmp_path, monkeypatch, "Error: boom")  # tool output says 401 and /login
     with serving(cfg, db, ctl):
         wait_for(lambda: db.agent("a")["turns"] == 1)
-    assert db.agent("a")["hold"] == "" and ctl.failures["a"] == 1
+    assert db.agent("a")["hold"] == "" and db.agent("a")["failures"] == 1
     assert db.val("SELECT COUNT(*) FROM incidents") == 0
 
 

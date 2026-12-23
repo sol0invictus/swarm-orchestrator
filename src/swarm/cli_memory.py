@@ -19,6 +19,13 @@ def add(sub) -> None:
 
 def run(a) -> None:
     where = Path(a.project) / ".swarm"
+    try:
+        act(a, where)
+    except (lessons.StoreError, OSError) as e:
+        sys.exit(f"swarm: {e}")
+
+
+def act(a, where: Path) -> None:
     if a.action == "list":
         for r in lessons.listing(where):
             print(
@@ -30,6 +37,10 @@ def run(a) -> None:
     elif not a.arg:
         sys.exit(f"swarm: memory {a.action} needs {'a lesson id' if a.action == 'forget' else 'a file'}")
     elif a.action == "forget":
+        if not a.arg.isdigit():
+            sys.exit(
+                f"swarm: memory forget needs a lesson id (a number from `swarm memory list`), not {a.arg!r}"
+            )
         print("forgotten" if lessons.forget(where, int(a.arg)) else f"no lesson {a.arg}")
     else:
         text = sys.stdin.read() if a.arg == "-" else Path(a.arg).read_text()

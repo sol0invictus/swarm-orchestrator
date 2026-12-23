@@ -49,7 +49,12 @@ def test_turns_and_the_gate_run_in_containers(make, tmp_path):
     assert statuses(db) == ["merged"]
     home, wt = cfg.data_dir / "homes" / "w", gitview.path(cfg, "w")
     assert git(cfg.run.repo, "show", f"{cfg.integration_branch}:w.txt") == f"{home} w"
-    turn, gate = (tmp_path / "docker.log").read_text().splitlines()[:2]
+    calls = (tmp_path / "docker.log").read_text().splitlines()
+    view = next(c for c in calls if "--name swarm-t-w-view-" in c)  # git in the view runs in a container too
+    turn = next(c for c in calls if "--name swarm-t-w-1-" in c)
+    gate = next(c for c in calls if "--name swarm-t-gate-" in c)
+    bundle = cfg.data_dir / "bundles" / "w.bundle"
+    assert f"-w {wt} -v {wt}:{wt} -v {bundle}:{bundle}:ro" in view
     assert turn.startswith("run --rm -i --init --name swarm-t-w-1-") and f"-w {wt} -v {wt}:{wt}" in turn
     assert f"-v {home}:{home}" in turn and f"-v {tmp_path}:{tmp_path}:ro" in turn
     assert f"-e SWARM_AGENT=w -e HOME={home} " in turn and "--memory 1g agent-swarm bash -c" in turn
@@ -57,4 +62,5 @@ def test_turns_and_the_gate_run_in_containers(make, tmp_path):
     assert "-e SWARM_TOKEN -e SWARM_TEST_SECRET --memory" in turn
     assert "hunter2" not in turn and "NOT_SET_HERE" not in turn
     assert "--name swarm-t-gate-" in gate and gate.endswith("agent-swarm bash -c test -f w.txt")
-    assert f"-w {cfg.worktree('_integration')} " in gate
+    assert f"-w {cfg.data_dir / 'export'}/gate-" in gate and f"-v {cfg.data_dir / 'export'}/gate-" in gate
+    assert ".git" not in gate  # only the export is mounted, no git directory

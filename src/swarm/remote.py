@@ -3,16 +3,35 @@
 The controller's repository is the remote. Around each turn it pushes the agent's branch and the
 integration branch to a bare repository on the agent's host, the turn runs in a worktree there, and
 the agent's branch is fetched back, fast-forward only. Nothing on the host needs to reach this
-machine's disk; the agent reaches the swarm API at `sandbox.host`. The merge gate stays here."""
+machine's disk; the agent reaches the swarm API at `sandbox.host`. The merge gate stays here.
+
+A host name goes on ssh's command line and the remote folder into a script there, so both are checked
+first: a name like `-oProxyCommand=...` or a folder with quotes in it would run commands here or there.
+Plain `ssh` always runs without prompts and with a connect timeout, so a host cannot hang the driver."""
 
 import asyncio
 import os
+import re
 import shlex
 import time
 import zlib
 from pathlib import Path
 
+from .errors import SwarmError
+
 DOWN_SECONDS = 300  # a host that failed is left alone this long
+HOST = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@%:-]*$")  # [user@]host, never an option
+FOLDER = re.compile(r"^[A-Za-z0-9_./-]+$")
+NO_PROMPT = {"BatchMode": "yes", "ConnectTimeout": "10"}
+
+
+def ssh_argv(command: str) -> list[str]:
+    """`sandbox.ssh` as argv; plain ssh gets the NO_PROMPT options it does not set itself."""
+    argv = shlex.split(command)
+    if argv and Path(argv[0]).name == "ssh":
+        given = command.lower()
+        argv += [a for k, v in NO_PROMPT.items() if k.lower() not in given for a in ("-o", f"{k}={v}")]
+    return argv
 
 
 async def run(argv: list[str], stdin: bytes | None = None, env: dict | None = None) -> tuple[int, bytes]:
@@ -28,6 +47,12 @@ class Hosts:
     def __init__(self, ctl) -> None:
         self.ctl, self.cfg = ctl, ctl.cfg
         self.down: dict[str, float] = {}  # host -> when it may be tried again
+        if self.cfg.sandbox.kind == "ssh":
+            if bad := [h for h in self.cfg.sandbox.hosts if not HOST.match(h)]:
+                raise SwarmError(f"sandbox.hosts: {bad[0]!r} is not a host name ([user@]host)")
+            if not FOLDER.match(self.cfg.sandbox.remote_dir):
+                raise SwarmError("sandbox.remote_dir may hold only letters, digits and _ . / -")
+        self.ssh_argv = ssh_argv(self.cfg.sandbox.ssh)
 
     def pick(self, name: str) -> str | None:
         """The agent's own host, or the next one that is up. The hash is stable, so an agent keeps its
@@ -51,10 +76,10 @@ class Hosts:
 
     async def ssh(self, host: str, script: str, *args: str, stdin: bytes | None = None) -> tuple[int, bytes]:
         command = f"sh -c {shlex.quote(script)} sh {' '.join(map(shlex.quote, args))}"
-        return await run([*shlex.split(self.cfg.sandbox.ssh), host, command], stdin)
+        return await run([*self.ssh_argv, host, command], stdin)
 
     async def git(self, *args: str) -> tuple[int, bytes]:
-        env = {**os.environ, "GIT_SSH_COMMAND": self.cfg.sandbox.ssh}
+        env = {**os.environ, "GIT_SSH_COMMAND": shlex.join(self.ssh_argv)}
         return await run(["git", *args], env=env)
 
     async def reach(self, name: str, turn: int, tool: str) -> str | None:
@@ -105,7 +130,7 @@ class Hosts:
             + 'exec "$@"'
         )
         return [
-            *shlex.split(self.cfg.sandbox.ssh), host,
+            *self.ssh_argv, host,
             f"sh -c {shlex.quote(script)} sh {' '.join(map(shlex.quote, argv))}",
         ]  # fmt: skip
 

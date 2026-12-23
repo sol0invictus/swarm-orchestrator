@@ -2,7 +2,7 @@ import json
 import os
 
 import pytest
-from conftest import NEVER, serving
+from conftest import NEVER, serving, swarm
 from test_failures import wait_for
 
 from swarm import mods
@@ -107,12 +107,17 @@ def test_a_resumed_codex_turn_is_charged_only_what_it_added(make):
     assert sess["sess_cached"] == 900000
 
 
-def test_a_model_with_no_price_costs_nothing_and_is_not_marked(make, tmp_path, monkeypatch):
+def test_a_model_with_no_price_has_an_unknown_cost_not_0(make, tmp_path, monkeypatch):
     fake(tmp_path, monkeypatch, "codex", CODEX)
     cfg, db, ctl = make(NEVER + agent("codex", "other"))
     with serving(cfg, db, ctl):
         wait_for(lambda: db.agent("a")["turns"] == 1, 90)
     assert (db.agent("a")["usd"], db.agent("a")["estimated"]) == (0, 0)
+    m = compute(db)
+    assert m["summary"]["usd"] is None and m["per_agent"][0]["usd"] is None
+    assert '<td class="">usd</td><td class="n">unknown</td>' in report_html(m, "t")
+    shown = swarm("status", cfg.data_dir, env={**os.environ, "SWARM_HOME": str(tmp_path / "home")})
+    assert "  usd            unknown (no price for a model whose harness reports no cost)" in shown.stdout
 
 
 def test_a_turn_is_stopped_by_its_own_spend_from_live_usage(make, tmp_path, monkeypatch):
@@ -128,7 +133,7 @@ def test_a_turn_is_stopped_by_its_own_spend_from_live_usage(make, tmp_path, monk
         wait_for(lambda: db.agent("a")["turns"] >= 1, 90)  # turns end fast: more may pass between two looks
     turn = db.one("SELECT * FROM turns ORDER BY id")
     assert turn["error"] == "turn cost cap reached ($5)" and turn["usd"] == pytest.approx(10)
-    assert ctl.failures["a"] == 0 and db.agent("a")["estimated"] == 1  # no cost came from Claude Code
+    assert db.agent("a")["failures"] == 0 and db.agent("a")["estimated"] == 1  # no cost came from Claude Code
 
 
 def test_the_cap_counts_only_the_turn_not_the_resumed_session(make, tmp_path, monkeypatch):
