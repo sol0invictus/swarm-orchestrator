@@ -345,7 +345,7 @@ reopened from the dashboard.
 
 With a goal (`tasks_done` or `verified`) the end is one decision (`runend.py`). The run does not
 finish while an open task could be taken by an idle agent with budget (that agent is offered it
-again, up to 3 times) or while agents are only held by a login expiry, a rate limit, an outage or a
+again, up to 3 times for each set of open tasks) or while agents are only held by a login expiry, a rate limit, an outage or a
 retry. A task whose owner is gone but whose work is finished (its subtasks are done, or a merged
 submission names it) is closed by the swarm. If the run still cannot reach its goal,
 `finish_reason` names the cause: `out of budget`, `out of time`, `unverified` (all tasks done, no

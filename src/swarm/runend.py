@@ -35,7 +35,7 @@ def decide(ctl, goal: str) -> str:
         return "unverified" if goal == "verified" else "quiescent"
     if not left:
         return "unverified"
-    if close_finished(ctl, left) or wake(ctl):
+    if close_finished(ctl, left) or wake(ctl, left):
         return ""
     return cause(ctl, left)
 
@@ -43,16 +43,20 @@ def decide(ctl, goal: str) -> str:
 def close_finished(ctl, left: list[dict]) -> bool:
     """Close a task whose work is finished (its subtasks are done, or a merged submission names it)
     when its owner is gone, so a parent task nobody can close does not hold the run open."""
-    gone = {r["name"] for r in ctl.db.q("SELECT name FROM agents WHERE hold='' AND state!='exhausted'")}
-    mine = [t for t in left if t["owner"] not in gone and board.finished_unowned(ctl.db, t["id"])]
+    able = {r["name"] for r in ctl.db.q("SELECT name FROM agents WHERE hold='' AND state!='exhausted'")}
+    mine = [t for t in left if t["owner"] not in able and board.finished_unowned(ctl.db, t["id"])]
     for t in mine:
-        board.close_task(ctl.db, t["id"], "human", "closed by the swarm: its work is finished")
+        board.close_task(ctl.db, t["id"], "swarm", "closed by the swarm: its work is finished")
     return bool(mine)
 
 
-def wake(ctl) -> bool:
-    """Give each idle agent that could take an open task another offer of it, a few times. True if any."""
-    count = ctl.state.setdefault("run_end_wakes", defaultdict(int))
+def wake(ctl, left: list[dict]) -> bool:
+    """Give each idle agent that could take an open task another offer of it, a few times per set of
+    open tasks: when a task is claimed, closed or added, the counts start again. True if any."""
+    open_ids = frozenset(t["id"] for t in left)
+    if ctl.state.get("run_end_open") != open_ids:
+        ctl.state["run_end_open"], ctl.state["run_end_wakes"] = open_ids, defaultdict(int)
+    count = ctl.state["run_end_wakes"]
     names = [n for n in ctl.idle_with_work() if count[n] < WAKES]
     for n in names:
         count[n] += 1

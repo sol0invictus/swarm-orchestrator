@@ -379,14 +379,14 @@ def finished_unowned(db: DB, task_id: int) -> bool:
 
 
 def close_task(db: DB, task_id: int, me: str, result: str) -> bool:
-    """Mark a task done by `me` (its owner, whoever assigned it, or the operator), and tell whoever asked
+    """Mark a task done by `me` (its owner, whoever assigned it, the operator, or the swarm itself), and tell whoever asked
     for it, and the owner of its parent once every subtask is done. Anyone but its creator may also
     close an unowned task whose work is finished. False if it is not `me`'s to close."""
     t = db.one("SELECT * FROM tasks WHERE id=?", task_id)
     other = bool(t and not t["owner"] and t["created_by"] != me and finished_unowned(db, task_id))
     sql = (
         "UPDATE tasks SET status='done', done=?, result=? WHERE id=? AND status!='done' "
-        "AND (owner=? OR assigned_by=? OR ?='human' OR ?)"
+        "AND (owner=? OR assigned_by=? OR ? IN ('human', 'swarm') OR ?)"
     )
     if not db.x(sql, time.time(), result, task_id, me, me, me, other)[1]:
         return False

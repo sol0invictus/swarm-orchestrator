@@ -2,7 +2,7 @@
 
 import time
 
-from conftest import HEAD
+from conftest import HEAD, run_to_finish
 
 from swarm import mods
 
@@ -118,3 +118,43 @@ def test_a_verified_run_with_every_task_done_but_no_pass_is_unverified(make):
     )
     add_task(db, status="done")
     assert ended(ctl, "verified") == "unverified"
+
+
+def served(make, limits: str, tasks: int = 1):
+    """A run of two scripted agents that do nothing, served until the run loop ends it."""
+    cfg, db, ctl = make(
+        TWO.replace("quiet_seconds = 3", "quiet_seconds = 1").replace("max_turns = 5", limits)
+    )
+    for i in range(tasks):
+        add_task(db, f"work {i}")
+    run_to_finish(cfg, db, ctl)
+    return db
+
+
+def blockers(db) -> list[str]:
+    return [m["body"] for m in db.q("SELECT body FROM messages WHERE kind='blocker' AND channel='general'")]
+
+
+def test_a_run_whose_agents_spend_their_turns_ends_out_of_budget_and_says_so(make):
+    db = served(make, "max_turns = 1")
+    assert db.meta("finish_reason") == "out of budget"
+    assert any("@human" in b and "out of budget" in b for b in blockers(db))
+
+
+def test_a_run_with_agents_that_never_take_the_work_ends_stuck_and_says_so(make):
+    db = served(make, "max_turns = 50")
+    reason = db.meta("finish_reason")
+    assert reason.startswith("stuck: tasks 1 ")
+    assert any("@human" in b and reason in b for b in blockers(db))
+
+
+def test_wake_counts_start_again_when_the_open_tasks_change(make):
+    _, db, ctl = make(TWO)
+    started(db, "a")
+    exhaust(db, "b")
+    first = add_task(db)
+    assert [ended(ctl) for _ in range(3)] == ["", "", ""]
+    db.x("UPDATE tasks SET status='done' WHERE id=?", first)
+    add_task(db, "more")
+    assert [ended(ctl) for _ in range(3)] == ["", "", ""]  # woken again for the new task
+    assert ended(ctl).startswith("stuck: tasks 2 ")
