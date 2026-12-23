@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 from . import mods as ext
+from . import runref
 
 HOME = Path(os.environ.get("SWARM_HOME", Path.home() / ".swarm"))
 DEFAULT = "http://127.0.0.1:8700"
@@ -83,8 +84,9 @@ def _projects() -> list[dict]:
 
 
 def find(ref: str) -> tuple[str, str, dict]:
-    """(address, token, summary) of the run called `ref`: its key, its name, or project/name."""
+    """(address, token, summary) of the run `ref` names: see runref."""
     url, token = hub()
+    ref = runref.as_key(ref)
     runs = [(p, r) for p in _projects() for r in p["runs"]]
     hits = [r for p, r in runs if ref in (r["key"], r["name"], f"{p['name']}/{r['name']}")]
     if len(hits) != 1:
@@ -181,6 +183,15 @@ def control_run(run: str, action: Literal["stop", "resume"]) -> str:
     url, token = hub()
     http(url, token, "POST", f"/api/hub/runs/{find(run)[2]['key']}/{action}", {})
     return f"{run}: {'stopped' if action == 'stop' else 'running'}"
+
+
+def restart_run(run: str, reopen: bool = False) -> str:
+    """Stop a run and start it again on the agent-swarm code installed now, without restarting the hub
+    or other runs. Agents' sessions resume and submissions that were being tested are queued again. A
+    finished run stays finished unless `reopen` is true. Its agents work and use tokens again."""
+    url, token = hub()
+    http(url, token, "POST", f"/api/hub/runs/{find(run)[2]['key']}/restart", {"reopen": reopen})
+    return f"{run}: restarted"
 
 
 def fork_run(run: str, name: str, checkpoint: str = "latest", changes: list[str] | None = None) -> dict:
@@ -469,7 +480,7 @@ def incidents(run: str, rule: str = "") -> list[dict]:
 
 
 TOOLS = (
-    projects, start_run, control_run, fork_run, open_dashboard, link, set_limit, wait, status, read_board, open_asks, say, tasks,
+    projects, start_run, control_run, restart_run, fork_run, open_dashboard, link, set_limit, wait, status, read_board, open_asks, say, tasks,
     add_task, operator_commands, run_command, submissions, diff, review, decide, agent_log, control_agent, report,
     verification, plan, hire, fire, mods, incidents,
 )  # fmt: skip

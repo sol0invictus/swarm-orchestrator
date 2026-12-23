@@ -99,6 +99,9 @@ CREATE TABLE IF NOT EXISTS verifications(
 CREATE TABLE IF NOT EXISTS judgments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, judge TEXT, kind TEXT, target TEXT, label TEXT, detail TEXT);
 """
+# The schema this code writes. Bump it whenever SCHEMA or ADDED changes: code opening a database with a
+# higher number refuses it, and a database with a lower one is migrated on open. 1 = no version stored.
+SCHEMA_VERSION = 2
 # Columns added after the first release; a run started by an older version gets them on open.
 ADDED = [
     "lessons ADD COLUMN origin TEXT DEFAULT 'agent'",  # agent | auto | project
@@ -140,6 +143,15 @@ TOTALS = (
 )
 
 
+class SchemaError(ValueError):
+    """The run's database was written by newer code than this."""
+
+
+def check_version(found: int) -> None:
+    if found > SCHEMA_VERSION:
+        raise SchemaError(f"this run was written by a newer agent-swarm (schema {found}); upgrade")
+
+
 def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -156,6 +168,12 @@ class DB:
         self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
+        try:
+            found = self._conn.execute("PRAGMA user_version").fetchone()[0]
+            check_version(found)
+        except SchemaError:
+            self._conn.close()
+            raise
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
@@ -164,6 +182,8 @@ class DB:
                 self._conn.execute(f"ALTER TABLE {column}")
             except sqlite3.OperationalError:  # the column is already there
                 pass
+        if found < SCHEMA_VERSION:  # writing it every time would make every open look like a change
+            self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         self._protect_tokens()
 
     def q(self, sql: str, *args) -> list[dict]:

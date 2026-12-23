@@ -1,6 +1,6 @@
 """The `swarm` command.
 
-Operator:  plan, go, serve, run, hub, mcp, wait, set, link, command, mods, status, report, export, checkpoints, fork,
+Operator:  plan, go, serve, run, restart, hub, mcp, wait, set, link, command, mods, status, report, export, checkpoints, fork,
            study, judge
 Agents:    read, post, dm, reply, accept, decline, digest, recall, remember, fact, facts, search, agents, record,
            org, report-to, hire, fire, tasks, task-add, assign, claim, done, submit, withdraw, reviews, diff,
@@ -19,6 +19,8 @@ from pathlib import Path
 
 from . import cli_memory
 from .cliutil import api, open_run, serve, show, status
+
+RUN_HELP = "a run: its name, project/name, key, data directory or config file"
 
 
 def main() -> None:
@@ -39,19 +41,25 @@ def main() -> None:
         p.add_argument(
             "--data-dir", help="where the run's state lives (default: .swarm/<run name> next to the config)"
         )
+        if name == "serve":
+            p.add_argument(
+                "--end-when-quiet",
+                action="store_true",
+                help="finish the run when the swarm is quiet, and keep serving",
+            )
     for name, text in (
         ("status", "summary of a run"),
         ("report", "write metrics.json and report.html"),
         ("export", "write the run as JSONL files"),
     ):
         p = sub.add_parser(name, help=text)
-        p.add_argument("target", help="the run's data directory or config file")
+        p.add_argument("target", help=RUN_HELP)
         if name == "export":
             p.add_argument("--out", help="output directory (default: <data dir>/export)")
     p = sub.add_parser("checkpoints", help="the points a run can be forked from")
-    p.add_argument("target", help="the run's data directory or config file")
+    p.add_argument("target", help=RUN_HELP)
     p = sub.add_parser("fork", help="start a new run from a checkpoint of another, optionally changed")
-    p.add_argument("target", help="the run's data directory or config file")
+    p.add_argument("target", help=RUN_HELP)
     p.add_argument("name", help="the new run's name")
     p.add_argument("--at", default="latest", help="checkpoint id (default: the latest)")
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="change the config for the fork")
@@ -59,23 +67,28 @@ def main() -> None:
     p.add_argument("folders", nargs="*", help="project folders to add (they are remembered)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8700)
+    p = sub.add_parser(
+        "restart", help="stop a run and start it again on the code installed now (through the hub)"
+    )
+    p.add_argument("run", help="the run's name, project/name, or key")
+    p.add_argument("--reopen", action="store_true", help="also continue a finished run")
     sub.add_parser("mcp", help="the operator's controls as an MCP server, for Claude Code and Codex")
     p = sub.add_parser(
         "wait", help="block until something happens in a run (the operator's, through the hub)"
     )
-    p.add_argument("run", help="the run's name, project/name, or key")
+    p.add_argument("run", help=RUN_HELP)
     p.add_argument(
         "--until", default="any", choices=["finished", "needs-operator", "paused", "merged", "any"]
     )
     p.add_argument("--timeout", type=float, default=30, metavar="MINUTES")
     p = sub.add_parser("set", help="change a limit of a running run, e.g. limits.max_run_minutes=720")
-    p.add_argument("run")
+    p.add_argument("run", help=RUN_HELP)
     p.add_argument("setting", metavar="KEY=VALUE")
     sub.add_parser("link", help="a one-time dashboard link (one use, 60 seconds)").add_argument(
-        "run", nargs="?", default=""
+        "run", nargs="?", default="", help=RUN_HELP
     )
     p = sub.add_parser("command", help="run a command a mod gives the operator, or list the run's commands")
-    p.add_argument("run", help="the run's name, project/name, or key")
+    p.add_argument("run", help=RUN_HELP)
     p.add_argument("name", nargs="?", default="", help="the command; leave out to list them")
     p.add_argument("args", nargs="*")
     p = sub.add_parser("mods", help="every extension point and what provides it, with these mods loaded")
@@ -111,7 +124,7 @@ def main() -> None:
         p.add_argument("--max-turns", type=int, default=20, help="each agent's turn budget")
     sub.choices["go"].add_argument("--yes", action="store_true", help="start without asking")
     p = sub.add_parser("judge", help="label a finished run's traces with an LLM judge")
-    p.add_argument("target")
+    p.add_argument("target", help=RUN_HELP)
     p.add_argument("--rubric", default="mast", help="mast, approaches, or a path to a rubric TOML")
     p.add_argument("--harness", default="claude", choices=["claude", "codex"])
     p.add_argument("--model", default="")
@@ -256,6 +269,13 @@ def main() -> None:
                 print(mcp_server.call("run_command", a.run, a.name, a.args))
             for c in [] if a.name else mcp_server.call("operator_commands", a.run):
                 print(f"  {c['usage']:<32}{c['help']}{'' if c['operator'] else ' (agents too)'}")
+        except ValueError as e:
+            sys.exit(f"swarm: {e}")
+    elif a.cmd == "restart":
+        from . import mcp_server
+
+        try:
+            print(mcp_server.restart_run(a.run, a.reopen))
         except ValueError as e:
             sys.exit(f"swarm: {e}")
     elif a.cmd in ("wait", "set", "link"):
