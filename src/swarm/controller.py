@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
-from . import board, mods, org, protocols, redact
+from . import board, mods, org, protocols, redact, runend
 from .briefing import Briefing
 from .config import AgentSpec, Config
 from .db import DB
@@ -379,6 +379,7 @@ class Controller(Lifecycle, Briefing, Turns):
                     db.set_meta("finished_at", str(time.time()))
                     db.set_meta("finish_reason", reason)
                     log.info("run finished: %s", reason)
+                    runend.announce(self, reason)
                     self.emit("run_end", reason=reason)
                     if self.on_finish:
                         self.on_finish()
@@ -399,19 +400,6 @@ mods.stop_when("never")(lambda ctl: "")
 def _quiescent(ctl: Controller) -> str:
     idle = ctl.idle_seconds()
     return "quiescent" if idle is not None and idle >= ctl.cfg.run.quiet_seconds else ""
-
-
-@mods.stop_when("tasks_done")
-def _tasks_done(ctl: Controller) -> str:
-    """Finished as soon as every task is done and nothing is running; else as for quiescent."""
-    idle = ctl.idle_seconds()
-    if idle is None:
-        return ""
-    total, left = (
-        ctl.db.val("SELECT COUNT(*) FROM tasks"),
-        ctl.db.val("SELECT COUNT(*) FROM tasks WHERE status!='done'"),
-    )
-    return "tasks_done" if total and not left else "quiescent" if idle >= ctl.cfg.run.quiet_seconds else ""
 
 
 # Who may hire: fn(ctl, me) -> why this agent may not, or "". With vote=True the swarm decides first.
@@ -467,21 +455,3 @@ def _act(ctl: Controller, decision: dict) -> None:
             ctl.fire(me, todo["agent"], todo["why"], decided=True)
     except SwarmError as e:
         board.tell(ctl.db, me, f"Decision #{decision['id']} said yes, but it could not be done: {e}")
-
-
-@mods.stop_when("verified")
-def _verified(ctl: Controller) -> str:
-    """Finished when every task is done and a verifier has passed the merged work as it stands. A
-    swarm that goes quiet before that is finished too, and the reason says it was not verified."""
-    idle = ctl.idle_seconds()
-    if idle is None:
-        return ""
-    total, left = (
-        ctl.db.val("SELECT COUNT(*) FROM tasks"),
-        ctl.db.val("SELECT COUNT(*) FROM tasks WHERE status!='done'"),
-    )
-    if total and not left and ctl.verified():
-        return "verified"
-    if ctl.failure_paused_now():  # waiting for the operator to sign in or fix the network, not done
-        return ""
-    return "unverified" if idle >= ctl.cfg.run.quiet_seconds else ""

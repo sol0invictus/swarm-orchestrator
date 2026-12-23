@@ -224,6 +224,7 @@ metrics, so a study compares them across variants like any other.
 | `swarm status <run>` | Summary of a run, live or finished. `<run>` is its data directory or config. Agents, turns, tokens and dollars cover every agent that ever ran, those who left included; the dashboard header reads "5 of 8 agents active", and its Agents tab lists departed agents, marked `left`, with why they left. |
 | `swarm report <run>` | Rebuild `metrics.json` and `report.html`. |
 | `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
+| `swarm memory list\|forget <id>\|export\|import <file>` | What the project's runs remember (`<project>/.swarm/memory.db`; `--project` names the folder): lessons, best first, with how often each was shown and merged first time. |
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
 | `swarm bench make <dir>` | Write the [benchmark](#benchmark): three tasks, each a workspace, a hidden evaluation and a study of four organisations (`--seed`, `--repeats`, `--model`, `--harness`, `--budget-usd`, `--turns`). |
@@ -298,8 +299,33 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
 - **Notes.** A fresh session or a successor is given the end of its notes file in its first prompt,
   up to `session.notes_chars` characters (default 4000, 0 for all), and told how much was cut. Its
   claimed tasks and the asks waiting on it or asked by it come with them (the `resume` prompt section).
+- **Automatic lessons.** Nobody has to remember. A submission that is rejected (in review, by the gate,
+  by the operator, at preflight or on a conflict) is stored as a lesson about the files it touched,
+  with the reviewer's or gate's own words. A task that merges after a rejection stores one more: what
+  was said when it was rejected, what the merged attempt was called, and the approving reviewer's
+  comment. No model is called. With the ones brought from the project they may fill at most half of `limits.max_lessons`, so `swarm remember` always has room, and a
+  repeat, or one beyond that half, is dropped.
+- **Lessons at the right moment.** `swarm claim` and `swarm submit` print "3 lessons about
+  src/x.py: ..." for the lessons that name the files the task text mentions or the submission
+  changes (a claim also gets the best ranked for the task's words), and `swarm diff` ends with the
+  lessons that apply to the diff a reviewer is reading. At most `session.recall_hits`.
+  Each lesson shown to a task is counted once for that task.
+- **Across runs.** With `run.memory = "project"` (the default) lessons and facts are also written to
+  `<project>/.swarm/memory.db`, next to the config, and a new run in the project starts with them:
+  lessons marked `project` in the metrics, facts ending "(from an earlier run, <name>)". It starts with
+  at most half of `limits.max_lessons`, the ones that helped most first, so there is room for new ones.
+  `run.memory = "run"` keeps memory in the run's database only, and `"none"` switches lessons off
+  (`swarm remember` is refused, nothing is shown). A study uses `"run"` unless a variant sets
+  `run.memory`, so memory can be a study variable.
+- **Aging.** The project's store records, for each lesson, how many tasks were shown it and how many
+  of those merged first time. `swarm memory list` sorts by that. A lesson that no run showed to a task
+  in `limits.lesson_runs` runs (default 5; 0 keeps all) is dropped when a run starts.
+  `swarm memory export` and `import` move the store between projects.
 - Memory is in the run's database, so it carries over to forks and resumes. `swarm export` writes
-  `lessons.jsonl`, and the metrics count `recalls`, `recall_hits`, `lessons` and `lessons_reused`.
+  `lessons.jsonl`, and the metrics count `recalls`, `recall_hits`, `lessons` and `lessons_reused`, and
+  `lessons_by_agents`, `lessons_automatic`, `lessons_from_earlier_runs`, `lessons_shown`, and the share
+  of merged tasks that merged first time, for tasks that were shown a lesson
+  (`first_time_merge_shown`) against those that were not (`first_time_merge_not_shown`).
 
 **Tasks.** `swarm tasks|claim|done`. A task can depend on others and cannot be claimed until they
 are done. Agents with `can_create_tasks = true` can add tasks, which is how a planner hands work
@@ -343,9 +369,11 @@ only when the batch fails.
 
 **Testing the reviewers.** Point `merge.plants` at a folder of `*.patch` files, each a change you
 know to be bad, named like a believable title (`speed-up-the-parser.patch`). After every
-`merge.plant_every` real submissions, one is sent to review under the name of an agent picked at
-random. It can never be merged and nobody is told it was a plant. The metrics then report the
-share of plants the reviewers caught, and each reviewer's bad approvals.
+`merge.plant_every` real submissions, one is sent to review. Its author is a stand-in: a name that
+looks like the next agent of a template in use (`worker5` when `worker1` to `worker4` exist) but is
+no agent, so no real agent is blamed, and it is not in the agent list and cannot be messaged. A template keeps one stand-in, and agents hired later (`swarm hire`, waves) skip its name. It can
+never be merged and nobody is told it was a plant. The metrics then report the share of plants the
+reviewers caught, and each reviewer's bad approvals.
 
 **Hidden eval.** `[eval] command` runs on a fresh export of the integration branch at the start,
 after merges, and at the end. It lives outside the repo and is never mentioned to agents. Its
@@ -354,6 +382,15 @@ score over time is the main outcome measure of a run.
 **Finishing.** A run finishes when all tasks are done (`stop_when = "tasks_done"`) or when nothing
 is running and no message is waiting (`"quiescent"`). `swarm run` then exits. A finished run can be
 reopened from the dashboard.
+
+With a goal (`tasks_done` or `verified`) the end is one decision (`runend.py`). The run does not
+finish while an open task could be taken by an idle agent with budget (that agent is offered it
+again, up to 3 times for each set of open tasks) or while agents are only held by a login expiry, a rate limit, an outage or a
+retry. A task whose owner is gone but whose work is finished (its subtasks are done, or a merged
+submission names it) is closed by the swarm. If the run still cannot reach its goal,
+`finish_reason` names the cause: `out of budget`, `out of time`, `unverified` (all tasks done, no
+pass) or `stuck: tasks 21, 27 have no one who can close them`. The same text is posted to
+`#general` as a blocker for `@human`.
 
 **Verified finish.** With `stop_when = "verified"` a run is finished only when every task is done
 and a verifier has passed the merged work as it stands. A verifier is an agent with
@@ -697,7 +734,7 @@ Each of these is a config key, so each can be a study variant.
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
 | How strict should the gate be | `merge.preflight` (refuses a submit before review), `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
-| Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`) |
+| Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`). A change longer than `merge.judge_part_chars` (30000) is read in parts of whole files, one call each, then one call draws the verdict over the part verdicts. At most `merge.judge_max_parts` (8) parts are read; when the cap is hit the unread parts are named in the verdict and in `#merges` |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
 | Throughput of the merge queue | `merge.batch_size`, `limits.max_open_submissions` |
@@ -705,6 +742,7 @@ Each of these is a config key, so each can be a study variant.
 | One long session or fresh contexts | `session.fresh_every`, `session.notes`, `session.notes_chars` |
 | Growing the swarm over time | `[[waves]]`, `run.stagger_seconds` |
 | What agents are told | `run.prompts` |
+| Whether runs learn from earlier runs | `run.memory` (`project`, `run`, `none`), `limits.lesson_runs` |
 | When a run counts as finished | `run.stop_when` (`quiescent`, `tasks_done`, `verified`), `agents.<name>.can_verify` |
 | Rules that are asked for, or enforced | `sandbox.guard`, `sandbox.guard_rules` |
 | Robustness to failures | `chaos.kill_probability` (a turn is killed), `chaos.death_every_minutes` (an agent is removed for good) |
@@ -1043,8 +1081,7 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
   automatic ones.
-- A planted bad change is attributed to a real agent, who can see it in `#reviews` and may say it
-  is not theirs.
+- A reviewer who tries to message a plant's stand-in author gets "no such recipient", which can give the plant away.
 - Recall ranks by matching words, not by meaning.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
@@ -1057,7 +1094,7 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   `self_organize` moves the primary line only.
 - A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
   weight in later auctions, and only when `org.use_records` is on.
-- The acceptance judge (`merge.judge`) sees the first 30,000 characters of a change.
+- A change judged in parts costs one model call per part and one more for the verdict.
 - The hub tells that another process is driving a run by recent writes to its database. A finished run
   that `swarm serve` still has open looks idle, so do not reopen it from the hub while that server runs.
 - The hub starts runs from existing configs. It does not create or edit configs, or start studies.

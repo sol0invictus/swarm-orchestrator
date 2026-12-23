@@ -34,6 +34,7 @@ class Run:
     stop_when: str = ""
     mods: list[str] = field(default_factory=list)  # Python files or modules that extend the swarm (mods.py)
     prompts: str = ""  # a file laid over the built-in instructions to agents, section by section (prompts.py)
+    memory: str = "project"  # lessons and facts: project (kept in <project>/.swarm/memory.db) | run | none
     verify_evidence: bool = True  # stop_when = "verified": a pass needs a `swarm verify --run` that exited 0
     quiet_seconds: int = 20  # how long nothing must happen before a run counts as quiescent
     stagger_seconds: float = 0  # delay between agent starts, so later agents see earlier posts
@@ -59,6 +60,8 @@ class Merge:
     judge_kind: str = "model"  # who reads the change against `judge`: a named mods.judge; built in: model
     judge_harness: str = "claude"  # claude | codex
     judge_model: str = ""
+    judge_part_chars: int = 30000  # a change longer than this is judged in parts
+    judge_max_parts: int = 8  # the most parts read; the rest are left unread and it is reported
     checks: list[str] = field(default_factory=list)  # further gate checks, by name, that mods provide
     # The gate steps in order, by name: tests, judge, score and the mods' checks. Empty = tests, then
     # `checks`, then judge, then score. A step whose setting is empty passes.
@@ -206,6 +209,9 @@ class Limits:
     max_post_chars: int = 1200
     max_pins: int = 8  # pinned messages per channel; 0 for no cap
     max_lessons: int = 60  # lessons agents stored with `swarm remember`; 0 for no cap
+    lesson_runs: int = (
+        5  # a project lesson that no run was shown it in this many runs is dropped; 0 = keep all
+    )
     max_facts: int = 40  # agreed facts on the board; 0 for no cap
     max_repeats: int = 25  # a turn that makes the very same tool call this many times is stopped as a loop
     idle_nudges: int = 2  # "continue" prompts in a row with nothing new on the board
@@ -306,6 +312,7 @@ class Config:
     mods: tuple[str, ...]  # the names of the mods this run uses
     mod: dict  # each mod's own settings, from [mod.<name>]
     data_dir: Path
+    project_dir: Path  # where what the project remembers across runs is kept
     effective: dict  # the raw config after overrides, recorded in the run manifest
 
     @property
@@ -420,6 +427,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
         except mods.ModError as e:
             raise ConfigError(where + str(e)) from None
 
+    if run.memory not in ("project", "run", "none"):
+        raise ConfigError(f'[run] memory must be "project", "run" or "none", not {run.memory!r}')
     if run.stop_when:
         choice(mods.stop_when, run.stop_when)
     if run.prompts:
@@ -471,6 +480,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     if built["merge"].judge_harness not in ("claude", "codex"):
         raise ConfigError("[merge] judge_harness must be claude or codex")
     choice(mods.judge, built["merge"].judge_kind, "[merge] ")
+    if built["merge"].judge_part_chars < 1 or built["merge"].judge_max_parts < 1:
+        raise ConfigError("[merge] judge_part_chars and judge_max_parts must be 1 or more")
     choice(mods.notify, built["notify"].policy, "[notify] ")
     run.repo = str((base / run.repo).resolve())
     raw.setdefault("run", {})["repo"] = run.repo  # the manifest records the resolved path
@@ -533,7 +544,7 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     cfg = Config(
         **built, prompts=sections, prompts_sha=sha, templates=templates, lanes=raw.get("lanes", {}), tasks=tasks, waves=waves,
         tripwires=tripwires, decisions=decisions, prices=prices, mods=active, mod=raw.get("mod", {}),
-        data_dir=cfg_data_dir, effective=raw,
+        data_dir=cfg_data_dir, project_dir=base / ".swarm", effective=raw,
     )  # fmt: skip
     if not cfg.initial_agents() and not waves:
         raise ConfigError("define at least one [[agents]] entry with count > 0")

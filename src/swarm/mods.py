@@ -74,7 +74,9 @@ BUILT_IN = (
     "controller",
     "upkeep",
     "memory",
+    "lessons",
     "mergeq",
+    "gatejudge",
 )  # modules that register parts
 EVENTS = {
     "run_start": "ctl",
