@@ -65,15 +65,17 @@ def _load(a):
 
 
 def open_run(target: str):
-    """A run's database, given its data directory or its config file."""
-    from .config import load
+    """A run's database, given anything that names a run (see runref)."""
+    from . import mcp_server, runref
     from .db import DB
 
-    path = Path(target)
-    data_dir = path if (path / "swarm.db").exists() else load(path).data_dir
-    if not (data_dir / "swarm.db").exists():
-        sys.exit(f"swarm: no run found at {data_dir}")
-    return DB(data_dir / "swarm.db"), data_dir
+    found = runref.data_dir(target)
+    if not found:
+        try:
+            found = Path(mcp_server.find(target)[2]["path"])
+        except ValueError as e:
+            sys.exit(f"swarm: {e}")
+    return DB(found / "swarm.db"), found
 
 
 def serve(a, headless: bool) -> None:
