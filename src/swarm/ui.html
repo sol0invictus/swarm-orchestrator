@@ -279,7 +279,7 @@ function renderHeader() {
   const ev = state.eval ? ` · eval ${k(state.eval.score)}` : "";
   $("stats").textContent = `${done}${run.integration_branch} @ ${run.head} · ${Math.floor(mins / 60)}h ${mins % 60}m · ` +
     `${ag.filter(a => a.state === "running").length}/${ag.length} running · ${t.active} of ${t.agents} agents active · ${t.turns} turns · ` +
-    `${k(t.tokens)} tokens · $${t.usd.toFixed(2)}${ev}`;
+    `${k(t.tokens)} tokens · $${t.usd.toFixed(2)}${t.usd_estimated ? ` ($${t.usd_estimated.toFixed(2)} estimated)` : ""}${ev}`;
   $("reopen").hidden = !run.finished_at;
   const dms = state.channels.filter(c => c.name.startsWith("dm:")), pub = state.channels.filter(c => !c.name.startsWith("dm:"));
   const chan = c => `<div class="chan ${c.name === channel ? "on" : ""}" data-chan="${esc(c.name)}"><span>${esc(label(c.name))}</span>` +

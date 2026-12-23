@@ -7,6 +7,7 @@ with `@mods.harness("<name>")` that has:
     new_session() -> str                 the id of a new session, or "" if the harness assigns it
     argv(spec, prompt, session, resume, ctx) -> list[str]
     parse(line) -> Parsed                one line of its output
+    reports_cost                         false if the harness gives tokens but no dollars: cost is then tokens x `[prices]`
     running_totals                       which of tokens_in, tokens_out, usd it reports per session, not per turn
     binary                               the program whose version the run's manifest records, or ""
     prompt_on_stdin                      true if the prompt is piped in, not passed in argv
@@ -40,6 +41,7 @@ class Parsed:
     session_id: str = ""
     tokens_in: int = 0
     tokens_out: int = 0
+    cached_in: int = 0  # the part of tokens_in read from a cache
     usd: float = 0.0
     compactions: int = 0
     tool_started: bool = False  # a tool call began (for harnesses that report it only when it ends)
@@ -163,6 +165,7 @@ class Claude(Classifies):
             u = ev.get("usage") or {}
             p.tokens_in = _tokens_in(u)
             p.tokens_out = u.get("output_tokens", 0)
+            p.cached_in = u.get("cache_read_input_tokens", 0)
             p.usd = ev.get("total_cost_usd") or 0.0
             if ev.get("is_error"):
                 p.error = _clip(ev.get("result") or ev.get("subtype") or "error", 500)
@@ -174,7 +177,10 @@ class Claude(Classifies):
 @mods.harness("codex")
 class Codex(Classifies):
     binary, prompt_on_stdin, reports_done, guards = "codex", False, True, True
-    running_totals = frozenset({"tokens_in", "tokens_out"})  # usage covers the whole resumed thread
+    reports_cost = False
+    running_totals = frozenset(
+        {"tokens_in", "tokens_out", "cached_in"}
+    )  # usage covers the whole resumed thread
 
     def new_session(self) -> str:
         return ""  # Codex assigns the thread id; it arrives in the event stream
@@ -228,6 +234,7 @@ class Codex(Classifies):
             u = ev.get("usage") or {}
             p.tokens_in = u.get("input_tokens", 0)
             p.tokens_out = u.get("output_tokens", 0)
+            p.cached_in = u.get("cached_input_tokens", 0)
             p.done = True
         elif kind in ("turn.failed", "error"):
             p.error = _clip(ev.get("error") or ev.get("message") or "error", 500)

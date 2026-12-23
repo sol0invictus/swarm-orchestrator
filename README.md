@@ -286,10 +286,19 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   is waiting for an answer, recent findings and handoffs, and how busy each channel is. An agent
   starting with a cleared memory, in a fresh session or a fork, is given it instead of the history.
 - **Recall.** `swarm recall "<words>"` searches what the swarm already knows: lessons, facts, task
-  results, merged work, review comments and posts (handoffs included), ranked with SQLite FTS5
-  bm25, the best few with where each came from (the plain word-count match is used where SQLite
-  has no FTS5). `session.recall` picks the ranking by name (`bm25`, `keyword`, or a mod's
-  `@mods.recall`: `fn(query, docs) -> the matching docs, best first`, so a mod can rank by embeddings).
+  results, merged work, review comments and posts (handoffs included), the best few with where each
+  came from. `session.recall` picks the ranking by name:
+  `semantic` (default) needs no network and no model: it expands the query and every document with
+  word stems, a small built-in table of related words and character trigrams, and ranks with bm25, so
+  "flaky test" finds "fails under load, passes alone"; `bm25` (SQLite FTS5, the plain word-count
+  match where SQLite has no FTS5) and `keyword` match the words only; `embeddings` ranks by cosine
+  similarity of vectors from `session.embed_command` (a command that reads one text per line on stdin
+  and prints one JSON vector per line; vectors are cached in the memory database per command, so a
+  new command recomputes them; if the command fails or gives vectors of unequal size, recall answers
+  with `semantic` and says so once in #general); or a mod's `@mods.recall`: `fn(query, docs) -> the matching
+  docs, best first`. On the small labelled set in `tests/test_semantic_recall.py` (15 queries in other
+  words than the notes, recall@5) keyword and bm25 find 0.33 and `semantic` 1.00; the set and the
+  word table were written by the same hand, so expect less on your own notes.
 - **Lessons.** `swarm remember "<lesson>" [--about <topic or path>]` stores something a later agent
   should know. A lesson already stored is not stored twice, `limits.max_lessons` caps them (60), and
   recall lists lessons before anything else.
@@ -457,10 +466,35 @@ logged as a `loop` incident, and counts as a failed turn.
 
 **Usage while a turn runs.** Cost and tokens are added to an agent's totals as the harness reports
 them, about every 2 seconds, not when the turn ends. Claude reports tokens per call, so tokens (and
-`limits.max_tokens`) are live; it reports cost only in its final line, so cost is added then, and
-Codex adds its usage at the end of the turn. When the agent's own budget or the run's is used up
-mid-turn, the turn is stopped. Agents show when their current turn began (`turn_started`; `status`
-gives `turn_minutes`, the dashboard the longest running turn).
+`limits.max_tokens`) are live; it reports cost only in its final line, and Codex adds its usage at
+the end of the turn. When the agent's own budget or the run's is used up mid-turn, the turn is stopped.
+Agents show when their current turn began (`turn_started`; `status` gives `turn_minutes`, the dashboard
+the longest running turn).
+
+**Prices.** Codex reports tokens but no dollars. Say what its models cost, per million tokens, and
+its cost is tokens times price:
+
+```toml
+[prices."gpt-5.1-codex"]
+input = 1.25
+cached_input = 0.125   # optional: without it, cached input costs the input price
+output = 10
+```
+
+There are no built-in prices; a model with no entry is never priced. If any of `limits.max_usd`,
+`max_usd_per_turn` or `max_run_usd` is set, every agent whose harness reports no cost must have a
+price for its model, or the config is refused and names the model. A price also lets a turn of a
+harness that reports cost only at its end (Claude) be priced live from its tokens, which is how
+`limits.max_usd_per_turn` can act mid-turn (cached input is then counted at the input price, so the cap
+errs early). Dollars that are tokens times price are marked as estimated: `swarm status` says
+"(estimated: ...)", the dashboard header "($x estimated)", `metrics.json` has `usd_estimated`
+for the run and for each agent, and the report marks such an agent's dollars with `~`. A Claude turn
+that ends without Claude Code's own cost (it was stopped) is priced the same way.
+
+**Cost cap per turn.** `limits.max_usd_per_turn` is enforced by the controller from what the turn has
+itself used: the turn is stopped when its own spend passes the cap (treated like a timeout: its work is kept, it is no
+failure, and the agent runs again; the turn's error reads "turn cost cap reached"). Claude Code still gets the cap as
+its own `--max-budget-usd`, which counts a resumed session's whole cost, so it can stop a turn earlier.
 
 **Turn timeout.** A turn that runs longer than `limits.turn_timeout_minutes` (30; 0 turns it off) is
 stopped, even if it keeps producing output: the harness gets SIGTERM, and SIGKILL 5 seconds later
@@ -755,7 +789,7 @@ Each of these is a config key, so each can be a study variant.
 | When a run counts as finished | `run.stop_when` (`quiescent`, `tasks_done`, `verified`), `agents.<name>.can_verify` |
 | Rules that are asked for, or enforced | `sandbox.guard`, `sandbox.guard_rules` |
 | Robustness to failures | `chaos.kill_probability` (a turn is killed), `chaos.death_every_minutes` (an agent is removed for good) |
-| Budgets | everything in `[limits]` |
+| Budgets | everything in `[limits]`, and `[prices]` for harnesses that report no cost |
 
 ## Studies
 
@@ -1031,6 +1065,7 @@ of the run load them again.
 | `@mods.env` | Adds variables to the environment an agent's turn runs in |
 | `@mods.check` | Checks the config when it is loaded, so a mistyped setting of the mod fails then |
 | `@mods.command("name", usage=..., help=..., operator=False)` | A new command, `swarm <name> ...`. It runs in the controller with the arguments as strings. Agents are told about it, unless `operator=True`: then only the operator may run it, through `swarm command`, the API or the MCP server. |
+| `@mods.tool("name", description=...)` | An MCP tool, `fn(run, ...)`: typed by its signature, described by its docstring. A name the swarm already has (`status`, `say`, `wait`, `set_limit`, ...) is replaced in the runs that name the mod; the last mod listed wins, and `mods.tool.get(name, ())` is the swarm's own, to wrap. `swarm wait`, `set`, `link` and `command` call the same tools, so a replacement changes them too. The MCP server offers the tools of the runs the hub knows, loading their mods itself. |
 | `@mods.api` | Add HTTP routes |
 | `mods.secret(pattern)` | A pattern for values that are masked in incidents, logs and exports |
 | `@mods.metrics` | Add numbers to the run's metrics, and so to study comparisons |
@@ -1084,23 +1119,20 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   confines them. It applies to Claude Code and Codex agents, through a hook
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - `swarm plan` proposes a config from one model call and a bounded summary of the workspace; it does not read the files.
-- Mods cannot yet change these: the operator's
-  own commands, and the MCP tools.
+- A mod's replacement of an MCP tool changes `swarm wait`, `set`, `link` and `command`, but not the other operator commands that read the run directly (`swarm status`, `report`, `export`, `read`, `post`, ...).
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
   automatic ones.
 - A reviewer who tries to message a plant's stand-in author gets "no such recipient", which can give the plant away.
-- Recall ranks by matching words, not by meaning.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - Network limits (`sandbox.network`) are enforced only by kind `os` on macOS; docker and Linux (`bwrap`)
   need `sandbox.args` and your own firewall. The git view of each sandboxed agent is checked with `os` on
-  macOS; no container runtime was run. An agent of kind `os` can still read the repository itself.
-- `max_usd_per_turn` is passed to Claude Code as `--max-budget-usd`. Claude Code reports cost as a
-  running total for a resumed session, so this cap may act per session, not per turn.
-- Codex reports tokens but not cost, so dollar budgets only apply to Claude Code agents.
-- Compaction counts rely on Claude Code's `compact_boundary` event and are not verified.
+  macOS; no container runtime was run. An agent of kind `os` can still read the repository's files, but
+  not its git directory.
+- Compaction counts rely on Claude Code's `compact_boundary` event. They are tested against a stream
+  in the documented shape, not against a capture of a real compaction.
 - A dotted line is chosen when an agent joins (the least loaded agent of the template) and does not
   move when agents leave; a dotted-line manager cannot be changed while the run is live, and
   `self_organize` moves the primary line only.

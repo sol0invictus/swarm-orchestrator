@@ -283,7 +283,8 @@ def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
 
     @app.get("/api/mods")
     def mods_of_run(_: str = Depends(operator)):
-        return {"text": mods.describe(cfg.mods)}
+        specs = json.loads(db.meta("manifest", "{}")).get("config", {}).get("run", {}).get("mods", [])
+        return {"text": mods.describe(cfg.mods), "mods": specs}
 
     @app.post("/api/commands/{name}")
     def command(name: str, body: dict = Body(default={}), me: str = Depends(who)):

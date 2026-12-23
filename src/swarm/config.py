@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import mods, prompts
+from . import mods, pricing, prompts
 
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 RESERVED = {
@@ -175,7 +175,12 @@ class Session:
     fresh_every: int = 0  # start a new harness session every N turns (0 = keep one session)
     notes: bool = True  # give each agent a notes file that survives fresh sessions
     notes_chars: int = 4000  # how much of the notes file a fresh or successor agent is given; 0 = all
-    recall: str = "bm25"  # how recall ranks what the swarm knows: bm25 | keyword | a mod's
+    recall: str = (
+        "semantic"  # how recall ranks what the swarm knows: semantic | bm25 | keyword | embeddings | a mod's
+    )
+    embed_command: str = (
+        ""  # for recall = "embeddings": reads a text per line on stdin, prints a JSON vector per line
+    )
     recall_hits: int = 3  # what a task's agent is told the swarm already knows about it (0 = nothing)
 
 
@@ -221,6 +226,15 @@ class Limits:
     max_facts: int = 40  # agreed facts on the board; 0 for no cap
     max_repeats: int = 25  # a turn that makes the very same tool call this many times is stopped as a loop
     idle_nudges: int = 2  # "continue" prompts in a row with nothing new on the board
+
+
+@dataclass
+class Price:
+    """Dollars per million tokens of one model."""
+
+    input: float
+    output: float
+    cached_input: float | None = None  # input read from a cache; the input price unless you say
 
 
 @dataclass
@@ -303,6 +317,7 @@ class Config:
     waves: list[Wave]
     tripwires: list[Tripwire]
     decisions: list[dict]  # put to the whole swarm when the run starts
+    prices: dict[str, Price]  # by model, for harnesses that report no cost (pricing.py)
     prompts: dict[str, str]  # what agents are told, by section (prompts.py)
     prompts_sha: str  # a short hash of those sections, recorded in the run's manifest
     mods: tuple[str, ...]  # the names of the mods this run uses
@@ -401,7 +416,7 @@ def load(
 
 def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     """A config from its parsed form (a file, or a run's manifest). Relative paths start at `base`."""
-    unknown = set(raw) - set(SECTIONS) - LISTS - {"lanes", "mod"}
+    unknown = set(raw) - set(SECTIONS) - LISTS - {"lanes", "mod", "prices"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {sorted(unknown)}")
     if isinstance(raw.get("org", {}).get("hire"), bool):
@@ -453,6 +468,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.voters, decide.voters)
     choice(mods.sandbox, built["sandbox"].kind)
     choice(mods.recall, built["session"].recall, "[session] ")
+    if built["session"].recall == "embeddings" and not built["session"].embed_command:
+        raise ConfigError('[session] recall = "embeddings" needs embed_command')
     if built["sandbox"].kind == "ssh" and not built["sandbox"].hosts:
         raise ConfigError('[sandbox] kind = "ssh" needs hosts')
     from .sandbox import unavailable, unenforceable  # sandbox.py needs this module
@@ -536,13 +553,17 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
             raise ConfigError(f"tripwire {t.name}: bad pattern: {e}") from None
     if run.stop_when == "verified" and not any(t.can_verify for t in templates.values()):
         raise ConfigError('[run] stop_when = "verified" needs an agent with can_verify = true')
+    prices = {m: _build(Price, p, f"[prices.{m}]") for m, p in raw.get("prices", {}).items()}
     cfg = Config(
         **built, prompts=sections, prompts_sha=sha, templates=templates, lanes=raw.get("lanes", {}), tasks=tasks, waves=waves,
-        tripwires=tripwires, decisions=decisions, mods=active, mod=raw.get("mod", {}),
+        tripwires=tripwires, decisions=decisions, prices=prices, mods=active, mod=raw.get("mod", {}),
         data_dir=cfg_data_dir, project_dir=base / ".swarm", effective=raw,
     )  # fmt: skip
     if not cfg.initial_agents() and not waves:
         raise ConfigError("define at least one [[agents]] entry with count > 0")
+    problem = pricing.check(cfg, lambda h: getattr(mods.harness.get(h), "reports_cost", True))
+    if problem:
+        raise ConfigError(problem)
     for fn in mods.check.each(active):
         problem = fn(cfg)
         if problem:
