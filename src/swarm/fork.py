@@ -99,7 +99,9 @@ def _rewrite(db: DB, cfg: Config, old: dict, point: dict, src: Path, overrides: 
         db.x(f"UPDATE {table} SET " + ", ".join(f"{c}={c}+{delta}" for c in columns))
     db.x("UPDATE meta SET value=CAST(value AS REAL)+? WHERE key='started_at' OR key LIKE 'wave:%'", delta)
     db.x("DELETE FROM meta WHERE key IN ('finished_at', 'finish_reason', 'checkpoints')")
-    db.x("UPDATE agents SET session_id='', session_turns=0, sess_in=0, sess_out=0, sess_usd=0, state='idle'")
+    db.x(
+        "UPDATE agents SET session_id='', session_turns=0, sess_in=0, sess_out=0, sess_usd=0, sess_cached=0, state='idle'"
+    )
     db.x("UPDATE submissions SET branch=replace(branch, ?, ?)", f"swarm/{was}/", f"swarm/{cfg.run.name}/")
     db.set_meta("run_name", cfg.run.name)
     db.set_operator_token(secrets.token_urlsafe(24))

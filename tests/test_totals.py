@@ -27,6 +27,7 @@ def test_a_retired_agents_spend_stays_in_every_total(make):
         "tokens_out": 15,
         "tokens": 165,
         "usd": 1.75,
+        "usd_estimated": 0,
     }
     assert db.totals() == want
 

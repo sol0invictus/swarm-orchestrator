@@ -9,7 +9,7 @@ import time
 from collections import Counter, deque
 from pathlib import Path
 
-from . import board, guard, mods, protocols, sandbox
+from . import board, guard, mods, pricing, protocols, sandbox
 from .config import AgentSpec
 from .harness import Failure, Parsed, TurnContext
 from .mergeq import INTEGRATION, kill, stop
@@ -137,7 +137,8 @@ class Turns:
         seen: dict[
             str, tuple[int, int]
         ] = {}  # tokens of each call so far, for harnesses that say it as they go
-        charged = dict.fromkeys(("tokens_in", "tokens_out", "usd"), 0)
+        charged = dict.fromkeys(("tokens_in", "tokens_out", "usd", "estimated"), 0)
+        price = self.cfg.prices.get(spec.model)
         charged_at = 0.0
         repeats: Counter = Counter()
         tools, tool_seconds, tool_started = 0, 0.0, None
@@ -165,17 +166,18 @@ class Turns:
             )
             events.clear()
 
-        def charge() -> None:
+        def charge(final: bool = False) -> None:
             """Add what this turn has used so far to the agent's totals, so limits see it as it happens."""
             nonlocal charged_at
             charged_at = time.time()
-            spent, _ = self._turn_usage(adapter, row, resume, total, seen)
-            if any(spent[k] != charged[k] for k in spent):
+            spent, _ = self._turn_usage(adapter, row, resume, total, seen, price, final)
+            if any(spent[k] != charged[k] for k in charged):
                 self.db.x(
-                    "UPDATE agents SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, usd=usd+? WHERE name=?",
-                    *(spent[k] - charged[k] for k in spent), name,
+                    "UPDATE agents SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, usd=usd+?, "
+                    "estimated=estimated OR ? WHERE name=?",
+                    *(spent[k] - charged[k] for k in ("tokens_in", "tokens_out", "usd")), spent["estimated"], name,
                 )  # fmt: skip
-                charged.update(spent)
+                charged.update({k: spent[k] for k in charged})
 
         async def pump() -> None:
             nonlocal tools, tool_seconds, tool_started, looped, cut
@@ -213,6 +215,7 @@ class Turns:
                     total.tokens_in += p.tokens_in
                     total.tokens_out += p.tokens_out
                     total.usd += p.usd
+                    total.cached_in += p.cached_in
                     total.compactions += p.compactions
                     total.done = total.done or p.done
                     total.error = p.error or total.error
@@ -220,7 +223,9 @@ class Turns:
                         seen[p.running[0]] = p.running[1:]
                     if (p.running or p.tokens_in or p.tokens_out or p.usd) and now - charged_at >= 2:
                         charge()
-                        if not cut and (cut := self._exhausted(self.db.agent(name))):
+                        if not cut and (
+                            cut := self._exhausted(self.db.agent(name)) or self._over_cap(charged)
+                        ):
                             kill(proc)
                     if events and (len(events) >= 20 or now - events[0][0] > 1.5):
                         flush()
@@ -289,8 +294,8 @@ class Turns:
             events.append((time.time(), name, turn, "error", note))
         flush()
 
-        charge()
-        spent, sess = self._turn_usage(adapter, row, resume, total, seen)
+        charge(final=True)
+        spent, sess = self._turn_usage(adapter, row, resume, total, seen, price, final=True)
         # A session is adopted only after a good turn (or a timeout, where real work may exist), so a
         # turn that failed at startup is retried from the kickoff prompt. With fresh_every set, the
         # session is dropped after that many turns and the agent restarts from its notes.
@@ -301,8 +306,8 @@ class Turns:
             session_id, session_turns, sess = "", 0, dict.fromkeys(sess, 0)
         self.db.x(
             "UPDATE agents SET state='idle', note=?, session_id=?, session_turns=?, turns=turns+1, "
-            "turn_started=NULL, sess_in=?, sess_out=?, sess_usd=? WHERE name=?",
-            note, session_id, session_turns, sess["sess_in"], sess["sess_out"], sess["sess_usd"], name,
+            "turn_started=NULL, sess_in=?, sess_out=?, sess_cached=?, sess_usd=? WHERE name=?",
+            note, session_id, session_turns, *sess.values(), name,
         )  # fmt: skip
         self.db.x(
             "INSERT INTO turns(agent, turn, started, ended, ok, cause, tokens_in, tokens_out, usd, tools, "
@@ -312,21 +317,42 @@ class Turns:
         )  # fmt: skip
         self.emit("turn_end", agent=name, turn=turn, ok=ok)
 
+    def _over_cap(self, charged: dict) -> str:
+        """Why a turn must stop for what it has itself spent, or ''."""
+        cap = self.cfg.limits.max_usd_per_turn
+        return f"turn cost cap reached (${cap:g})" if cap and charged["usd"] >= cap else ""
+
     @staticmethod
-    def _turn_usage(adapter, row: dict, resume: bool, total: Parsed, seen: dict) -> tuple[dict, dict]:
+    def _turn_usage(
+        adapter, row: dict, resume: bool, total: Parsed, seen: dict, price, final: bool = False
+    ) -> tuple[dict, dict]:
         """(what this turn has used, session totals to keep). Some harnesses report running totals
         for a resumed session: charge only what this turn added. One that reports each call as it goes
-        is trusted until its own end-of-turn totals arrive."""
+        is trusted until its own end-of-turn totals arrive. Dollars the harness did not report are
+        tokens x price; `estimated` says so (for a harness that reports cost, only once the turn is over)."""
         reported = {
             "tokens_in": max(total.tokens_in, sum(i for i, _ in seen.values())),
             "tokens_out": max(total.tokens_out, sum(o for _, o in seen.values())),
+            "cached_in": total.cached_in,
             "usd": total.usd,
         }
         spent, sess = {}, {}
-        for key, col in (("tokens_in", "sess_in"), ("tokens_out", "sess_out"), ("usd", "sess_usd")):
+        for key, col in (
+            ("tokens_in", "sess_in"),
+            ("tokens_out", "sess_out"),
+            ("cached_in", "sess_cached"),
+            ("usd", "sess_usd"),
+        ):
             before = row[col] if resume and key in adapter.running_totals else 0
             spent[key] = max(0, reported[key] - before)
             sess[col] = max(reported[key], before) if key in adapter.running_totals else 0
+        priced = price and not total.usd
+        if priced:
+            spent["usd"] = pricing.estimate(
+                price, spent["tokens_in"], spent.pop("cached_in"), spent["tokens_out"]
+            )
+        spent.pop("cached_in", None)
+        spent["estimated"] = int(bool(priced) and (final or not getattr(adapter, "reports_cost", True)))
         return spent, sess
 
     # ---- run lifecycle -----------------------------------------------------------------

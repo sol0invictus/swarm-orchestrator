@@ -117,6 +117,8 @@ ADDED = [
     "submissions ADD COLUMN reviewers TEXT DEFAULT ''",  # who was asked to review it, as ',a,b,'
     "submissions ADD COLUMN task INTEGER DEFAULT 0",  # the task it is for, if its author said
     "decisions ADD COLUMN open INTEGER DEFAULT 0",
+    "agents ADD COLUMN sess_cached INTEGER DEFAULT 0",  # cached input tokens of the session (see pricing.py)
+    "agents ADD COLUMN estimated INTEGER DEFAULT 0",  # 1: some of its usd is tokens x price, not reported by the harness
     "submissions ADD COLUMN plant INTEGER DEFAULT 0",  # 1: a known-bad change planted to test the reviewers
 ]
 
@@ -126,7 +128,8 @@ OPERATOR_FILE = "operator.token"
 TOTALS = (
     "SELECT COUNT(*) AS agents, COALESCE(SUM(hold!='retired'), 0) AS active, COALESCE(SUM(turns), 0) AS turns, "
     "COALESCE(SUM(tokens_in), 0) AS tokens_in, COALESCE(SUM(tokens_out), 0) AS tokens_out, "
-    "COALESCE(SUM(tokens_in + tokens_out), 0) AS tokens, COALESCE(SUM(usd), 0) AS usd FROM agents"
+    "COALESCE(SUM(tokens_in + tokens_out), 0) AS tokens, COALESCE(SUM(usd), 0) AS usd, "
+    "COALESCE(SUM(CASE WHEN estimated THEN usd END), 0) AS usd_estimated FROM agents"
 )
 
 
