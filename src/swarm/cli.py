@@ -14,7 +14,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from . import cli_guard, cli_memory, cli_plan
+from . import cli_family, cli_guard, cli_memory, cli_plan
 from .cliutil import EXIT_CODES, INTERRUPTED, api, open_run, resume, serve, show, status
 from .errors import SwarmError
 
@@ -137,6 +137,7 @@ def _main() -> int | None:
     p.add_argument("action", choices=["run", "report"])
     p.add_argument("study")
     cli_memory.add(sub)
+    cli_family.add(sub)
     p = sub.add_parser("bench", help="the benchmark: make its tasks and studies, or report finished runs")
     p.add_argument("action", choices=["make", "report"])
     p.add_argument("dir")
@@ -353,6 +354,8 @@ def _main() -> int | None:
         run_study(a.study) if a.action == "run" else print(report_study(a.study))
     elif a.cmd == "memory":
         cli_memory.run(a)
+    elif a.cmd in ("spawn", "runs", "tell"):
+        cli_family.run(a)
     elif a.cmd == "bench":
         from .bench.make import make
         from .bench.report import report

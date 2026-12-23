@@ -125,6 +125,8 @@ def _rewrite(db: DB, cfg: Config, old: dict, point: dict, src: Path, overrides: 
     db.set_meta("run_name", cfg.run.name)
     db.set_operator_token(secrets.token_urlsafe(24))
     db.x("UPDATE agents SET token=''")
+    db.x("DELETE FROM runs")  # the source run's children and parent are its own (family.py)
+    db.x("DELETE FROM meta WHERE key IN ('parent', 'depth', 'spawned_by')")
     db.x("DELETE FROM procs")  # the source run's live processes: the fork's setup must not end them
     db.set_meta("manifest", json.dumps({**old, "config": cfg.effective}))
     origin = {"run": was, "data_dir": str(src), "checkpoint": point["id"], "minute": point["minute"]}

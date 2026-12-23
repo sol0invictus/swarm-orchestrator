@@ -1,5 +1,6 @@
 """HTTP API for agents (board, tasks, submit, review) and the operator (dashboard and controls)."""
 
+import asyncio
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -14,6 +15,7 @@ from . import (
     board,
     change,
     console,
+    family,
     gitview,
     guard,
     lessons,
@@ -388,6 +390,38 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     async def hire(body: dict = Body(...), me: Principal = anyone):
         did = ctl.may("hire", me.name, template=body["template"], count=int(body.get("count", 1)))
         return ctl.hire(me.name, did["template"], int(did["count"]))
+
+    @app.get("/api/runs")
+    def runs(_: Principal = anyone):
+        """This run's family: its parent, its children and its siblings (family.py)."""
+        return [{**asdict(k), "dir": str(k.dir)} for k in family.kin(db)]
+
+    @app.post("/api/runs")
+    async def spawn(body: dict = Body(...), me: Principal = anyone):
+        """Start a child run: a team of this run's templates with its own goal, tasks and budget."""
+        tasks = [said(me, t) for t in body.get("tasks") or []]
+        agents = {str(k): int(v) for k, v in (body.get("agents") or {}).items()}
+        budget = float(body.get("minutes") or 0), float(body.get("usd") or 0)
+        where = await asyncio.to_thread(
+            family.spawn,
+            ctl,
+            me.name,
+            str(body["name"]),
+            said(me, body.get("goal") or ""),
+            tasks,
+            agents,
+            *budget,
+        )
+        await family.start(ctl, where.name)
+        return {"name": where.name, "branch": f"swarm/{where.name}/main"}
+
+    @app.post("/api/runs/{name}/tell")
+    def tell_run(name: str, body: dict = Body(...), me: Principal = anyone):
+        text = said(me, body.get("text") or "").strip()[: cfg.limits.max_post_chars or None]
+        if not text:
+            raise SwarmError("say what to tell it")
+        family.tell(db, me.name, name, text)
+        return {"ok": True}
 
     @app.post("/api/fire")
     def fire(body: dict = Body(...), me: Principal = anyone):

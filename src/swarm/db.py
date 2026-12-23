@@ -110,6 +110,11 @@ CREATE TABLE IF NOT EXISTS verifications(
 -- commands), so a driver that starts after one died can end them (see proc.reap). `started` is the
 -- group leader's start time as `ps` gives it, to tell the group from a later one that reused its id.
 CREATE TABLE IF NOT EXISTS procs(pgid INTEGER PRIMARY KEY, started TEXT, owner TEXT);
+-- The runs this run started (family.py). usd: what the child may spend, out of this run's own cap;
+-- spent and finished are written by the child when it finishes; lost: it stopped without finishing.
+CREATE TABLE IF NOT EXISTS runs(
+  name TEXT PRIMARY KEY, dir TEXT, by TEXT, goal TEXT, usd REAL DEFAULT 0, created REAL,
+  finished REAL, spent REAL DEFAULT 0, lost INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS judgments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, judge TEXT, kind TEXT, target TEXT, label TEXT, detail TEXT);
 """
@@ -119,8 +124,8 @@ LOGS = ("events", "samples", "incidents", "org_changes", "verifications")
 # The schema this code writes. Bump it whenever SCHEMA or ADDED changes: code opening a database with a
 # higher number refuses it, and a database with a lower one is migrated on open. 1 = no version stored.
 # 4: agent hold state on the row, decision options in their own table, lessons keyed by their
-# normalised text, a submission's one re-gate on its row.
-SCHEMA_VERSION = 4
+# normalised text, a submission's one re-gate on its row. 5: the runs a run started.
+SCHEMA_VERSION = 5
 # How long a statement waits for another process's write lock before it fails with "database is locked".
 BUSY_SECONDS = 30
 # Columns added after the first release; a run started by an older version gets them on open.

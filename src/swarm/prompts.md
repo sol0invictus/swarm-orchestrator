@@ -77,6 +77,14 @@ You are continuing earlier work with a cleared memory. Read {{notes}} and `git l
 
 - You can add agents who report to you: `swarm hire <template> [--count <n>]`.{{hire_vote}} Templates: {{templates}}. The swarm is capped at {{max_agents}} agents.{{hire_cost}}
 
+## spawn
+
+- You can start a run of your own for a piece of work that needs its own team: `swarm spawn <name> --goal "<goal>" [--task "<title>"]... [--agents <template>=<n>]... [--minutes <m>] [--usd <x>]`. Templates: {{templates}}; at most {{max_agents}} agents. It starts from the merged work, works apart from this run, and you are told when it finishes and where its work is.{{spawn_budget}} Start one only for work this run's own agents cannot simply take as tasks.
+
+## runs
+
+- This run has related runs: {{kin}}. `swarm runs` lists them, and `swarm tell <run> "<text>"` leaves a message for that run's agents. A message from another run reaches you the same way.
+
 ## fire
 
 - You can retire {{fire_whom}}: `swarm fire <agent> "<why>"`. Its tasks are freed and its notes and branch stay. `swarm record` shows what each agent has delivered.

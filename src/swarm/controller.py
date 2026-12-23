@@ -14,7 +14,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import IO
 
-from . import board, mods, netproxy, org, protocols, redact, runend
+from . import board, family, mods, netproxy, org, protocols, redact, runend
 from .briefing import Briefing
 from .config import AgentSpec, Config
 from .db import DB
@@ -25,6 +25,7 @@ from .mergeq import MergeQueue, check_git, git
 from .metrics import scores
 from .proc import reap, terminate
 from .remote import Hosts
+from .runproc import Children
 from .turns import Runtime, Turns
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,7 @@ class Controller(Lifecycle, Briefing, Turns):
         self.growing = (
             threading.RLock()
         )  # one hire or scale at a time: the cap and the new names are read, then used
+        self.children = Children()  # the child runs this process drives (family.py)
         self.saving = threading.Lock()  # one checkpoint at a time: the operator's and the timer's
         self.driver: IO[str] | None = None  # the lock that says this process drives the run (lock.py)
         self.rate_hits = 0  # rate-limited turns in a row, across the swarm
@@ -233,6 +235,7 @@ class Controller(Lifecycle, Briefing, Turns):
             asyncio.create_task(self._supervise("hidden eval", self.mq.eval_loop)),
             asyncio.create_task(self._watch()),
         ]
+        family.resume(self)
         self.emit("run_start")
 
     async def _supervise(self, what: str, loop: Callable) -> None:
@@ -279,6 +282,7 @@ class Controller(Lifecycle, Briefing, Turns):
             await asyncio.to_thread(wait, set(self.inflight))
         if self.proxy:
             self.proxy.close()
+        await self.children.close()
         self.release()
 
     def release(self) -> None:
@@ -426,6 +430,7 @@ class Controller(Lifecycle, Briefing, Turns):
                 lambda: self.mq.evaluate(final=True),
                 self.sample,
                 lambda: runend.announce(self, reason),
+                lambda: family.report(self, reason),
                 lambda: self.emit("run_end", reason=reason),
             ):
                 try:

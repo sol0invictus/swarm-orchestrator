@@ -8,7 +8,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import board, change, mods, org, protocols
+from . import board, change, family, mods, org, protocols
 from .config import AgentSpec
 from .db import LOGS
 from .errors import SwarmError
@@ -316,7 +316,7 @@ class Lifecycle:
             and time.time() - float(self.db.meta("started_at")) >= lim.max_run_minutes * 60
         ):
             return "run time limit reached"
-        if lim.max_run_usd and self.db.totals()["usd"] >= lim.max_run_usd:
+        if lim.max_run_usd and self.db.totals()["usd"] + family.reserved(self.db) >= lim.max_run_usd:
             return "run cost limit reached"
         return next(
             (why for fn in mods.budget.each(self.cfg.mods, self.mod_failed) if (why := fn(self, row))), ""

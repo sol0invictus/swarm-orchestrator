@@ -4,7 +4,7 @@ import logging
 import time
 from collections import defaultdict
 
-from . import board, mods, org, prompts, protocols
+from . import board, family, mods, org, prompts, protocols
 from .config import AgentSpec
 from .turns import Offer
 
@@ -81,6 +81,18 @@ class Briefing:
                 "hire", hire_vote=" The swarm votes on it first." if mods.hire.about(o.hire).get("vote") else "",
                 templates=", ".join(cfg.templates), max_agents=o.max_agents, hire_cost=cost,
             )  # fmt: skip
+        s = cfg.spawn
+        if (
+            s.who
+            and int(self.db.meta("depth") or 0) < s.max_depth
+            and not mods.hire.get(s.who)(self, spec.name)
+        ):
+            budget = (
+                " Its cost comes out of this run's own limit: say --usd." if cfg.limits.max_run_usd else ""
+            )
+            rule("spawn", templates=", ".join(cfg.templates), max_agents=s.max_agents, spawn_budget=budget)
+        if related := family.kin(self.db):
+            rule("runs", kin=", ".join(f"{k.name} ({k.relation}, {k.state})" for k in related))
         if o.fire and mods.fire.get(o.fire)(self, spec.name):
             rule("fire", fire_whom=mods.fire.about(o.fire).get("whom", "some agents"))
         can_add = spec.can_create_tasks or bool(mine)

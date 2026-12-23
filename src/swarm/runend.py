@@ -10,7 +10,7 @@ it ends without the goal, the reason names the cause and goes to the operator as
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from . import board, mods, protocols
+from . import board, family, mods, protocols
 from .mergeq import PENDING
 
 WAKES = 3  # how often one agent is offered work it has not taken up, before the tasks count as stuck
@@ -19,7 +19,7 @@ GOALS = ("tasks_done", "verified", "quiescent")
 
 @dataclass(frozen=True)
 class Blocker:
-    """Something the run waits on. kind: turn | message | retry | vote | merge | mod (the swarm is
+    """Something the run waits on. kind: turn | message | retry | vote | merge | run | mod (the swarm is
     busy with it) or review | operator | failure (nothing moves until someone acts)."""
 
     kind: str
@@ -40,6 +40,9 @@ def pending(ctl) -> list[Blocker]:
         out.append(Blocker("merge", "merge queue", "a merge is in progress"))
     if ctl.mq.evaluating:
         out.append(Blocker("merge", "merge queue", "the eval is scoring the merged work"))
+    out += [
+        Blocker("run", name, f"run {name}, started from this one, is working") for name in family.working(ctl)
+    ]
     if protocols.pending(db):
         out.append(Blocker("vote", "agents", "a decision or a task auction is open"))
     if any(fn(ctl) for fn in mods.busy.each(ctl.cfg.mods, ctl.mod_failed)):

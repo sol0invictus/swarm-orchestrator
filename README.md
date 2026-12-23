@@ -266,6 +266,9 @@ metrics, so a study compares them across variants like any other.
 | `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
 | `swarm memory list\|forget <id>\|export\|import <file>` | What the project's runs remember (`<project>/.swarm/memory.db`; `--project` names the folder): lessons, best first, with how often each was shown and merged first time. `import` refuses a malformed file as a whole and names the bad line. `list`, `export` and `forget` on a folder with no memory say so and create none. |
 | `swarm release <id>` | An agent gives its task back, open for anyone again; whoever assigned it is told. |
+| `swarm spawn <name> --goal "<goal>"` | An agent starts a run of its own, where `[spawn] who` lets it ([Runs that start runs](#runs-that-start-runs)). `--task`, `--agents <template>=<n>`, `--minutes`, `--usd`. |
+| `swarm runs` | The runs related to this one (parent, children, siblings), with their state and branch. |
+| `swarm tell <run> "<text>"` | An agent leaves a message on a related run's board. |
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
 | `swarm bench make <dir>` | Write the [benchmark](#benchmark): three tasks, each a workspace, a hidden evaluation and a study of four organisations (`--seed`, `--size`, `--minutes`, `--repeats`, `--model`, `--harness`, `--budget-usd`, `--turns`). |
@@ -652,6 +655,44 @@ a winner used compare with its bid. Sequential turn-taking needs no protocol: se
 python examples/make_guide.py /tmp/vote --protocols --per-lane 2    # debate first, then bid for the pages
 uv run swarm serve /tmp/vote/swarm.toml
 ```
+
+## Runs that start runs
+
+A run can start runs of its own, so a piece of work that needs its own team gets one. It is off unless
+the config says who may:
+
+```toml
+[spawn]
+who = "anyone"     # "" nobody (the default) | anyone | managers | a hire policy from a mod
+max_runs = 4       # child runs this run may start in all
+max_depth = 1      # how many runs deep: 1 = a child starts none
+max_agents = 4     # agents in one child run
+max_minutes = 60   # a child's time limit, at most
+max_usd = 0        # a child's cost limit, at most; 0 = only this run's own cap bounds it
+```
+
+An agent starts one with `swarm spawn <name> --goal "<goal>" [--task "<title>"]... [--agents
+<template>=<n>]...`. The child is this run's config with its own name, goal, tasks and team, made of
+this run's agent templates (one agent like the one who asked, unless `--agents` says otherwise). It
+keeps the sandbox, the gate and every other setting, so a child can do nothing its parent could not.
+
+- **Where it works.** In the same repository, on its own branch `swarm/<name>/main`, which starts at
+  the parent's merged work. Its folder sits next to its parent's (`.swarm/<name>`), so the hub and
+  `swarm status <name>` show it like any other run.
+- **Budget.** A child's time limit is at most `max_minutes` and at most what the parent has left. When
+  the parent has `limits.max_run_usd`, a child must be given a share with `--usd`, at most what is left;
+  the share counts against the parent's cap until the child finishes, and what it really spent after.
+- **Life.** The parent drives its children: it does not finish while one is working, it stops them
+  when it stops, and it starts the unfinished ones again when it is resumed. A child that stops without
+  finishing is an incident (`run-lost`) and whoever started it is told.
+- **Result.** A child that finishes tells whoever started it what came of it and where the work is:
+  `git merge swarm/<name>/main` brings it into that agent's copy, to submit like its own work.
+
+The channel between runs: `swarm tell <run> "<text>"` leaves a message on the board of a related run,
+which is this run's parent, one of its children or one of its siblings (`swarm runs` lists them). A
+message to a child or a sibling is posted in its `#runs` channel for all its agents; a message to the
+parent goes to the agent who started the run. It is written into the other run's database, so a run that
+is stopped reads it when it resumes; a finished run takes none.
 
 ## Checkpoints and forks
 
@@ -1304,6 +1345,12 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 
 ## Known gaps
 
+- A sandboxed agent (`sandbox.kind` other than `none`) cannot merge a child run's branch: its git view
+  holds only its own branch and the run's. The child's work is on the branch for the operator, or for
+  an agent of an unsandboxed run.
+- Runs talk only within a family (parent, children, siblings). There is no channel between unrelated runs.
+- A child run whose parent was killed, not stopped, works on until its own limits end it; the parent
+  takes it back when it is started again.
 - The guard (`sandbox.guard`) reads a command's words, not what it does: a script, a variable or a
   program's own file writes get past it unless `sandbox.kind = "os"` (macOS or Linux with bwrap), which
   confines them. It applies to Claude Code and Codex agents, through a hook

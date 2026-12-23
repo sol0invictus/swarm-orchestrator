@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import mods, pricing, prompts
+from .family import Spawn
 from .schema import ConfigError, checked, make, unknown
 
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -85,16 +86,14 @@ class Org:
     """How the swarm is organised. Reporting lines come from `reports_to` on each [[agents]] entry;
     with none, the swarm is flat. These settings say what the reporting lines mean."""
 
-    assign: str = checked(
-        "reports", registry="assign"
-    )  # whom a manager may assign: reports | subtree | anyone
+    # whom a manager may assign: reports | subtree | anyone
+    assign: str = checked("reports", registry="assign")
     # open: agents take tasks themselves; assigned: an agent with a manager only gets assigned work;
     # auction: agents bid the turns they expect to need, and the earliest expected finish wins
     claim: str = checked("open", registry="claim")
     auction_seconds: float = 120  # an auction closes this long after its first bid, or when all have bid
-    comms: str = checked(
-        "open", registry="comms"
-    )  # open | team (boss, reports, peers) | chain (boss, reports)
+    # open | team (boss, reports, peers) | chain (boss, reports)
+    comms: str = checked("open", registry="comms")
     # Let `swarm record` act (metrics.score, 0 to 1): auctions discount bids by it and break ties with it,
     # reviewers with the best record are asked first, and the hire and fire policies "record" use it
     use_records: bool = False
@@ -295,7 +294,7 @@ DEFAULT_TRIPWIRES = [
 
 SECTIONS = {
     "run": Run, "merge": Merge, "eval": Eval, "org": Org, "decide": Decide, "sandbox": Sandbox, "notify": Notify,
-    "session": Session, "chaos": Chaos, "limits": Limits,
+    "session": Session, "chaos": Chaos, "limits": Limits, "spawn": Spawn,
 }  # fmt: skip
 LISTS = {"agents", "tasks", "waves", "tripwires", "decisions"}
 
@@ -312,6 +311,7 @@ class Config:
     session: Session
     chaos: Chaos
     limits: Limits
+    spawn: Spawn
     templates: dict[str, AgentSpec]
     lanes: dict[str, str]
     tasks: list[dict]
