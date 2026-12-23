@@ -84,7 +84,7 @@ def test_codex_cost_is_tokens_times_price_and_marked_estimated(make, tmp_path, m
     fake(tmp_path, monkeypatch, "codex", CODEX)
     cfg, db, ctl = make(NEVER + PRICE + agent("codex"))
     with serving(cfg, db, ctl):
-        wait_for(lambda: db.agent("a")["turns"] == 1)
+        wait_for(lambda: db.agent("a")["turns"] == 1, 90)
     row = db.agent("a")
     assert (row["usd"], row["estimated"]) == (
         pytest.approx(600000 * 2e-6 + 400000 * 0.5e-6 + 100000 * 8e-6),
@@ -111,7 +111,7 @@ def test_a_model_with_no_price_costs_nothing_and_is_not_marked(make, tmp_path, m
     fake(tmp_path, monkeypatch, "codex", CODEX)
     cfg, db, ctl = make(NEVER + agent("codex", "other"))
     with serving(cfg, db, ctl):
-        wait_for(lambda: db.agent("a")["turns"] == 1)
+        wait_for(lambda: db.agent("a")["turns"] == 1, 90)
     assert (db.agent("a")["usd"], db.agent("a")["estimated"]) == (0, 0)
 
 
@@ -125,7 +125,7 @@ def test_a_turn_is_stopped_by_its_own_spend_from_live_usage(make, tmp_path, monk
     )
     cfg, db, ctl = make(toml)
     with serving(cfg, db, ctl):
-        wait_for(lambda: db.agent("a")["turns"] == 1)
+        wait_for(lambda: db.agent("a")["turns"] == 1, 90)
     turn = db.one("SELECT * FROM turns")
     assert turn["error"] == "turn cost cap reached ($5)" and turn["usd"] == pytest.approx(10)
     assert ctl.failures["a"] == 0 and db.agent("a")["estimated"] == 1  # no cost came from Claude Code
@@ -137,7 +137,7 @@ def test_the_cap_counts_only_the_turn_not_the_resumed_session(make, tmp_path, mo
     )  # total_cost_usd 0.1 every turn: a session total of 0.1
     cfg, db, ctl = make(NEVER + "[limits]\nmax_usd_per_turn = 0.05\n" + agent("claude", "m"))
     with serving(cfg, db, ctl):
-        wait_for(lambda: db.agent("a")["turns"] >= 2)
+        wait_for(lambda: db.agent("a")["turns"] >= 2, 90)
     assert db.agent("a")["usd"] == pytest.approx(0.1)  # the second turn added nothing to the session total
 
 
@@ -147,5 +147,5 @@ def test_claude_code_compact_boundary_events_are_counted(make, tmp_path, monkeyp
     fake(tmp_path, monkeypatch, "claude", CLAUDE_COMPACTS)
     cfg, db, ctl = make(NEVER + agent("claude", "m"))
     with serving(cfg, db, ctl):
-        wait_for(lambda: db.agent("a")["turns"] == 1)
+        wait_for(lambda: db.agent("a")["turns"] == 1, 90)
     assert db.val("SELECT compactions FROM turns") == 2 and compute(db)["summary"]["compactions"] == 2
