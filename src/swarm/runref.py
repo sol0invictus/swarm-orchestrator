@@ -25,3 +25,39 @@ def as_key(ref: str) -> str:
 
     found = data_dir(ref)
     return key_of(found) if found else ref
+
+
+def local(ref: str) -> Path:
+    """The data directory of the run `ref` names (name, project/name or key), found in the project folders
+    the hub remembers. Nothing is started and no server is asked: reading a run works offline."""
+    import json
+    import os
+    import sqlite3
+
+    from .hub import key_of
+
+    home = Path(os.environ.get("SWARM_HOME", Path.home() / ".swarm"))
+    file = home / "hub.json"
+    folders = json.loads(file.read_text()).get("projects", []) if file.exists() else []
+    runs: list[tuple[str, Path, str]] = []  # (project/name, data dir, name)
+    for folder in map(Path, folders):
+        root = folder / ".swarm"
+        dirs = [db.parent for db in root.glob("*/swarm.db")] + [
+            db.parent for db in root.glob("studies/*/*/swarm.db")
+        ]
+        for d in dirs:
+            try:
+                con = sqlite3.connect((d / "swarm.db").as_uri() + "?mode=ro", uri=True)
+                try:
+                    name = dict(con.execute("SELECT key, value FROM meta")).get("run_name", d.name)
+                finally:
+                    con.close()
+            except sqlite3.Error:
+                continue
+            runs.append((f"{folder.name}/{name}", d, name))
+    hits = [d for full, d, name in runs if ref in (key_of(d), name, full)]
+    if len(hits) != 1:
+        names = ", ".join(sorted(full for full, _, _ in runs)) or "none yet"
+        problem = f"several runs are called {ref}: say project/name" if hits else f"no run is called {ref}"
+        raise ValueError(f"{problem}. Runs: {names}")
+    return hits[0]

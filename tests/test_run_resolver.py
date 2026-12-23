@@ -1,6 +1,5 @@
-import time
-
 import pytest
+from conftest import wait_for
 from test_mcp import hub_home  # noqa: F401  (a private hub for the test)
 
 from swarm import cli
@@ -17,10 +16,7 @@ def finished(tmp_path, hub_home):  # noqa: F811
         '[[agents]]\nname = "w"\nharness = "command"\ncommand = "cat > /dev/null"\n'
     )
     key = m.start_run(str(project), name="draft")["key"]
-    deadline = time.time() + 60
-    while next(r for p in m.projects() for r in p["runs"])["state"] != "finished":
-        assert time.time() < deadline, "the run did not finish"
-        time.sleep(0.2)
+    wait_for(lambda: next(r for p in m.projects() for r in p["runs"])["state"] == "finished")
     return project, key
 
 
@@ -52,3 +48,15 @@ def test_a_missing_path_is_one_line_too(finished, monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as e:
         swarm(monkeypatch, "status", str(tmp_path / "gone" / "swarm.toml"))
     assert str(e.value).startswith("swarm: no run is called ") and "Runs: essays/draft" in str(e.value)
+
+
+def test_reading_a_run_by_name_needs_no_hub_and_starts_none(finished, monkeypatch, capsys):
+    started = []
+    monkeypatch.setattr(m, "hub", lambda: started.append(1))
+    monkeypatch.setattr(m, "_answers", lambda *a, **k: False)  # nothing answers: there is no hub
+    for ref in ("draft", "essays/draft"):
+        swarm(monkeypatch, "status", ref)
+        assert capsys.readouterr().out.startswith("draft: finished"), ref
+    with pytest.raises(SystemExit):
+        swarm(monkeypatch, "status", "typo")
+    assert started == []

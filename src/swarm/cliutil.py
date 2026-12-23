@@ -66,13 +66,13 @@ def _load(a):
 
 def open_run(target: str):
     """A run's database, given anything that names a run (see runref)."""
-    from . import mcp_server, runref
+    from . import runref
     from .db import DB
 
     found = runref.data_dir(target)
     if not found:
         try:
-            found = Path(mcp_server.find(target)[2]["path"])
+            found = runref.local(target)
         except ValueError as e:
             sys.exit(f"swarm: {e}")
     return DB(found / "swarm.db"), found
