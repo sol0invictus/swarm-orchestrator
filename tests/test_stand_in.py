@@ -49,6 +49,7 @@ def test_a_hired_agent_never_takes_the_stand_in_name(make, tmp_path, monkeypatch
     assert db.one("SELECT agent FROM submissions WHERE plant=1")["agent"] == "w4"
     monkeypatch.setattr(ctl, "_launch", lambda *a: None)  # no event loop here
     assert ctl.scale("w", 2) == ["w5", "w6"]  # w4 is reserved
+    assert ctl.scale("w", 1) == ["w7"]  # and no live agent is named twice
     commit(cfg, "w1", "b.txt", "y\n")
     ctl.mq.submit("w1", "add b")
     assert {r["agent"] for r in db.q("SELECT agent FROM submissions WHERE plant=1")} == {

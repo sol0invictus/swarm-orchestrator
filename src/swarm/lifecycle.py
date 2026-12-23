@@ -262,7 +262,8 @@ class Lifecycle:
         if template not in self.cfg.templates:
             raise SwarmError(f"no agent template {template!r}")
         have = self.db.val("SELECT COUNT(*) FROM agents WHERE template=?", template)
-        taken, added = set(stand_ins(self.db).values()), []
+        taken = set(stand_ins(self.db).values()) | {r["name"] for r in self.db.q("SELECT name FROM agents")}
+        added: list[AgentSpec] = []
         while len(added) < count:
             have += 1
             added += [e for e in self.cfg.expand(template, have, 1) if e.name not in taken]
