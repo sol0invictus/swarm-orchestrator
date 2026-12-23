@@ -1,4 +1,4 @@
-"""Run agent turns and the merge gate's commands in containers instead of on this machine.
+"""Run agent turns and the merge gate's commands in containers, or confined by the OS, instead of loose on this machine.
 
 Each turn is one `docker run --rm`: the container sees the agent's own worktree, the repository's git
 directory (a worktree cannot commit without it), the agent's notes and a home folder of its own, all at
@@ -6,11 +6,13 @@ the same paths as on this machine, and nothing else. Other agents' worktrees, yo
 run's database are not there."""
 
 import os
+import platform
+import shutil
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from . import mods
+from . import guard, mods
 from .config import Config
 
 # The git identity inside a container, where this machine's git config does not exist.
@@ -19,11 +21,25 @@ IDENTITY = ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_CO
 
 mods.sandbox("none")(None)
 mods.sandbox("ssh")(None)  # turns run through remote.py; the gate and the eval stay on this machine
+OS_TOOL = {"Darwin": "sandbox-exec", "Linux": "bwrap"}
+
+
+def unavailable(kind: str) -> str:
+    """Why this kind of sandbox cannot be used on this machine, or ''."""
+    if kind != "os":
+        return ""
+    tool = OS_TOOL.get(platform.system())
+    if not tool:
+        return f'[sandbox] kind = "os" works on macOS (sandbox-exec) and Linux (bwrap), not on {platform.system()}'
+    return "" if shutil.which(tool) else f'[sandbox] kind = "os" needs `{tool}`, which is not installed'
 
 
 def on(cfg: Config) -> bool:
     """Commands run in containers."""
-    return cfg.sandbox.kind not in ("none", "ssh")
+    return cfg.sandbox.kind not in (
+        "none",
+        "ssh",
+    )  # `os` is on: homes, the notes and the gate are as in a container
 
 
 def remote(cfg: Config) -> bool:
@@ -32,6 +48,8 @@ def remote(cfg: Config) -> bool:
 
 def url(cfg: Config, here: str) -> str:
     """The controller's address as a container sees it."""
+    if cfg.sandbox.kind == "os":
+        return here  # the same machine
     parts = urlsplit(here)
     return urlunsplit(parts._replace(netloc=f"{cfg.sandbox.host}:{parts.port}"))
 
@@ -69,3 +87,57 @@ def docker(
     if sb.memory:
         a += ["--memory", sb.memory]
     return [*a, *sb.args, sb.image, *argv], {**os.environ, **secrets}
+
+
+def _real(path: Path | str) -> str:
+    return os.path.realpath(str(path).split(":")[0])
+
+
+def _quoted(path: str) -> str:
+    return '(subpath "' + path.replace("\\", "\\\\").replace('"', '\\"') + '")'
+
+
+def profile(data_dir: Path, rw: list[str], ro: list[str]) -> str:
+    """A macOS sandbox profile: everything may be read; writes only to `rw`, the scratch folders and
+    the terminal; and nothing under the run's data folder is read or written except `rw` and `ro`.
+    Later rules win, so the data folder is shut after scratch space (a test or a temp dir may sit inside
+    one) and opened again for the agent's own folders."""
+    scratch = " ".join(_quoted(_real(p)) for p in guard.scratch())
+    own = " ".join(_quoted(p) for p in rw)
+    return "\n".join([
+        "(version 1)", "(allow default)", "(deny file-write*)",
+        f'(allow file-write* {scratch} (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper")'
+        + ' (regex #"^/dev/(fd/[0-9]+|ttys[0-9]+)$"))',
+        f"(deny file-read* file-write* {_quoted(_real(data_dir))})",
+        f"(allow file-read* file-write* {own})" if own else "",
+        f"(allow file-read* {' '.join(_quoted(p) for p in ro)})" if ro else "",
+    ])  # fmt: skip
+
+
+def bwrap_args(data_dir: Path, rw: list[str], ro: list[str]) -> list[str]:
+    """The same confinement for bubblewrap: the disk read-only, scratch and own folders writable, the data folder hidden."""
+    a = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]
+    for p in (_real(p) for p in guard.scratch()):
+        a += ["--bind", p, p] if os.path.isdir(p) else []
+    a += ["--tmpfs", _real(data_dir)]
+    for p in rw:
+        a += ["--bind", p, p]
+    for p in ro:
+        a += ["--ro-bind", p, p]
+    return a
+
+
+@mods.sandbox("os")
+def confined(
+    cfg: Config, label: str, argv: list[str], workdir: Path, mounts: list[Path | str],
+    env: dict[str, str], secrets: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str]]:  # fmt: skip
+    """Run on this machine, with the OS stopping writes outside the folders in `mounts` (and scratch
+    space) and reads of the run's data folder outside them. The environment is this process's, with `env` over it."""
+    asked = [str(m) for m in cfg.sandbox.mounts]
+    rw = [_real(m) for m in [workdir, *mounts, *(m for m in asked if not m.endswith(":ro"))]]
+    ro = [_real(m) for m in asked if m.endswith(":ro")]
+    full = {**os.environ, **env, **(secrets or {})}
+    if platform.system() == "Darwin":
+        return ["sandbox-exec", "-p", profile(cfg.data_dir, rw, ro), *argv], full
+    return [*bwrap_args(cfg.data_dir, rw, ro), "--chdir", str(workdir), *argv], full

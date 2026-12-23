@@ -438,6 +438,10 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.recall, built["session"].recall, "[session] ")
     if built["sandbox"].kind == "ssh" and not built["sandbox"].hosts:
         raise ConfigError('[sandbox] kind = "ssh" needs hosts')
+    from .sandbox import unavailable  # sandbox.py needs this module
+
+    if why := unavailable(built["sandbox"].kind):
+        raise ConfigError(why)
     for rule in built["sandbox"].guard_rules:
         choice(mods.guard, rule)
     for check in built["merge"].checks:
