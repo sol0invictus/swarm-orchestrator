@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS judgments(
 # Columns added after the first release; a run started by an older version gets them on open.
 ADDED = [
     "agents ADD COLUMN boss TEXT DEFAULT ''",
+    "agents ADD COLUMN also TEXT DEFAULT ''",  # dotted-line managers, comma separated
     "tasks ADD COLUMN assigned_by TEXT DEFAULT ''",
     "tasks ADD COLUMN result TEXT DEFAULT ''",
     "verifications ADD COLUMN cmd TEXT DEFAULT ''",  # a run of the verifier's command is evidence, not a verdict

@@ -134,3 +134,5 @@ def _reorganize(ctl: Controller, old: dict, new: dict) -> None:
         boss = ctl.manager_for(cfg.templates[row["template"]]) if row["template"] in cfg.templates else ""
         db.x("UPDATE agents SET boss=? WHERE name=?", boss, row["name"])
         ctl._org_change(row["name"], boss, "fork")
+    db.x("UPDATE agents SET also=''")
+    ctl.link_dotted([r["name"] for r in rows])
