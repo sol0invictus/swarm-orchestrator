@@ -119,8 +119,8 @@ the lock only reads, so the hub listing runs never makes a starting `swarm serve
 Claude Code, Codex or any other MCP client, as well as from the dashboard. Register it once per client:
 
 ```bash
-claude mcp add --scope user swarm -- /path/to/agent-swarm/.venv/bin/swarm mcp
-codex mcp add swarm -- /path/to/agent-swarm/.venv/bin/swarm mcp
+claude mcp add --scope user agent-swarm -- /path/to/agent-swarm/.venv/bin/swarm mcp
+codex mcp add agent-swarm -- /path/to/agent-swarm/.venv/bin/swarm mcp
 ```
 
 Then ask in plain words: "start a swarm on ~/work/guide", "how is the guide run doing", "what are the
@@ -155,7 +155,7 @@ The package ships a skill for both clients that teaches them the workflow: writi
 before agents start spending, and what to bring to you. Install it with:
 
 ```bash
-swarm install-skill          # copies it to ~/.claude/skills/swarm (/swarm) and ~/.codex/skills/swarm ($swarm)
+swarm install-skill    # to ~/.claude/skills/agent-swarm (/agent-swarm) and ~/.codex/skills/agent-swarm
 ```
 
 It installs for each client whose folder exists in your home directory, replaces an earlier install,
@@ -163,6 +163,10 @@ and prints the two commands above that register the MCP server; it does not regi
 `--link` links to the installed package instead of copying, so a checkout's edits show at once, and
 `--dir <folder>` names a skills folder of your own. After upgrading agent-swarm, run it again (a link
 needs no rerun).
+
+The skill and the server are called `agent-swarm` in a client, not `swarm`, so they cannot be mistaken
+for a client's own feature of that name. If you installed them as `swarm` before, remove that skill
+folder and that server registration, then install and register again.
 
 ## Organizations
 

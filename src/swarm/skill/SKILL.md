@@ -1,19 +1,19 @@
 ---
-name: swarm
+name: agent-swarm
 description: Start, watch and steer agent-swarm runs - teams of Claude Code and Codex agents working on one project with a message board, task list and merge queue. Use when the user wants to start a swarm on a folder, asks how a swarm run is going or what its agents are stuck on, or wants to message the agents, add tasks, approve work, stop, resume or fork a run.
 ---
 
 # Swarm
 
 agent-swarm runs a team of headless Claude Code and Codex agents on one piece of work whose results are
-files: code, documents, data, research. You are the operator's hands. The `swarm` MCP server gives you
+files: code, documents, data, research. You are the operator's hands. The `agent-swarm` MCP server gives you
 the same controls the dashboard has; a run is named by its name, by `project/name`, or by its key.
 
-If the `swarm` tools are missing, the MCP server is not registered. Say so and give the user the one
+If the `agent-swarm` tools are missing, the MCP server is not registered. Say so and give the user the one
 command for their client; do not register it yourself:
 
-- Claude Code: `claude mcp add --scope user swarm -- <path to swarm> mcp`
-- Codex: `codex mcp add swarm -- <path to swarm> mcp`
+- Claude Code: `claude mcp add --scope user agent-swarm -- <path to swarm> mcp`
+- Codex: `codex mcp add agent-swarm -- <path to swarm> mcp`
 
 `swarm install-skill` prints both with the path filled in.
 

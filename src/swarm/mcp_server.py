@@ -595,6 +595,6 @@ def server():
             self.sync(runs=True)
             return await super().call_tool(name, arguments, context)
 
-    app = Server("swarm", instructions=INSTRUCTIONS, log_level="WARNING")
+    app = Server("agent-swarm", instructions=INSTRUCTIONS, log_level="WARNING")
     app.sync()
     return app

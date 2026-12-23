@@ -31,12 +31,12 @@ def test_install_skill_copies_or_links_the_skill_and_replaces_only_a_skill(tmp_p
     skills = tmp_path / "skills"
     for _ in range(2):  # a second install replaces the first
         done = swarm("install-skill", "--dir", skills)
-        assert done.returncode == 0 and "claude mcp add" in done.stdout
-        assert (skills / "swarm" / "SKILL.md").read_text().startswith("---\nname: swarm")
-        assert (skills / "swarm" / "swarm.toml").is_file() and not (skills / "swarm").is_symlink()
+        assert done.returncode == 0 and "claude mcp add --scope user agent-swarm -- " in done.stdout
+        assert (skills / "agent-swarm" / "SKILL.md").read_text().startswith("---\nname: agent-swarm")
+        assert (skills / "agent-swarm" / "swarm.toml").is_file() and not (skills / "agent-swarm").is_symlink()
     assert swarm("install-skill", "--link", "--dir", skills).returncode == 0
-    assert (skills / "swarm").is_symlink() and (skills / "swarm" / "SKILL.md").is_file()
-    other = tmp_path / "other" / "swarm"
+    assert (skills / "agent-swarm").is_symlink() and (skills / "agent-swarm" / "SKILL.md").is_file()
+    other = tmp_path / "other" / "agent-swarm"
     other.mkdir(parents=True)
     (other / "notes.txt").write_text("mine\n")
     refused = swarm("install-skill", "--dir", other.parent)

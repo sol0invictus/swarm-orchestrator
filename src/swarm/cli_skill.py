@@ -7,6 +7,7 @@ from pathlib import Path
 from .errors import SwarmError
 
 SKILL = Path(__file__).parent / "skill"  # SKILL.md and the config it starts from, shipped in the package
+NAME = "agent-swarm"  # what the skill and the MCP server are called in a client: not a bare "swarm"
 CLIENTS = {"Claude Code": ".claude", "Codex": ".codex"}  # each client's folder in the home directory
 
 
@@ -19,8 +20,8 @@ def add(sub) -> None:
 
 
 def install(folder: Path, link: bool) -> Path:
-    """The skill as `folder`/swarm, replacing an earlier install of it and nothing else."""
-    target = folder / "swarm"
+    """The skill as `folder`/agent-swarm, replacing an earlier install of it and nothing else."""
+    target = folder / NAME
     if target.is_symlink():
         target.unlink()
     elif target.exists():
@@ -43,6 +44,6 @@ def run(a) -> None:
     swarm = Path(sys.executable).parent / "swarm"
     print(
         "The skill uses the swarm MCP server. If it is not registered yet, register it once:\n"
-        f"  claude mcp add --scope user swarm -- {swarm} mcp\n"
-        f"  codex mcp add swarm -- {swarm} mcp"
+        f"  claude mcp add --scope user {NAME} -- {swarm} mcp\n"
+        f"  codex mcp add {NAME} -- {swarm} mcp"
     )
