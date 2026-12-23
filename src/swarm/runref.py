@@ -34,18 +34,14 @@ def local(ref: str) -> Path:
     import os
     import sqlite3
 
-    from .hub import key_of
+    from .hub import key_of, run_dirs
 
     home = Path(os.environ.get("SWARM_HOME", Path.home() / ".swarm"))
     file = home / "hub.json"
     folders = json.loads(file.read_text()).get("projects", []) if file.exists() else []
     runs: list[tuple[str, Path, str]] = []  # (project/name, data dir, name)
     for folder in map(Path, folders):
-        root = folder / ".swarm"
-        dirs = [db.parent for db in root.glob("*/swarm.db")] + [
-            db.parent for db in root.glob("studies/*/*/swarm.db")
-        ]
-        for d in dirs:
+        for d, _ in run_dirs(folder):
             try:
                 con = sqlite3.connect((d / "swarm.db").as_uri() + "?mode=ro", uri=True)
                 try:

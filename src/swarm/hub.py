@@ -79,6 +79,14 @@ def _summary(data_dir: Path) -> dict:
         con.close()
 
 
+def run_dirs(folder: Path) -> list[tuple[Path, str]]:
+    """(data dir, study name or '') for every run in the project."""
+    root = folder / ".swarm"
+    found = [(db.parent, "") for db in root.glob("*/swarm.db")]
+    found += [(db.parent, db.parent.parent.name) for db in root.glob("studies/*/*/swarm.db")]
+    return found
+
+
 class Hub:
     def __init__(self, home: Path, url: str):
         self.file, self.url = home / "hub.json", url
@@ -123,13 +131,6 @@ class Hub:
             if key_of(Path(f)) == project:
                 return Path(f)
         raise ValueError("no such project")
-
-    def _run_dirs(self, folder: Path) -> list[tuple[Path, str]]:
-        """(data dir, study name or '') for every run in the project."""
-        root = folder / ".swarm"
-        found = [(db.parent, "") for db in root.glob("*/swarm.db")]
-        found += [(db.parent, db.parent.parent.name) for db in root.glob("studies/*/*/swarm.db")]
-        return found
 
     def _run(self, data_dir: Path, study: str) -> dict | None:
         key = key_of(data_dir)
@@ -180,7 +181,7 @@ class Hub:
                         "file": file.name, "name": raw.get("run", {}).get("name", "swarm"),
                         "agents": sum(a.get("count", 1) for a in raw["agents"]),
                     })  # fmt: skip
-            runs = [r for d, s in self._run_dirs(folder) if (r := self._run(d, s))]
+            runs = [r for d, s in run_dirs(folder) if (r := self._run(d, s))]
             runs.sort(key=lambda r: -r["started_at"])
             out.append({
                 "id": key_of(folder), "name": folder.name, "path": str(folder), "missing": not folder.is_dir(),
@@ -200,7 +201,7 @@ class Hub:
 
     def _find(self, key: str) -> Path | None:
         for f in self.folders:
-            for data_dir, _ in self._run_dirs(Path(f)):
+            for data_dir, _ in run_dirs(Path(f)):
                 if key_of(data_dir) == key:
                     return data_dir
         return None
