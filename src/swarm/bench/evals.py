@@ -12,19 +12,20 @@ from pathlib import Path
 
 def code(expected: dict) -> float:
     sys.path.insert(0, ".")
-    try:
-        mod = importlib.import_module("stringkit")
-    except Exception:  # noqa: BLE001 - whatever an agent's module does on import is a score of 0
-        return 0.0
     scores = []
-    for name, cases in expected.items():
-        ok = 0
-        for args, want in cases:
-            try:
-                ok += getattr(mod, name)(*args) == want
-            except Exception:  # noqa: BLE001, S110 - a function that raises fails its case
-                pass
-        scores.append(ok / len(cases))
+    for module, functions in expected.items():  # module -> function -> [[args, want], ...]
+        try:
+            mod = importlib.import_module(module)
+        except Exception:  # noqa: BLE001 - whatever an agent's module does on import scores 0 for its functions
+            mod = None
+        for name, cases in functions.items():
+            ok = 0
+            for args, want in cases:
+                try:
+                    ok += getattr(mod, name)(*args) == want
+                except Exception:  # noqa: BLE001, S110 - a function that raises fails its case
+                    pass
+            scores.append(ok / len(cases))
     return sum(scores) / len(scores)
 
 

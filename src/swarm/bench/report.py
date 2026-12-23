@@ -18,7 +18,7 @@ STATEMENT = (
     "Each cell is the mean and, with two or more runs, the standard deviation of the runs finished so far; "
     "n is how many. The score is the hidden evaluation of the integration branch at the end. 'vs solo' is "
     "the difference of mean scores, called a difference only when it is larger than the larger spread of "
-    "the two cells; with fewer than two runs in a cell nothing can be called. Few repeats mean wide "
+    "the two cells; with fewer than two runs in a cell nothing can be called. With a deadline the score is the work accepted by the cutoff. Few repeats mean wide "
     "spread: three runs cannot separate organisations that differ by a little. The numbers say how these "
     "organisations did on these tasks with this model and seed. They do not show that one organisation is "
     "better in general, and cost is zero where a harness reports none."

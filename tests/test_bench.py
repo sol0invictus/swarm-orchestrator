@@ -1,6 +1,7 @@
 """The benchmark: deterministic tasks, hidden evaluations that score 0 and 1, equal budgets, a report."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -41,12 +42,66 @@ def bench(tmp_path):
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_generation_is_deterministic_and_has_enough_parts(name):
+def test_generation_is_deterministic_and_scales_with_size(name):
     a, b, c = generate(name, 3), generate(name, 3), generate(name, 4)
     assert (a.files, a.parts, a.expected, a.reference) == (b.files, b.parts, b.expected, b.reference)
     assert a.expected != c.expected
-    assert len(a.parts) == 12
+    for size in (1, 2):
+        parts = generate(name, 3, size).parts
+        assert len(parts) == 12 * size
+        assert all(d <= len(parts) for p in parts for d in p["deps"])
     assert 2 <= sum(1 for p in a.parts if p["deps"]) <= 4  # a few parts wait for others
+    assert len(generate(name, 3, 2).files) > len(a.files)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_part_writes_a_file_no_other_part_writes(name):
+    task = generate(name, 5, 2)
+    paths = [p["title"].removeprefix("Write ") for p in task.parts]
+    assert len(set(paths)) == len(paths) and set(paths) <= set(task.reference)
+
+
+def test_code_modules_differ_and_start_as_stubs():
+    task = generate("code", 5, 2)
+    modules = {path: text for path, text in task.reference.items() if "from kit import" not in text}
+    assert len(modules) == 22 and len(set(modules.values())) == 22
+    stubs = [
+        text for path, text in task.files.items() if path.startswith("kit/") and path != "kit/__init__.py"
+    ]
+    assert len(stubs) == 24 and all("NotImplementedError" in text for text in stubs)
+    assert "tests/test_kit.py" in task.files and "tests/__init__.py" in task.files
+
+
+def test_document_current_facts_beat_superseded_ones(bench, tmp_path):
+    home = bench / "document"
+    solved = tmp_path / "solved"
+    shutil.copytree(home / "reference", solved)
+    slug = min(p.name for p in (home / "repo" / "notes").iterdir())
+    logs = sorted((home / "repo" / "notes" / slug).glob("*.md"))
+    assert len(logs) == 6 and all(len(p.read_text().split()) > 200 for p in logs)
+    counts: dict[str, int] = {}
+    for log in logs:
+        for n in re.findall(r"(\d+) units per hour", log.read_text()):
+            counts[n] = counts.get(n, 0) + 1
+    old = next(
+        n for n, c in counts.items() if c == 2
+    )  # the earlier rating, stated twice before the re-rating
+    page = solved / "guide" / f"{slug}.md"
+    page.write_text(page.read_text() + f"It was once rated at {old}.\n")
+    assert _score(home, solved) < 1
+
+
+def test_data_regions_each_have_their_own_quirks(bench):
+    raw = bench / "data" / "repo" / "raw"
+    notes = {p.name: p.read_text().split("\n", 2)[2] for p in raw.glob("*.md")}
+    assert len(notes) == 10
+    pairs = [(a, b) for a in notes for b in notes if a < b]
+    assert sum(notes[a] != notes[b] for a, b in pairs) >= len(pairs) / 2
+    text = " ".join(notes.values())
+    assert all(word in text for word in ("dozens", "single items", "VOID", "cents", "dollars"))
+    assert len({csv.read_text().splitlines()[0] for csv in raw.glob("*.csv")}) > 3
+    assert all(40 <= len(csv.read_text().splitlines()) <= 61 for csv in raw.glob("*.csv"))
+    assert "dozens" not in (bench / "data" / "repo" / "FORMAT.md").read_text()
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -90,6 +145,23 @@ def test_every_organisation_has_the_same_total_budget_and_loads(bench):
     assert quiet["run.board"] is False and flat.get("run.board", True)
 
 
+def test_deadline_is_in_the_config_and_loads(tmp_path):
+    make(tmp_path / "d", minutes=12, size=2)
+    cfg = load(tmp_path / "d" / "code" / "swarm.toml", {"run.port": free_port()})
+    assert (cfg.limits.max_run_minutes, cfg.limits.warn_minutes, cfg.limits.turn_timeout_minutes) == (
+        12,
+        2,
+        4,
+    )
+    assert len((tmp_path / "d" / "code" / "tasks.jsonl").read_text().splitlines()) == 24
+    assert (
+        '"limits.max_turns" = 24' in (tmp_path / "d" / "code" / "study.toml").read_text()
+    )  # 96 over 4 agents
+    make(tmp_path / "n")
+    none = load(tmp_path / "n" / "code" / "swarm.toml", {"run.port": free_port()})
+    assert none.limits.max_run_minutes == 0 and none.limits.turn_timeout_minutes == 30
+
+
 def test_study_per_task_has_the_four_organisations_and_repeats(bench):
     for name in NAMES:
         study = load_study(bench / name / "study.toml")
@@ -99,8 +171,8 @@ def test_study_per_task_has_the_four_organisations_and_repeats(bench):
 SOLVE = """
 cat > /dev/null
 test -f done.flag && exit 0
-cp {ref}/stringkit.py stringkit.py && touch done.flag
-git add stringkit.py && git commit -qm all && swarm submit "all functions"
+cp -r {ref}/kit/. kit/ && touch done.flag
+git add kit && git commit -qm all && swarm submit "all functions"
 for i in $(seq 1 12); do swarm claim $i && swarm done $i --result ok; done
 """
 

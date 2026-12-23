@@ -263,7 +263,7 @@ metrics, so a study compares them across variants like any other.
 | `swarm memory list\|forget <id>\|export\|import <file>` | What the project's runs remember (`<project>/.swarm/memory.db`; `--project` names the folder): lessons, best first, with how often each was shown and merged first time. |
 | `swarm study run <study>` | Run every variant and repeat of a study, then compare them. |
 | `swarm study report <study>` | Rebuild the comparison from finished runs. |
-| `swarm bench make <dir>` | Write the [benchmark](#benchmark): three tasks, each a workspace, a hidden evaluation and a study of four organisations (`--seed`, `--repeats`, `--model`, `--harness`, `--budget-usd`, `--turns`). |
+| `swarm bench make <dir>` | Write the [benchmark](#benchmark): three tasks, each a workspace, a hidden evaluation and a study of four organisations (`--seed`, `--size`, `--minutes`, `--repeats`, `--model`, `--harness`, `--budget-usd`, `--turns`). |
 | `swarm bench report <dir>` | Compare the finished runs of the benchmark's studies: `report.html` and `summary.json` in `<dir>`. |
 | `swarm judge <run>` | Label a finished run with an LLM judge (failure modes, or approaches). |
 | `swarm command <run> [name] [args]` | Runs a command a mod gives the operator (`@mods.command(..., operator=True)`) in a run that is being served; without a name it lists the run's mod commands. The same commands are in the API (`/api/commands`) and the MCP tools `operator_commands` and `run_command`. |
@@ -868,21 +868,31 @@ runs are skipped. See `examples/study.toml` for more variants.
 
 ## Benchmark
 
-Does a swarm beat one agent, and which organisation wins? `swarm bench make <dir>` writes three tasks
-of different kinds, each with about 12 parts, a few of which wait for others. The same `--seed` gives
-the same tasks.
+Does a swarm beat one agent, and which organisation wins? `swarm bench make <dir>` writes three tasks of
+different kinds, each with `12 * size` parts. On the earlier small tasks one agent matched every
+organisation at a quarter of the cost, which is why a part is now a whole file or folder of its own, so
+parallel agents never edit the same file, and why a run can have a deadline. The same `--seed` and `--size`
+give the same tasks.
 
-| Task | Workspace | Hidden score (0 to 1) |
+| Task | Workspace (size 1) | Hidden score (0 to 1) |
 |---|---|---|
-| `code` | `stringkit.py`, stubs of 12 functions (two use others) | share of seeded test cases that pass |
-| `document` | `notes/`, ten field notes with facts and a rumour not to repeat | 60% required facts present, 20% no invented numbers, 20% structure (headings, index links, a totals page computed from three sections) |
-| `data` | `raw/`, ten messy CSV files and `FORMAT.md` | share of the 12 outputs (ten cleaned files, `summary.json`, `products.csv`) that equal the known answers |
+| `code` | package `kit/`: 10 modules of 8 functions each, and 2 modules that import and combine functions of two earlier ones. Each function's parameters (separator, ellipsis, indent, case rules, ...) are fixed by its docstring and differ per module. Agents write their own tests in `tests/test_<module>.py` | mean over all functions of the share of seeded cases that pass |
+| `document` | `notes/<installation>/`: 6 dated logs of about 250 words for each of 10 installations. A capacity is re-rated in a later log (the latest wins), the keeper changes once, and one log holds a rumour. Pages: 10 installations, a totals page, an index | 60% required current facts present, 20% no numbers outside the allowed ones (a superseded capacity or the rumour costs score), 20% structure (headings, index links) |
+| `data` | `raw/`: 10 CSV files of 40 to 60 rows, each with its own quirks (date format, header names, column order, cents or dollars, `$` and thousands separators, dozens or single units, VOID rows, repeated rows) described only in `raw/<region>.md`, plus `FORMAT.md` for the output | share of the 12 outputs (10 cleaned files, `summary.json`, `products.csv`) that equal the known answers |
+
+`--size N` multiplies the parts: `12 * N` per task (the last two of each task wait for others), with more
+files and more to read, so a team has more separable work than one agent finishes by a deadline.
+`--minutes M` sets `[limits] max_run_minutes = M` in every run, with `warn_minutes = 2` (when M is over 4)
+and `turn_timeout_minutes` at most a third of M so no turn runs far past the cutoff. When a run ends, for
+this or any reason, the hidden evaluation runs once more, so the score is the work merged by the cutoff.
+The default is no deadline.
 
 Under `<dir>/<task>/` you get `repo/` (what agents see), `eval/` (the hidden evaluation and its answers),
 `reference/` (a full solution; both outside the repo, never mentioned to agents), `tasks.jsonl`,
 `swarm.toml` and `study.toml`. The evaluation is the config's `[eval] command`, so every run records
-its score over time. The study compares four organisations on the same total: `--turns` turns and
-`--budget-usd` dollars, split evenly over the agents (`--repeats` runs each, one model).
+its score over time. The study compares four organisations on the same total: `--turns` turns (default
+`48 * size`) and `--budget-usd` dollars, split evenly over the agents (`--repeats` runs each, one model).
+Solo gets the same total and the same evaluation.
 
 | Organisation | Agents |
 |---|---|
@@ -892,7 +902,7 @@ its score over time. The study compares four organisations on the same total: `-
 | `flat-no-board` | as `flat`, with the message board off |
 
 ```bash
-uv run swarm bench make /tmp/bench --repeats 3 --model sonnet --budget-usd 8
+uv run swarm bench make /tmp/bench --size 2 --minutes 30 --repeats 3 --model sonnet --budget-usd 8
 uv run swarm study run /tmp/bench/code/study.toml     # then document, data
 uv run swarm bench report /tmp/bench                  # report.html and summary.json
 ```

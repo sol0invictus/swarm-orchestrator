@@ -105,7 +105,13 @@ def main() -> None:
     p.add_argument("--model", default="sonnet")
     p.add_argument("--harness", default="claude", choices=["claude", "codex"])
     p.add_argument("--budget-usd", type=float, default=8.0, help="the same total for every organisation")
-    p.add_argument("--turns", type=int, default=48, help="the same total turns for every organisation")
+    p.add_argument(
+        "--turns", type=int, help="the same total turns for every organisation (default 48 per size)"
+    )
+    p.add_argument("--size", type=int, default=1, help="each task has 12 * size parts")
+    p.add_argument(
+        "--minutes", type=float, default=0, help="deadline per run; the score is what is merged by then"
+    )
     cli_plan.add(sub)
     p = sub.add_parser("judge", help="label a finished run's traces with an LLM judge")
     p.add_argument("target", help=RUN_HELP)
@@ -326,7 +332,7 @@ def main() -> None:
         if a.action == "report":
             print(report(a.dir))
         else:
-            make(Path(a.dir), a.seed, a.repeats, a.model, a.budget_usd, a.turns, a.harness)
+            make(Path(a.dir), a.seed, a.repeats, a.model, a.budget_usd, a.turns, a.harness, a.size, a.minutes)
             print(f"tasks in {a.dir}; run one with: swarm study run {a.dir}/<task>/study.toml")
     elif a.cmd in ("plan", "go"):
         cli_plan.run(a)
