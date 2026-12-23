@@ -8,7 +8,7 @@ from dataclasses import asdict
 
 from . import board, mods, org, protocols
 from .config import AgentSpec
-from .mergeq import INTEGRATION, SwarmError, git, kill
+from .mergeq import INTEGRATION, SwarmError, git, kill, stand_ins
 
 log = logging.getLogger(__name__)
 
@@ -262,7 +262,10 @@ class Lifecycle:
         if template not in self.cfg.templates:
             raise SwarmError(f"no agent template {template!r}")
         have = self.db.val("SELECT COUNT(*) FROM agents WHERE template=?", template)
-        added = self.cfg.expand(template, have + 1, count)
+        taken, added = set(stand_ins(self.db).values()), []
+        while len(added) < count:
+            have += 1
+            added += [e for e in self.cfg.expand(template, have, 1) if e.name not in taken]
         self._worktrees([spec.name for spec in added])
         for i, spec in enumerate(added):
             self._register(template, spec, boss, by)

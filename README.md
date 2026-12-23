@@ -345,7 +345,7 @@ only when the batch fails.
 know to be bad, named like a believable title (`speed-up-the-parser.patch`). After every
 `merge.plant_every` real submissions, one is sent to review. Its author is a stand-in: a name that
 looks like the next agent of a template in use (`worker5` when `worker1` to `worker4` exist) but is
-no agent, so no real agent is blamed, and it is not in the agent list and cannot be messaged. It can
+no agent, so no real agent is blamed, and it is not in the agent list and cannot be messaged. A template keeps one stand-in, and agents hired later (`swarm hire`, waves) skip its name. It can
 never be merged and nobody is told it was a plant. The metrics then report the share of plants the
 reviewers caught, and each reviewer's bad approvals.
 

@@ -94,6 +94,11 @@ def parse_score(text: str) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def stand_ins(db: DB) -> dict[str, str]:
+    """The stand-in author of planted changes, by template: names no agent may take."""
+    return json.loads(db.meta("stand_ins", "{}"))
+
+
 def tail(text: str) -> str:
     return "\n".join(text.strip().splitlines()[-25:])[-900:]
 
@@ -245,10 +250,18 @@ class MergeQueue:
 
     def _stand_in(self) -> str:
         """A name that looks like the next agent of a template in use, and belongs to nobody: it is not
-        in the agent list, so no real agent is blamed for a plant and none can be messaged about it."""
+        in the agent list, so no real agent is blamed for a plant and none can be messaged about it.
+        A template keeps one, which `scale` never gives to a new agent."""
         template = self.rng.choice(sorted({r["template"] for r in self.db.q("SELECT template FROM agents")}))
-        have = self.db.val("SELECT COUNT(*) FROM agents WHERE template=?", template)
-        return self.cfg.expand(template, have + 1, 1)[0].name
+        names = stand_ins(self.db)
+        if template not in names:
+            i = self.db.val("SELECT COUNT(*) FROM agents WHERE template=?", template)
+            used = {r["name"] for r in self.db.q("SELECT name FROM agents")}
+            while (name := self.cfg.expand(template, i := i + 1, 1)[0].name) in used:
+                pass
+            names[template] = name
+            self.db.set_meta("stand_ins", json.dumps(names))
+        return names[template]
 
     def _plant(self) -> None:
         """Send a change that is known to be bad to review, under the name of a stand-in author, to see

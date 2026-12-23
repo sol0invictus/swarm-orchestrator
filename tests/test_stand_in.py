@@ -36,3 +36,22 @@ def test_the_stand_in_can_be_reviewed_under_any_review_mode(make, tmp_path):
     plant = db.one("SELECT * FROM submissions WHERE plant=1")
     assert ctl.mq.review("w3", plant["id"], True, "fine") == "approved"
     assert db.one("SELECT reason FROM submissions WHERE plant=1")["reason"] == "missed"
+
+
+def test_a_hired_agent_never_takes_the_stand_in_name(make, tmp_path, monkeypatch):
+    (tmp_path / "plants").mkdir()
+    (tmp_path / "plants" / "tidy-up-the-readme.patch").write_text(PLANT)
+    cfg, db, ctl = make(
+        HEAD + '[merge]\nrequired_reviews = 1\nplants = "plants"\nplant_every = 1\n' + WORKERS.format(n=3)
+    )
+    commit(cfg, "w1", "a.txt", "x\n")
+    ctl.mq.submit("w1", "add a")
+    assert db.one("SELECT agent FROM submissions WHERE plant=1")["agent"] == "w4"
+    monkeypatch.setattr(ctl, "_launch", lambda *a: None)  # no event loop here
+    assert ctl.scale("w", 2) == ["w5", "w6"]  # w4 is reserved
+    commit(cfg, "w1", "b.txt", "y\n")
+    ctl.mq.submit("w1", "add b")
+    assert {r["agent"] for r in db.q("SELECT agent FROM submissions WHERE plant=1")} == {
+        "w4"
+    }  # one per template
+    assert db.q("SELECT 1 FROM submissions WHERE plant=0 AND agent IN ('w4', 'w5', 'w6')") == []
