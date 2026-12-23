@@ -132,6 +132,7 @@ class Controller(Lifecycle, Briefing, Turns):
         first = db.meta("operator_hash") is None
         for template, spec in cfg.initial_agents():
             self._register(template, spec)
+        self.link_dotted([spec.name for _, spec in cfg.initial_agents()])
         for row in db.q("SELECT name, spec FROM agents WHERE hold!='retired'"):
             self.specs[row["name"]] = AgentSpec(**json.loads(row["spec"]))
         self._worktrees(list(self.specs))

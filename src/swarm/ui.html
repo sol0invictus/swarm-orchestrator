@@ -565,7 +565,7 @@ function orgPane() {
   const marks = L.nodes.map(n => {
     const a = by[n.name], w = work[n.name] || {}, st = statusOf(a), lead = managers.has(n.name);
     const ring = st === "running" ? "var(--good)" : st === "idle" ? "var(--panel)" : "var(--warn)";
-    const tipText = `${a.name}  ${st}${a.lane ? " · " + a.lane : ""}\n${a.boss ? "reports to " + a.boss : "reports to nobody"}${lead ? " · manages " + span[n.name] : ""}\n` +
+    const tipText = `${a.name}  ${st}${a.lane ? " · " + a.lane : ""}\n${a.boss ? "reports to " + a.boss : "reports to nobody"}${lead ? " · manages " + span[n.name] : ""}${a.also ? " · dotted line to " + a.also.split(",").join(", ") : ""}\n` +
       `${w.tasks_done || 0} tasks done · ${w.tasks_open || 0} in hand · ${w.tasks_created || 0} created · ${w.merged || 0} merged\n${a.turns} turns · ${k(a.tokens_in + a.tokens_out)} tokens`;
     return `<g data-goto="${esc(a.name)}" data-tip="${esc(tipText)}" style="cursor:pointer"><circle cx="${n.x.toFixed(1)}" cy="${n.y}" r="${lead ? 9 : 7}" fill="${laneColor(a.lane)}" stroke="${ring}" stroke-width="2"/>
       ${lead || L.named ? `<text x="${n.x.toFixed(1)}" y="${n.y - 13}" text-anchor="middle" style="fill:var(--text);font-size:11px;pointer-events:none">${esc(a.name)}</text>` : ""}</g>`; }).join("");

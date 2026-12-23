@@ -229,7 +229,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
     @app.get("/api/agents")
     def agents(_: str = Depends(who)):
         return db.q(
-            "SELECT name, lane, harness, boss, CASE WHEN hold!='' THEN hold ELSE state END AS status FROM agents WHERE hold!='retired' ORDER BY name"
+            "SELECT name, lane, harness, boss, also, CASE WHEN hold!='' THEN hold ELSE state END AS status FROM agents WHERE hold!='retired' ORDER BY name"
         )
 
     # ---- tasks -------------------------------------------------------------------------
@@ -300,7 +300,9 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if not t:
             raise SwarmError(f"no task {task_id}")
         if me != "human":
-            pool = mods.assign.get(cfg.org.assign)(tr, me)
+            pool = mods.assign.get(cfg.org.assign)(tr, me) | org.dotted_assign(
+                tr, me, t["lane"], db.agent(me)["lane"]
+            )
             if to not in pool:
                 raise SwarmError(f"you can assign tasks to: {', '.join(sorted(pool)) or 'nobody'}")
         elif to not in tr:
@@ -410,6 +412,7 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         return {
             "settings": asdict(cfg.org),
             "depth": org.depth(t),
+            "dotted": [{"agent": a, "manager": m} for a, ms in t.also.items() for m in sorted(ms)],
             "talk": [{"src": a, "dst": b, "n": n} for (a, b), n in pairs.items()],
             "directions": ways,
             "handed": db.q(

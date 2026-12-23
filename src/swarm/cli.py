@@ -407,6 +407,7 @@ def main() -> None:
                 f"{r['name']}  {r['status']}  {r['harness']}"
                 + (f"  lane {r['lane']}" if r["lane"] else "")
                 + (f"  reports to {r['boss']}" if r["boss"] else "")
+                + (f"  also to {r['also']}" if r["also"] else "")
             )
     elif a.cmd == "overlaps":
         found = api("GET", "/api/overlaps")
@@ -421,7 +422,8 @@ def main() -> None:
             for r in rows:
                 if r["boss"] == boss:
                     you = "  (you)" if r["name"] == os.environ.get("SWARM_AGENT") else ""
-                    print(f"{'  ' * indent}{r['name']}  {r['status']}{you}")
+                    dotted = f"  (also reports to {r['also'].replace(',', ', ')})" if r["also"] else ""
+                    print(f"{'  ' * indent}{r['name']}  {r['status']}{you}{dotted}")
                     show_team(r["name"], indent + 1)
 
         show_team("", 0)

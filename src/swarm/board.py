@@ -110,7 +110,9 @@ def recipients(db: DB, author: str, channel: str, body: str, thread: int | None)
     use @all, so one agent cannot wake the whole swarm. A public post that names a task or a file is
     also shown to whoever works on it, the next time they run.
     """
-    agents = {r["name"]: r for r in db.q("SELECT name, lane, notify, boss FROM agents WHERE hold!='retired'")}
+    agents = {
+        r["name"]: r for r in db.q("SELECT name, lane, notify, boss, also FROM agents WHERE hold!='retired'")
+    }
     dm = members(channel)
     if dm is not None:
         direct = set(dm)
@@ -125,6 +127,11 @@ def recipients(db: DB, author: str, channel: str, body: str, thread: int | None)
             direct |= {n for n, a in agents.items() if a["boss"] == author}
         if "team" in names and me.get("boss"):
             direct |= {n for n, a in agents.items() if a["boss"] == me["boss"]}
+        if "team" in names:  # dotted lines: my dotted-line managers and those I manage that way
+            direct |= set(me.get("also", "").split(",")) | {
+                n for n, a in agents.items() if author in a["also"].split(",")
+            }
+            direct.discard("")
         direct |= {owner(db, role, ref) for role, ref in ROLE.findall(body)}
         if thread:
             direct |= {
@@ -395,6 +402,9 @@ def close_task(db: DB, task_id: int, me: str, result: str) -> bool:
     if asker != me and db.agent(asker):
         said = f" Result: {result}" if result else ""
         tell(db, asker, f"Task #{task_id} ({t['title']}) was finished by {me}.{said}")
+    for m in (db.agent(me) or {}).get("also", "").split(","):
+        if m and m != asker and db.agent(m):  # a dotted-line manager is told of results too
+            tell(db, m, f"Task #{task_id} ({t['title']}) was finished by {me}, your dotted-line report.")
     parent = t["parent"] and db.one("SELECT * FROM tasks WHERE id=? AND status!='done'", t["parent"])
     if parent and not db.val("SELECT COUNT(*) FROM tasks WHERE parent=? AND status!='done'", parent["id"]):
         lead = parent["owner"] or parent["created_by"]

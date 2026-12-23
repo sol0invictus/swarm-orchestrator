@@ -39,6 +39,20 @@ class Lifecycle:
             above = self.cfg.templates[above].reports_to
         return boss
 
+    def link_dotted(self, names: list[str]) -> None:
+        """Give each agent its dotted-line managers: from each `also_reports_to` template, its agent with
+        the fewest dotted reports. A template with no agents adds none. Run once all of `names` exist."""
+        for name in names:
+            row, found = self.db.agent(name), []
+            spec = self.cfg.templates.get(row["template"])
+            for template in [] if row["also"] or not spec else spec.also_reports_to:
+                t = org.tree(self.db)
+                rows = self.db.q("SELECT name FROM agents WHERE template=? AND hold!='retired'", template)
+                found += sorted((r["name"] for r in rows), key=lambda n: (len(org.dotted_reports(t, n)), n))[
+                    :1
+                ]
+                self.db.x("UPDATE agents SET also=? WHERE name=?", ",".join(found), name)
+
     def checkpoint(self, label: str = "") -> dict:
         """Save the run as it stands, so it can be forked from here later (see fork.py)."""
         cfg, db = self.cfg, self.db
@@ -253,6 +267,7 @@ class Lifecycle:
             self._register(template, spec, boss, by)
             self.specs[spec.name] = spec
             self._launch(spec.name, i * self.cfg.run.stagger_seconds)
+        self.link_dotted([s.name for s in added])
         return [s.name for s in added]
 
     # ---- prompts -----------------------------------------------------------------------
