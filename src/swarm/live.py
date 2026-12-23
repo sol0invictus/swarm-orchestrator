@@ -18,9 +18,15 @@ def code_version() -> str:
     except PackageNotFoundError:
         v = "unknown"
     here = Path(__file__).parent
-    done = subprocess.run(
-        ["git", "-C", str(here), "rev-parse", "--short", "HEAD"], check=False, capture_output=True, text=True
-    )
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(here), "rev-parse", "--short", "HEAD"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:  # no git on the PATH: the version alone says what code this is
+        return v
     return f"{v}+{done.stdout.strip()}" if done.returncode == 0 and done.stdout.strip() else v
 
 
