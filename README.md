@@ -233,8 +233,8 @@ metrics, so a study compares them across variants like any other.
 | `swarm wait <run>` | Block until something happens: `--until finished\|needs-operator\|paused\|merged\|any` (default any), `--timeout <minutes>` (30). `needs-operator` is a question or blocker for you, a submission awaiting your approval, a paused agent, or an orchestrator that is no longer running. |
 | `swarm set <run> limits.max_run_minutes=720` | Change a limit of a running run without a restart. Only `limits.*` can change live (anything else is refused with the reason); it is recorded as a `setting` event and lasts until the run is restarted, so change the config too. |
 | `swarm link [<run>]` | A one-time dashboard link for a run, or for the page of all projects. |
-| `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--repo`, `--harness`, `--model`, `--agents`). The planner is shown a bounded summary of the workspace (file list, kinds of file, README head, how it seems to be tested, recent commits), so tasks name real files. Nothing starts: read the file, change it, then `swarm serve` it. |
-| `swarm go "<goal>"` | `plan`, then print the team, tasks and limits, ask "Start this?" and serve the config (`--yes` skips the question). Same options as `plan`. |
+| `swarm plan "<goal>"` | Ask a model for a team and a task list for a goal, and write them as a config (`--out`, `--repo`, `--harness`, `--model`, `--agents`). The planner is shown a bounded summary of the workspace (file list, kinds of file, README head, how it seems to be tested, recent commits), so tasks name real files. With `--explore` the planner is instead one agent turn in the workspace, through the harness adapter with the guard on and only read tools (Claude Code: Read, Glob and Grep, writes and Bash refused; Codex: a read-only sandbox), so it opens the files it needs; `--explore-usd` (default 1.0) caps the turn's cost (Claude Code) and it is stopped after 10 minutes. It then answers with the same JSON as before. Nothing starts: read the file, change it, then `swarm serve` it. |
+| `swarm go "<goal>"` | `plan`, then print the team, tasks and limits, ask "Start this?" and serve the config (`--yes` skips the question). Same options as `plan`, and `--explore-over N` (default 200): it explores, as `--explore` does, when the workspace has more than N files (0 = never). |
 | `swarm serve <config>` | Run with the dashboard until you stop it. |
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
@@ -1139,7 +1139,6 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   program's own file writes get past it unless `sandbox.kind = "os"` (macOS or Linux with bwrap), which
   confines them. It applies to Claude Code and Codex agents, through a hook
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
-- `swarm plan` proposes a config from one model call and a bounded summary of the workspace; it does not read the files.
 - A mod's replacement of an MCP tool changes `swarm wait`, `set`, `link` and `command`, but not the other operator commands that read the run directly (`swarm status`, `report`, `export`, `read`, `post`, ...).
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
