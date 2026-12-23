@@ -253,8 +253,8 @@ def main() -> None:
 
         try:
             if a.name:
-                print(mcp_server.run_command(a.run, a.name, a.args))
-            for c in [] if a.name else mcp_server.operator_commands(a.run):
+                print(mcp_server.call("run_command", a.run, a.name, a.args))
+            for c in [] if a.name else mcp_server.call("operator_commands", a.run):
                 print(f"  {c['usage']:<32}{c['help']}{'' if c['operator'] else ' (agents too)'}")
         except ValueError as e:
             sys.exit(f"swarm: {e}")
@@ -263,10 +263,14 @@ def main() -> None:
 
         try:
             if a.cmd == "wait":
-                r = mcp_server.wait(a.run, a.until, a.timeout)
+                r = mcp_server.call("wait", a.run, a.until, a.timeout)
                 print(f"{r['event']}: {r['why']}")
             else:
-                print(mcp_server.set_limit(a.run, a.setting) if a.cmd == "set" else mcp_server.link(a.run))
+                print(
+                    mcp_server.call("set_limit", a.run, a.setting)
+                    if a.cmd == "set"
+                    else mcp_server.call("link", a.run)
+                )
         except ValueError as e:
             sys.exit(f"swarm: {e}")
     elif a.cmd == "hub":

@@ -18,6 +18,8 @@ import webbrowser
 from pathlib import Path
 from typing import Literal
 
+from . import mods as ext
+
 HOME = Path(os.environ.get("SWARM_HOME", Path.home() / ".swarm"))
 DEFAULT = "http://127.0.0.1:8700"
 INSTRUCTIONS = """Tools for running swarms of coding agents with agent-swarm, as their human operator.
@@ -473,23 +475,99 @@ TOOLS = (
 )  # fmt: skip
 
 
-def server():
-    from mcp.server.mcpserver import MCPServer
+for _tool in TOOLS:
+    ext.tool(_tool.__name__)(_tool)
+_active: dict[str, tuple[str, ...]] = {}  # run key -> its mods, loaded in this process
+
+
+def active(run: str) -> tuple[str, ...]:
+    """The mods of a run, loading them here: they decide which function answers each tool for that run."""
+    base, token, summary = find(run)
+    if summary["key"] not in _active:
+        try:
+            _active[summary["key"]] = ext.activate(http(base, token, "GET", "/api/mods")["mods"], Path("/"))[
+                0
+            ]
+        except ext.ModError as e:
+            raise ValueError(str(e)) from e
+    return _active[summary["key"]]
+
+
+def call(name: str, run: str, *args, **kw):
+    """Tool `name` for a run: the mod's if a mod of the run replaces it, else the swarm's. The operator's CLI uses it."""
+    return ext.tool.get(name, active(run))(run, *args, **kw)
+
+
+def _known_runs() -> list[str]:
+    """Keys of the runs of a hub that is already running; none when it is not (listing tools must not start one)."""
+    file = HOME / "hub.json"
+    saved = json.loads(file.read_text()) if file.exists() else {}
+    url, token = saved.get("url") or DEFAULT, saved.get("token", "")
+    if not token or not _answers(url, token, "/api/hub/projects"):
+        return []
+    return [r["key"] for p in http(url, token, "GET", "/api/hub/projects") for r in p["runs"]]
+
+
+def _told(tool):
+    """A refusal, or a hub or run that does not answer, reaches the model as the tool's answer."""
     from mcp.server.mcpserver.exceptions import ToolError
 
-    def told(tool):
-        """A refusal, or a hub or run that does not answer, reaches the model as the tool's answer."""
+    @functools.wraps(tool)
+    def call(*args, **kw):
+        try:
+            return tool(*args, **kw)
+        except (ValueError, OSError) as e:
+            raise ToolError(str(e)) from None
 
-        @functools.wraps(tool)
-        def call(*args, **kw):
-            try:
-                return tool(*args, **kw)
-            except (ValueError, OSError) as e:
-                raise ToolError(str(e)) from None
+    return call
 
-        return call
 
-    app = MCPServer("swarm", instructions=INSTRUCTIONS, log_level="WARNING")
-    for tool in TOOLS:
-        app.tool()(told(tool))
+def _dispatching(name: str, fn):
+    """The tool as the client sees it (the signature and text of `fn`), answered by whichever function the run's mods pick."""
+
+    @functools.wraps(fn)
+    def answer(**kw):
+        chosen = ext.tool.get(name, active(kw["run"]) if kw.get("run") else ext.loaded())
+        return chosen(**kw)
+
+    return _told(answer)
+
+
+def server():
+    from mcp.server.mcpserver import MCPServer
+
+    class Server(MCPServer):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            self.shown = {}
+
+        def sync(self, runs: bool = False):
+            """Offer the swarm's tools, and those of the mods of the runs the hub has, replacing as the mods say."""
+            for key in _known_runs() if runs else []:
+                try:
+                    active(key)
+                except (ValueError, OSError):
+                    pass  # a run that does not answer has no say until it does
+            for name in ext.tool.names(ext.loaded()):
+                fn = ext.tool.get(name, ext.loaded())
+                if self.shown.get(name) is not fn:
+                    if name in self.shown:
+                        self.remove_tool(name)
+                    self.add_tool(
+                        _dispatching(name, fn),
+                        name=name,
+                        description=ext.tool.about(name, ext.loaded()).get("description"),
+                    )
+                    self.shown[name] = fn
+
+        async def list_tools(self):
+            self.sync(runs=True)
+            return await super().list_tools()
+
+        async def call_tool(self, name, arguments, context=None):
+            self.sync(runs=True)
+            return await super().call_tool(name, arguments, context)
+
+    app = Server("swarm", instructions=INSTRUCTIONS, log_level="WARNING")
+    app.sync()
     return app
