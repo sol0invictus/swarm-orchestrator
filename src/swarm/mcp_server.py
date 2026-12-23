@@ -493,9 +493,17 @@ def active(run: str) -> tuple[str, ...]:
     return _active[summary["key"]]
 
 
+def _tool(name: str, run: str):
+    """The function that answers tool `name` for a run (the swarm's own unless a mod of the run replaces it)."""
+    try:
+        return ext.tool.get(name, active(run) if run else ext.loaded())
+    except KeyError:
+        raise ValueError(f"run {run} has no tool {name}") from None
+
+
 def call(name: str, run: str, *args, **kw):
     """Tool `name` for a run: the mod's if a mod of the run replaces it, else the swarm's. The operator's CLI uses it."""
-    return ext.tool.get(name, active(run))(run, *args, **kw)
+    return _tool(name, run)(run, *args, **kw)
 
 
 def _known_runs() -> list[str]:
@@ -527,8 +535,7 @@ def _dispatching(name: str, fn):
 
     @functools.wraps(fn)
     def answer(**kw):
-        chosen = ext.tool.get(name, active(kw["run"]) if kw.get("run") else ext.loaded())
-        return chosen(**kw)
+        return _tool(name, kw.get("run", ""))(**kw)
 
     return _told(answer)
 

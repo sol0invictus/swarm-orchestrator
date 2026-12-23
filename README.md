@@ -1051,6 +1051,7 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   confines them. It applies to Claude Code and Codex agents, through a hook
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - `swarm plan` proposes a config from one model call and a bounded summary of the workspace; it does not read the files.
+- A mod's replacement of an MCP tool changes `swarm wait`, `set`, `link` and `command`, but not the other operator commands that read the run directly (`swarm status`, `report`, `export`, `read`, `post`, ...).
 
 - Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest

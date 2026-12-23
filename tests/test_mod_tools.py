@@ -91,5 +91,11 @@ def test_a_run_without_the_mod_keeps_the_swarms_tools(make, tmp_path):
         m.http(*m.hub(), "POST", "/api/hub/projects", {"path": str(tmp_path)})
         assert m.active("served") == ()
         assert m.call("set_limit", "served", "limits.warn_minutes=3") == "limits.warn_minutes: 0 -> 3"
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match="run served has no tool tally"):
             m.call("tally", "served", "a b")
+        (tmp_path / "othertools.py").write_text(TOOL_MOD)
+        mods.activate(
+            [str(tmp_path / "othertools.py")], tmp_path
+        )  # another run's mod, loaded in this process
+        with pytest.raises(Exception, match="run served has no tool tally"):  # as an MCP client sees it
+            asyncio.run(m.server().call_tool("tally", {"run": "served", "text": "a"}))
