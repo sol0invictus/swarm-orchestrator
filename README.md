@@ -246,7 +246,7 @@ metrics, so a study compares them across variants like any other.
 | `swarm checkpoints <run>` | The points a run can be forked from. |
 | `swarm fork <run> <name>` | A new run from a checkpoint of another, optionally changed with `--set`. |
 | `swarm run <config>` | Run headless until the swarm is finished, then write `metrics.json` and `report.html`. |
-| `swarm status <run>` | Summary of a run, live or finished. `<run>` is its data directory or config. Agents, turns, tokens and dollars cover every agent that ever ran, those who left included; the dashboard header reads "5 of 8 agents active", and its Agents tab lists departed agents, marked `left`, with why they left. |
+| `swarm status <run>` | Summary of a run, live or finished. `<run>` is any way to name a run, the same for every command that takes one (`wait`, `set`, `link`, `command`, `checkpoints`, `fork`, `judge`, `report`, `export` too): its name, `project/name`, its key, its data directory or its config file. A name that matches no run prints one line listing the runs that exist. Agents, turns, tokens and dollars cover every agent that ever ran, those who left included; the dashboard header reads "5 of 8 agents active", and its Agents tab lists departed agents, marked `left`, with why they left. |
 | `swarm report <run>` | Rebuild `metrics.json` and `report.html`. |
 | `swarm export <run>` | Write the whole run as JSONL files, plus manifest, metrics and a git bundle. |
 | `swarm memory list\|forget <id>\|export\|import <file>` | What the project's runs remember (`<project>/.swarm/memory.db`; `--project` names the folder): lessons, best first, with how often each was shown and merged first time. |
