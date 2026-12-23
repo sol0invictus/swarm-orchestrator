@@ -7,6 +7,7 @@ import tomllib
 from collections import Counter
 from pathlib import Path
 
+from . import explore as explorer
 from . import judge
 from .config import ConfigError, build
 
@@ -53,28 +54,32 @@ def _git(repo: Path, *args: str) -> list[str]:
     return r.stdout.splitlines() if r.returncode == 0 else []
 
 
+def names(repo: Path) -> list[str]:
+    return _git(repo, "ls-files") or [
+        str(p.relative_to(repo)) for p in sorted(repo.rglob("*")) if p.is_file() and ".git" not in p.parts
+    ]
+
+
 def workspace(repo: Path, files: int = 60, readme_chars: int = 1500, commits: int = 8) -> str:
     """A bounded summary of a workspace for the planner: files, kinds of file, README head, how it is
     tested, recent history. Any kind of work, not only code."""
-    names = _git(repo, "ls-files") or [
-        str(p.relative_to(repo)) for p in sorted(repo.rglob("*")) if p.is_file() and ".git" not in p.parts
-    ]
-    if not names:
+    names_ = names(repo)
+    if not names_:
         return "(empty: nothing exists yet)"
-    kinds = Counter(Path(n).suffix or "(none)" for n in names)
+    kinds = Counter(Path(n).suffix or "(none)" for n in names_)
     out = [
-        f"{len(names)} files; most common kinds: " + ", ".join(f"{k} x{n}" for k, n in kinds.most_common(5))
+        f"{len(names_)} files; most common kinds: " + ", ".join(f"{k} x{n}" for k, n in kinds.most_common(5))
     ]
     out.append(
         "files:\n"
-        + "\n".join(names[:files])
-        + (f"\n... and {len(names) - files} more" if len(names) > files else "")
+        + "\n".join(names_[:files])
+        + (f"\n... and {len(names_) - files} more" if len(names_) > files else "")
     )
-    readme = next((n for n in names if n.lower().startswith("readme")), "")
+    readme = next((n for n in names_ if n.lower().startswith("readme")), "")
     if readme:
         out.append(f"{readme}, start:\n" + (repo / readme).read_text(errors="replace")[:readme_chars])
-    test = next((cmd for f, cmd in TESTS if f in names), "")
-    if "pyproject.toml" in names and "pytest" in (repo / "pyproject.toml").read_text(errors="replace"):
+    test = next((cmd for f, cmd in TESTS if f in names_), "")
+    if "pyproject.toml" in names_ and "pytest" in (repo / "pyproject.toml").read_text(errors="replace"):
         test = "pytest"
     if test:
         out.append(f"how it seems to be tested: {test}")
@@ -118,15 +123,20 @@ def render(goal: str, plan: dict, repo: str, harness: str, model: str, max_turns
     return "\n\n".join(p for p in parts if "\n" in p or p.startswith("#")) + "\n"
 
 
-def propose(goal: str, out: Path, repo: str, harness: str, model: str, agents: int, max_turns: int) -> str:
-    """Write the proposed config to `out` and return a few lines on what it would start."""
+def propose(
+    goal: str, out: Path, repo: str, harness: str, model: str, agents: int, max_turns: int,
+    explore: bool = False, explore_over: int = 0, max_usd: float = 1.0,
+) -> str:  # fmt: skip
+    """Write the proposed config to `out` and return a few lines on what it would start. With `explore`,
+    or when the workspace has more than `explore_over` files (0 = never), the planner reads the files."""
     if out.exists():
         raise ValueError(f"{out} already exists; pass --out for another file")
-    plan = judge.ask(
-        harness,
-        model,
-        ASK.format(goal=goal.strip(), agents=agents, workspace=workspace((out.parent / repo).resolve())),
-    )
+    root = (out.parent / repo).resolve()
+    prompt = ASK.format(goal=goal.strip(), agents=agents, workspace=workspace(root))
+    if explore or (explore_over and len(names(root)) > explore_over):
+        plan = explorer.ask(harness, model, prompt, root, max_usd)
+    else:
+        plan = judge.ask(harness, model, prompt)
     text = render(goal.strip(), plan, repo, harness, model, max_turns)
     try:
         cfg = build(tomllib.loads(text), out.resolve().parent)
