@@ -93,6 +93,11 @@ def kin(db: DB) -> list[Kin]:
     return [k for relation, path in found if (k := _kin(relation, path))]
 
 
+def branches(db: DB) -> tuple[str, ...]:
+    """Where the work of the runs this run started is: what its sandboxed agents are shown, to merge."""
+    return tuple(f"swarm/{r['name']}/main" for r in db.q("SELECT name FROM runs ORDER BY created"))
+
+
 def reserved(db: DB) -> float:
     """Dollars of this run's cost cap that belong to its children: what a finished child spent, and
     what an unfinished one may still spend."""

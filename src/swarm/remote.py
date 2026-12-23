@@ -17,7 +17,9 @@ import time
 import zlib
 from pathlib import Path
 
+from . import family
 from .errors import SwarmError
+from .mergeq import git
 
 DOWN_SECONDS = 300  # a host that failed is left alone this long
 HOST = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@%:-]*$")  # [user@]host, never an option
@@ -92,6 +94,14 @@ class Hosts:
             self.fail(name, turn, host, why)
         return None
 
+    def _others(self) -> list[str]:
+        """The branches of the runs this run started, which its agents may merge."""
+        repo = self.cfg.run.repo
+        return [
+            b for b in family.branches(self.ctl.db)
+            if git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{b}", check=False)
+        ]  # fmt: skip
+
     async def _send(self, host: str, name: str, tool: str) -> str:
         cfg, R = self.cfg, self.base()
         rc, out = await self.ssh(
@@ -106,6 +116,7 @@ class Hosts:
         rc, out = await self.git(
             "-C", str(cfg.run.repo), "push", "-q", f"{host}:{R}/repo.git",
             f"+{branch}:refs/swarm/{name}", f"+{integ}:refs/swarm/integ",
+            *(f"+{b}:refs/heads/{b}" for b in self._others()),  # the runs this run started
         )  # fmt: skip
         if rc:
             return out.decode(errors="replace")

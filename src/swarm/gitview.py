@@ -1,8 +1,8 @@
 """A git repository of its own for each sandboxed agent (`sandbox.kind` docker or os).
 
-The agent works in `<data>/views/<name>`, a repository that holds its own branch and the integration
-branch and nothing else: no remote, no shared git directory, so it cannot list or read other agents'
-branches. The agent owns that repository, its config and hooks included, so the controller never runs
+The agent works in `<data>/views/<name>`, a repository that holds its own branch, the integration
+branch and the branches of the runs this run started (family.py), and nothing else: no remote, no
+shared git directory, so it cannot list or read other agents' branches. The agent owns that repository, its config and hooks included, so the controller never runs
 git in it: the view's side of every exchange runs in the agent's sandbox. Commits go in as a bundle the
 controller writes outside the view; they come back by `git fetch <view>` run in the controller's own
 repository, and only as a fast-forward of the agent's branch. This is the exchange the ssh sandbox
@@ -43,19 +43,26 @@ def _owned(view: Path) -> Path:
     return view
 
 
-def _given(cfg: Config, name: str) -> list[str]:
-    """What the view was last given or handed back, by ref in the controller's repository."""
-    return [f"refs/swarm-views/{cfg.run.name}/{name}/{k}" for k in ("own", "integ")]
+def _given(cfg: Config, name: str, others: tuple[str, ...] = ()) -> list[str]:
+    """What the view was last given or handed back, by ref in the controller's repository: its own
+    branch, the integration branch, then each other branch it is shown."""
+    base = f"refs/swarm-views/{cfg.run.name}/{name}"
+    return [f"{base}/own", f"{base}/integ", *(f"{base}/other/{b}" for b in others)]
 
 
-def prepare(cfg: Config, name: str) -> Path:
+def prepare(cfg: Config, name: str, others: tuple[str, ...] = ()) -> Path:
     """The agent's view, with its branch and the integration branch brought up to date (SwarmError if
-    its branch cannot take them). Only what the view does not have yet travels."""
-    repo, branch, integ = cfg.run.repo, cfg.branch(name), cfg.integration_branch
-    view, given = path(cfg, name), _given(cfg, name)
+    its branch cannot take them), and with `others`, branches it is shown as they are (those of the
+    runs this run started). Only what the view does not have yet travels."""
+    repo = cfg.run.repo
+    others = tuple(
+        b for b in others if git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{b}", check=False)
+    )
+    view, given = path(cfg, name), _given(cfg, name, others)
     view.mkdir(parents=True, exist_ok=True)
     _owned(view)
-    tips = [git(repo, "rev-parse", "--verify", f"refs/heads/{b}") for b in (branch, integ)]
+    heads = [f"refs/heads/{b}" for b in (cfg.branch(name), cfg.integration_branch, *others)]
+    tips = [git(repo, "rev-parse", "--verify", h) for h in heads]
     has = (
         []
         if not (view / ".git").exists()
@@ -64,31 +71,33 @@ def prepare(cfg: Config, name: str) -> Path:
     if has == tips:
         return view
     try:
-        _take(cfg, name, view, has)
+        _take(cfg, name, view, heads, tips, has)
     except SwarmError:
         if not any(has):
             raise
-        _take(cfg, name, view, [])  # the view lost what it was given: send everything
+        _take(cfg, name, view, heads, tips, [])  # the view lost what it was given: send everything
     for ref, sha in zip(given, tips, strict=True):
         git(repo, "update-ref", ref, sha)
     return view
 
 
-def _take(cfg: Config, name: str, view: Path, has: list[str]) -> None:
+def _take(cfg: Config, name: str, view: Path, heads: list[str], tips: list[str], has: list[str]) -> None:
     """Bundle the branches whose tips the view does not have (all of them for a new view, `has` empty),
-    without the history it has, and have the view take them."""
-    repo, branch, integ = cfg.run.repo, cfg.branch(name), cfg.integration_branch
-    heads = [f"refs/heads/{branch}", f"refs/heads/{integ}"]
-    tips = [git(repo, "rev-parse", h) for h in heads]
-    send = [i for i in range(2) if not has or has[i] != tips[i]]
+    without the history it has, and have the view take them: the first two as refs/swarm/own and
+    refs/swarm/integ, the others as branches of their own name."""
+    send = [i for i in range(len(heads)) if not has or has[i] != tips[i]]
     folder = cfg.data_dir / "bundles"
     folder.mkdir(exist_ok=True)
     bundle = folder / f"{name}.bundle"
-    git(repo, "bundle", "create", "-q", str(bundle), *(heads[i] for i in send), *(f"^{h}" for h in has if h))
-    specs = [f"+{heads[i]}:refs/swarm/{('own', 'integ')[i]}" for i in send]
+    git(
+        cfg.run.repo, "bundle", "create", "-q", str(bundle), *(heads[i] for i in send), *(f"^{h}" for h in has if h)
+    )  # fmt: skip
+    into = ["refs/swarm/own", "refs/swarm/integ", *heads[2:]]
+    specs = [f"+{heads[i]}:{into[i]}" for i in send]
     try:
         argv, env = sandbox.wrap(
-            cfg, f"{name}-view", ["bash", "-c", TAKE, "take", str(bundle), branch, integ, *specs],
+            cfg, f"{name}-view",
+            ["bash", "-c", TAKE, "take", str(bundle), cfg.branch(name), cfg.integration_branch, *specs],
             view, [view, f"{bundle}:{bundle}:ro"], {},
         )  # fmt: skip
         rc, out = asyncio.run(sh(argv, view, 300, env))

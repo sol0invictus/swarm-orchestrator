@@ -686,7 +686,9 @@ keeps the sandbox, the gate and every other setting, so a child can do nothing i
   when it stops, and it starts the unfinished ones again when it is resumed. A child that stops without
   finishing is an incident (`run-lost`) and whoever started it is told.
 - **Result.** A child that finishes tells whoever started it what came of it and where the work is:
-  `git merge swarm/<name>/main` brings it into that agent's copy, to submit like its own work.
+  `git merge swarm/<name>/main` brings it into that agent's copy, to submit like its own work. A sandboxed
+  agent's git view and an agent's host are given the branches of the runs this run started, so the
+  merge works there too.
 
 The channel between runs: `swarm tell <run> "<text>"` leaves a message on the board of a related run,
 which is this run's parent, one of its children or one of its siblings (`swarm runs` lists them). A
@@ -766,8 +768,9 @@ container sees only the export it runs on, and your `mounts`. Agents reach the b
 
 With `kind = "docker"` or `"os"` an agent does not work in the repository's shared git directory. Its
 turns run in `.swarm/<run>/views/<agent>`, a repository of its own that holds the agent's branch and the
-integration branch and nothing else: no remote, no other agents' branches or work. Before each turn the
-view fetches the two branches from a bundle the controller writes, inside the view's own sandbox (the
+integration branch, plus the branches of any runs this run started, and nothing else: no remote, no
+other agents' branches or work. Before each turn the
+view fetches those branches from a bundle the controller writes, inside the view's own sandbox (the
 agent's branch only moves forward). The controller never runs git inside a view. After each
 turn, and when the agent runs `swarm submit`, it fetches the agent's branch back, fast-forward only; a
 branch that cannot be taken is an incident `diverged` (and a refused submit), never forced. A view
@@ -1345,9 +1348,6 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 
 ## Known gaps
 
-- A sandboxed agent (`sandbox.kind` other than `none`) cannot merge a child run's branch: its git view
-  holds only its own branch and the run's. The child's work is on the branch for the operator, or for
-  an agent of an unsandboxed run.
 - Runs talk only within a family (parent, children, siblings). There is no channel between unrelated runs.
 - A child run whose parent was killed, not stopped, works on until its own limits end it; the parent
   takes it back when it is started again.

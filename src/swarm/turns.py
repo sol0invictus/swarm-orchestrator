@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from . import board, gitview, guard, mods, pricing, protocols, sandbox
+from . import board, family, gitview, guard, mods, pricing, protocols, sandbox
 from .config import AgentSpec
 from .errors import SwarmError
 from .harness import Failure, Parsed, TurnContext
@@ -225,7 +225,9 @@ class Turns:
         """The agent's git view, up to date. A view that holds commits its branch cannot take is put
         aside, with its work, and made again from the branch: the agent is not stuck on it for good."""
         try:
-            return await asyncio.wrap_future(self.offload(gitview.prepare, self.cfg, name))
+            return await asyncio.wrap_future(
+                self.offload(gitview.prepare, self.cfg, name, family.branches(self.db))
+            )
         except SwarmError as e:
             kept = await asyncio.wrap_future(self.offload(gitview.discard, self.cfg, name))
             self.incident(
@@ -234,7 +236,9 @@ class Turns:
                 "diverged",
                 f"the view was not brought up to date ({e}); its work is kept in {kept}",
             )
-            return await asyncio.wrap_future(self.offload(gitview.prepare, self.cfg, name))
+            return await asyncio.wrap_future(
+                self.offload(gitview.prepare, self.cfg, name, family.branches(self.db))
+            )
 
     async def _command(self, spec: AgentSpec, row: dict, turn: int, prompt: str) -> tuple | None:
         """(argv, env, worktree, host, session) for the turn, or None when no host is up to run it."""

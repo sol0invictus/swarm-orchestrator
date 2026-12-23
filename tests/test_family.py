@@ -1,5 +1,9 @@
 """Runs that start runs, and the channel between them (family.py)."""
 
+import platform
+import shutil
+
+import pytest
 from conftest import HEAD, NEVER, WORKERS, run_to_finish, serving, wait_for
 
 from swarm import family, lock, runend
@@ -119,3 +123,29 @@ def test_a_child_stops_with_its_parent_and_starts_again_with_it(make):
     with serving(cfg, db, again):
         wait_for(lambda: lock.holder(where))
     assert not lock.holder(where)
+
+
+ADOPT = """
+cat > /dev/null
+dir=$(dirname "$0")
+if [ ! -f "$dir/spawned" ]; then
+  touch "$dir/spawned"
+  swarm spawn kid --goal "write kid.txt" --task "write kid.txt" --agents w=1 > /dev/null
+elif git rev-parse -q --verify swarm/kid/main > /dev/null && [ ! -f kid.txt ]; then
+  git merge -q swarm/kid/main && swarm submit "the kid's work" > /dev/null
+fi
+"""
+
+
+@pytest.mark.skipif(
+    not (platform.system() == "Darwin" and shutil.which("sandbox-exec")), reason="runs sandbox-exec"
+)
+def test_a_sandboxed_agent_merges_the_work_of_the_run_it_started(make):
+    work = WORK.replace('swarm tell t "kid here" > /dev/null\n', "")
+    cfg, db, ctl = make(
+        HEAD + '[spawn]\nwho = "anyone"\n[sandbox]\nkind = "os"\nguard = false\n' + TEAM,
+        {"lead.sh": ADOPT, "work.sh": work},
+    )
+    run_to_finish(cfg, db, ctl, 240)
+    assert db.val("SELECT status FROM submissions WHERE title='the kid''s work'") == "merged"
+    assert git(cfg.run.repo, "show", f"{cfg.integration_branch}:kid.txt") == "made"
