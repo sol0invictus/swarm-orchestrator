@@ -119,7 +119,10 @@ def status(target: str) -> None:
     print(f"{db.meta('run_name')}: {state}, {s['duration_minutes']:.1f} min, data in {data_dir}")
     for key in ("agents", "turns", "tokens_in", "tokens_out", "usd", "submissions", "merged", "rejected",
                 "tasks", "tasks_done", "messages", "eval_first", "eval_final", "incidents"):  # fmt: skip
-        print(f"  {key:<14} {s[key]}")
+        print(
+            f"  {key:<14} {s[key]}"
+            + (f" (estimated: {s['usd_estimated']:.4f})" if key == "usd" and s["usd_estimated"] else "")
+        )
     for e in compute(db)["verify_evidence"][:5]:
         print(f"  verify run     exit {e['rc']} on {e['sha'][:10]} by {e['agent']}: {e['cmd']}")
     for r in db.q(

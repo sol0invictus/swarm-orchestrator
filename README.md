@@ -457,10 +457,35 @@ logged as a `loop` incident, and counts as a failed turn.
 
 **Usage while a turn runs.** Cost and tokens are added to an agent's totals as the harness reports
 them, about every 2 seconds, not when the turn ends. Claude reports tokens per call, so tokens (and
-`limits.max_tokens`) are live; it reports cost only in its final line, so cost is added then, and
-Codex adds its usage at the end of the turn. When the agent's own budget or the run's is used up
-mid-turn, the turn is stopped. Agents show when their current turn began (`turn_started`; `status`
-gives `turn_minutes`, the dashboard the longest running turn).
+`limits.max_tokens`) are live; it reports cost only in its final line, and Codex adds its usage at
+the end of the turn. When the agent's own budget or the run's is used up mid-turn, the turn is stopped.
+Agents show when their current turn began (`turn_started`; `status` gives `turn_minutes`, the dashboard
+the longest running turn).
+
+**Prices.** Codex reports tokens but no dollars. Say what its models cost, per million tokens, and
+its cost is tokens times price:
+
+```toml
+[prices."gpt-5.1-codex"]
+input = 1.25
+cached_input = 0.125   # optional: without it, cached input costs the input price
+output = 10
+```
+
+There are no built-in prices; a model with no entry is never priced. If any of `limits.max_usd`,
+`max_usd_per_turn` or `max_run_usd` is set, every agent whose harness reports no cost must have a
+price for its model, or the config is refused and names the model. A price also lets a turn of a
+harness that reports cost only at its end (Claude) be priced live from its tokens, which is how
+`limits.max_usd_per_turn` can act mid-turn (cached input is then counted at the input price, so the cap
+errs early). Dollars that are tokens times price are marked as estimated: `swarm status` says
+"(estimated: ...)", the dashboard header "($x estimated)", `metrics.json` has `usd_estimated`
+for the run and for each agent, and the report marks such an agent's dollars with `~`. A Claude turn
+that ends without Claude Code's own cost (it was stopped) is priced the same way.
+
+**Cost cap per turn.** `limits.max_usd_per_turn` is enforced by the controller from what the turn has
+itself used: the turn is stopped when its own spend passes the cap (treated like a timeout: its work is kept, it is no
+failure, and the agent runs again; the turn's error reads "turn cost cap reached"). Claude Code still gets the cap as
+its own `--max-budget-usd`, which counts a resumed session's whole cost, so it can stop a turn earlier.
 
 **Turn timeout.** A turn that runs longer than `limits.turn_timeout_minutes` (30; 0 turns it off) is
 stopped, even if it keeps producing output: the harness gets SIGTERM, and SIGKILL 5 seconds later
@@ -721,7 +746,7 @@ Each of these is a config key, so each can be a study variant.
 | When a run counts as finished | `run.stop_when` (`quiescent`, `tasks_done`, `verified`), `agents.<name>.can_verify` |
 | Rules that are asked for, or enforced | `sandbox.guard`, `sandbox.guard_rules` |
 | Robustness to failures | `chaos.kill_probability` (a turn is killed), `chaos.death_every_minutes` (an agent is removed for good) |
-| Budgets | everything in `[limits]` |
+| Budgets | everything in `[limits]`, and `[prices]` for harnesses that report no cost |
 
 ## Studies
 
@@ -1062,10 +1087,8 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's
   branches. Network access is not restricted unless you pass `--network` in `sandbox.args`.
-- `max_usd_per_turn` is passed to Claude Code as `--max-budget-usd`. Claude Code reports cost as a
-  running total for a resumed session, so this cap may act per session, not per turn.
-- Codex reports tokens but not cost, so dollar budgets only apply to Claude Code agents.
-- Compaction counts rely on Claude Code's `compact_boundary` event and are not verified.
+- Compaction counts rely on Claude Code's `compact_boundary` event. They are tested against a stream
+  in the documented shape, not against a capture of a real compaction.
 - A dotted line is chosen when an agent joins (the least loaded agent of the template) and does not
   move when agents leave; a dotted-line manager cannot be changed while the run is live, and
   `self_organize` moves the primary line only.
