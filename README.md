@@ -634,7 +634,10 @@ turns run in `.swarm/<run>/views/<agent>`, a repository of its own that holds th
 integration branch and nothing else: no remote, no other agents' branches or work. Before each turn the
 controller fetches the two branches into the view (the agent's branch only moves forward). After each
 turn, and when the agent runs `swarm submit`, it fetches the agent's branch back, fast-forward only; a
-branch that cannot be taken is an incident `diverged` (and a refused submit), never forced. Uncommitted
+branch that cannot be taken is an incident `diverged` (and a refused submit), never forced. A view
+that holds commits its branch cannot follow is moved aside, work and all, to `views/<agent>.stranded-<time>`
+at the next turn (incident `diverged`) and made again from the branch. With kind `os` the OS also refuses
+the turn any read of the repository's git directory, so the other branches cannot be reached by `git --git-dir`. Uncommitted
 files stay in the view; `swarm submit` does not warn about them as it does without a sandbox. The
 integration branch the agent sees is the one from the start of its turn.
 

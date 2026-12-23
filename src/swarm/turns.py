@@ -82,6 +82,21 @@ class Turns:
             self.incident(name, turn, rule, text)
             mods.action.get(action)(self, name, rule, text)
 
+    async def _view(self, name: str, turn: int) -> Path:
+        """The agent's git view, up to date. A view that holds commits its branch cannot take is put
+        aside, with its work, and made again from the branch: the agent is not stuck on it for good."""
+        try:
+            return await asyncio.to_thread(gitview.prepare, self.cfg, name)
+        except SwarmError as e:
+            kept = await asyncio.to_thread(gitview.discard, self.cfg, name)
+            self.incident(
+                name,
+                turn,
+                "diverged",
+                f"the view was not brought up to date ({e}); its work is kept in {kept}",
+            )
+            return await asyncio.to_thread(gitview.prepare, self.cfg, name)
+
     async def _run_turn(self, spec: AgentSpec, row: dict, prompt: str, notes: list[dict], cause: str) -> None:
         name, lim = spec.name, self.cfg.limits
         adapter = mods.harness.get(spec.harness)
@@ -89,8 +104,8 @@ class Turns:
         resume = bool(row["session_id"])
         session = row["session_id"] or adapter.new_session()
         dirs = [str(self.notes_dir)] if self.cfg.session.notes else []
-        views = gitview.on(self.cfg)  # a sandboxed agent works in a git repository of its own
-        wt = await asyncio.to_thread(gitview.prepare, self.cfg, name) if views else self.cfg.worktree(name)
+        views = sandbox.on(self.cfg)  # a sandboxed agent works in a git repository of its own
+        wt = await self._view(name, turn) if views else self.cfg.worktree(name)
         ctx = TurnContext(str(wt / ".git") if views else self.git_dir, dirs, lim, self._guarded(spec))
         argv = adapter.argv(spec, prompt, session, resume, ctx)
         more = {k: str(v) for fn in mods.env.each(self.cfg.mods) for k, v in (fn(self, spec) or {}).items()}

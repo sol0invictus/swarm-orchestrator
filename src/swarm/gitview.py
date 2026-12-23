@@ -5,6 +5,7 @@ and nothing else: no remote, no shared git directory, so it cannot list or read 
 The controller fetches the agent's branch in before a turn and back (fast-forward only) after it and
 when the agent submits. This is the same exchange the ssh sandbox makes with a host (remote.py)."""
 
+import time
 from pathlib import Path
 
 from . import sandbox
@@ -12,12 +13,13 @@ from .config import Config
 from .mergeq import git
 
 
-def on(cfg: Config) -> bool:
-    return sandbox.on(cfg)
-
-
 def path(cfg: Config, name: str) -> Path:
     return cfg.data_dir / "views" / name
+
+
+def work(cfg: Config, name: str) -> Path:
+    """Where the agent's files are: its view if it has one, else its worktree."""
+    return path(cfg, name) if sandbox.on(cfg) else cfg.worktree(name)
 
 
 def prepare(cfg: Config, name: str) -> Path:
@@ -50,3 +52,12 @@ def collect(cfg: Config, name: str) -> None:
         wt = cfg.worktree(name)
         git(wt, "fetch", "-q", str(view), cfg.branch(name))
         git(wt, "merge", "-q", "--ff-only", "FETCH_HEAD")
+
+
+def discard(cfg: Config, name: str) -> Path:
+    """Move a view that cannot follow its branch aside, with whatever it holds, so the next `prepare`
+    starts again from the branch. Returns where it went."""
+    view = path(cfg, name)
+    kept = view.with_name(f"{name}.stranded-{int(time.time())}")
+    view.rename(kept)
+    return kept

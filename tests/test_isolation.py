@@ -7,7 +7,7 @@ import threading
 import pytest
 from conftest import HEAD, WORKERS, commit, run_to_finish, statuses
 
-from swarm import gitview, netproxy, sandbox
+from swarm import gitview, netproxy, sandbox, upkeep
 from swarm.config import ConfigError, load
 from swarm.mergeq import SwarmError, git
 
@@ -70,6 +70,26 @@ def test_the_swarm_commands_in_a_turn_submit_what_the_view_holds(make):
     assert statuses(db) == ["merged"]
     shown = git(cfg.run.repo, "show", f"{cfg.integration_branch}:branches.txt").split()
     assert sorted(shown) == sorted([cfg.branch("w"), cfg.integration_branch])
+
+
+def test_a_view_that_cannot_follow_its_branch_is_put_aside_and_made_again(make):
+    cfg, db, ctl = make(HEAD + WORKERS.format(n=1))
+    view = gitview.prepare(cfg, "w")
+    (view / "a.txt").write_text("a\n")
+    git(view, "add", "a.txt")
+    git(view, "commit", "-q", "-m", "in the view")
+    commit(cfg, "w", "b.txt", "b\n")  # the branch moved on without it
+    fresh = asyncio.run(ctl._view("w", 1))
+    assert fresh == view and git(fresh, "log", "-1", "--format=%s") == "w edits b.txt"
+    (kept,) = view.parent.glob("w.stranded-*")
+    assert git(kept, "log", "-1", "--format=%s") == "in the view"
+    assert [r["rule"] for r in db.q("SELECT rule FROM incidents")] == ["diverged"]
+
+
+def test_the_overlap_scan_reads_the_view_of_a_sandboxed_agent(make):
+    cfg, _, ctl = make(HEAD + '[sandbox]\nkind = "docker"\n' + WORKERS.format(n=1))
+    (gitview.prepare(cfg, "w") / "new.txt").write_text("x\n")
+    assert upkeep.changed_files(ctl, "w") == {"new.txt"}
 
 
 def test_the_allowlist_names_a_host_and_its_subdomains():
@@ -156,6 +176,32 @@ def test_the_profile_opens_only_the_named_ports_of_this_machine(tmp_path):
     assert shut.index("(deny network-outbound)") < shut.index('(remote ip "localhost:8787")')
     assert '(remote ip "localhost:4000")' in shut
     assert "network" not in sandbox.profile(tmp_path, [], [])
+
+
+def test_the_profile_hides_a_folder_after_opening_the_agents_own(tmp_path):
+    p = sandbox.profile(tmp_path, [str(tmp_path / "view")], [], None, [str(tmp_path / "repo" / ".git")])
+    assert p.index("allow file-read* file-write*") < p.index(
+        f'(deny file-read* file-write* (subpath "{tmp_path.resolve()}/repo/.git"))'
+    )
+    assert "--tmpfs" in sandbox.bwrap_args(tmp_path, [], [], [str(tmp_path / "repo" / ".git")])
+
+
+@MAC_ONLY
+def test_a_turn_cannot_read_the_repositorys_git_directory(make, tmp_path):
+    script = (
+        "cat > /dev/null\n"
+        "[ -f seen.txt ] && exit 0\n"
+        f"git --git-dir={tmp_path}/repo/.git branch -a > /dev/null 2>&1 && echo read > seen.txt || echo refused > seen.txt\n"
+        "git add -A; git commit -qm probe; swarm submit probe\n"
+    )
+    cfg, db, ctl = make(
+        HEAD
+        + '[sandbox]\nkind = "os"\nguard = false\n'
+        + WORKERS.format(n=1).replace('"true"', '"bash {dir}/s.sh"'),
+        {"s.sh": script},
+    )
+    run_to_finish(cfg, db, ctl, timeout=240)
+    assert git(cfg.run.repo, "show", f"{cfg.integration_branch}:seen.txt") == "refused"
 
 
 PROBE = """
