@@ -116,6 +116,15 @@
   <div id="ferr" style="color:var(--bad)"></div>
   <div class="form" style="justify-content:flex-end"><button type="button" id="fcancel">Cancel</button><button class="primary" id="fgo">Start fork</button></div>
 </form></dialog>
+<dialog id="cdlg"><form id="cform"><input type="hidden" id="cnew">
+  <h3 id="ctitle">Config</h3>
+  <label>File<input id="cfile" placeholder="for example: review.toml" autocomplete="off" spellcheck="false" required></label>
+  <label id="cgoalbox">Goal for the planner (optional: one model call writes the config)<input id="cgoal" autocomplete="off"></label>
+  <label>Contents<textarea id="ctext" rows="16" spellcheck="false"></textarea></label>
+  <div class="dim">The file is checked before it is written. A run config has [[agents]]; a study has [study].</div>
+  <div id="cerr" style="color:var(--bad)"></div>
+  <div class="form" style="justify-content:flex-end"><button type="button" id="ccancel">Cancel</button><button class="primary" id="csave">Save</button></div>
+</form></dialog>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -206,7 +215,7 @@ function project(p) {
         <select id="config">${p.configs.map(c => `<option value="${esc(c.file)}" data-name="${esc(c.name)}">${esc(c.file)} - ${c.agents} agents</option>`).join("")}</select>
         <input id="rname" placeholder="Run name" size="22" autocomplete="off" spellcheck="false">
         <button class="primary">Start run</button><span class="dim">The agents start at once and use tokens until the run finishes.</span></form><div id="goerr" style="color:var(--bad);margin-top:6px"></div>`
-      : `<span class="dim">This folder has no run config. Put a swarm.toml in it to start runs from here.</span>`) + `</div>`;
+      : `<span class="dim">This folder has no run config.</span>`) + `<div class="form" style="margin-top:8px"><button data-newcfg="1">New config</button>${p.configs.length ? `<button data-edit="config">Edit config</button>` : ""}</div></div>`;
     if (p.configs.length) $("rname").placeholder = p.configs[0].name;
   }
   const row = r => { const acts = [
@@ -224,7 +233,7 @@ function project(p) {
       <tbody>${runs.map(row).join("")}</tbody></table>` : `<div class="empty">No runs yet. Start one above.</div>`) + `</div>` +
     (p.studies.length ? `<div class="sect flush"><h3>Studies</h3><table><thead><tr><th>Study</th><th>Compares</th><th class="num">Repeats</th><th class="num">Runs so far</th><th></th></tr></thead><tbody>
       ${p.studies.map(s => `<tr><td><b>${esc(s.name)}</b> <span class="dim">${esc(s.file)}</span></td><td>${s.variants.map(esc).join(", ")}</td><td class="num">${s.repeats}</td>
-        <td class="num">${runs.filter(r => r.study === s.name).length}</td><td class="acts">${s.report ? `<button data-study="${esc(s.name)}">Report</button>` : `<span class="dim">no report yet</span>`}</td></tr>`).join("")}</tbody></table></div>` : "");
+        <td class="num">${runs.filter(r => r.study === s.name).length}</td><td class="acts">${s.running ? `<span class="dim">running</span>` : `<button data-runstudy="${esc(s.file)}" title="Runs every variant, repeats times each, and uses tokens">Start</button>`}<button data-editfile="${esc(s.file)}">Edit</button>${s.report ? `<button data-study="${esc(s.name)}">Report</button>` : `<span class="dim">no report yet</span>`}</td></tr>`).join("")}</tbody></table></div>` : "");
 }
 
 function render() {
@@ -237,6 +246,12 @@ async function poll(force) {
   const next = await api("/api/hub/projects"), text = JSON.stringify(next);
   projects = next;
   if (force || text !== drawn) { drawn = text; render(); }
+}
+function editor(file, text, isNew) {
+  $("cnew").value = isNew ? "1" : ""; $("ctitle").textContent = isNew ? "New config" : "Edit " + file;
+  $("cfile").value = file; $("cfile").readOnly = !isNew; $("ctext").value = text; $("cgoal").value = ""; $("cerr").textContent = "";
+  $("cgoalbox").style.display = isNew ? "" : "none"; $("ctext").placeholder = isNew ? "Leave empty for a starter config" : "";
+  $("cdlg").showModal();
 }
 const openHtml = html => window.open(URL.createObjectURL(new Blob([html], {type: "text/html"})));
 
@@ -255,6 +270,10 @@ document.addEventListener("click", async e => {
       $("fdlg").showModal();
     }
     else if (t.id === "fcancel") $("fdlg").close();
+    else if (t.id === "ccancel") $("cdlg").close();
+    else if (d.newcfg) editor("", "", true);
+    else if (d.edit || d.editfile) { const file = d.editfile || $("config").value; editor(file, (await api(`/api/hub/projects/${sel}/files/${file}`)).text, false); }
+    else if (d.runstudy) { if (confirm(`Start study ${d.runstudy}? Its runs start at once and use tokens.`)) { await api("/api/hub/studies", {project: sel, file: d.runstudy}); await poll(true); } }
     else if (d.report) openHtml(await api(`/r/${d.report}/api/report`, undefined, true));
     else if (d.study) openHtml(await api(`/api/hub/projects/${sel}/studies/${d.study}`, undefined, true));
     else if (pick) { sel = localStorage.swarmProject = pick.dataset.sel; $("view").scrollTop = 0; render(); }
@@ -273,6 +292,11 @@ document.addEventListener("submit", async e => {
     try { await api(`/api/hub/runs/${$("fkey").value}/fork`, {checkpoint: $("fat").value, name: $("fname").value.trim(), set: $("fset").value}); $("fdlg").close(); await poll(true); }
     catch (err) { $("ferr").textContent = err.message; }
     button.disabled = false;
+  } else if (e.target.id === "cform") {
+    $("cerr").textContent = ""; $("csave").disabled = true;
+    try { await api(`/api/hub/projects/${sel}/files/${$("cfile").value.trim()}`, {new: !!$("cnew").value, text: $("ctext").value, goal: $("cgoal").value.trim()}); $("cdlg").close(); formFor = ""; await poll(true); }
+    catch (err) { $("cerr").textContent = err.message; }
+    $("csave").disabled = false;
   } else if (e.target.id === "go") {
     const button = e.target.querySelector("button");
     $("goerr").textContent = ""; button.disabled = true;
