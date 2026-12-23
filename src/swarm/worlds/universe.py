@@ -26,7 +26,7 @@ INPUTS = [
 OUTPUTS = ["yield", "drift", "glow", "torque", "decay", "gain", "lag", "bloom"]
 NAMES = ["Halden", "Mirov", "Tessel", "Okoro", "Varga", "Lindqvist", "Sato", "Abara", "Quill", "Ferro"]
 INSTRUMENTS = {
-    "survey": {"cost": 0.2, "noise": 0.25, "bias": 0.10, "reach": 1.0, "license": 0,
+    "survey": {"cost": 0.5, "noise": 0.3, "bias": 0.10, "reach": 1.0, "license": 0,
                "about": "fast and crude; covers the whole range of every input"},
     "bench": {"cost": 1.0, "noise": 0.06, "bias": 0.05, "reach": 0.6, "license": 0,
               "about": "the standard instrument; only the middle 60% of each input's range"},
@@ -95,23 +95,45 @@ def _term(rng: random.Random, x: str, lo: float, hi: float, consts: list[float])
     ])  # fmt: skip
 
 
-def generate(seed: int, count: int = 8) -> dict:
+def _pair(rng: random.Random, a: dict, b: dict, consts: list[float]) -> str:
+    """Two inputs that act together, so neither can be worked out with the other held still."""
+    x, y, k = a["name"], b["name"], rng.choice(consts)
+    return rng.choice([
+        f"exp(-{k}*{x}*{y}/{a['hi'] * b['hi']})",
+        f"{x}**(0.5+{y}/{b['hi']})",
+        f"(1+0.5*sin(2*pi*{x}/{a['hi']}+pi*{y}/{b['hi']}))",
+        f"{x}/({x}+{y})",
+        f"tanh({k}*{x}/{y})",
+    ])  # fmt: skip
+
+
+def generate(seed: int, count: int = 8, hard: bool = False) -> dict:
     """A universe: `count` phenomena of rising difficulty. A phenomenon has 1 to 3 inputs that matter
-    and up to 2 that do not; the hardest add a second, additive effect."""
+    and up to 2 that do not; the hardest add a second, additive effect.
+
+    A hard universe has no easy phenomena: every law has 2 to 4 inputs that matter, two of them act
+    together, and from the second level on the law changes near the top of one input's range, where
+    only the instruments that cover the whole range can see it."""
     rng = random.Random(seed)
     consts = [round(rng.uniform(0.6, 2.8), 2) for _ in range(3)]
     phenomena = []
     for i in range(count):
         level = 1 + i * 3 // count
-        used = rng.sample(INPUTS, level + rng.randint(0, 2))
+        matter = level + 1 if hard else level
+        used = rng.sample(INPUTS, matter + rng.randint(0, 2))
         inputs = []
         for name in used:
             lo = rng.choice([0.5, 1.0, 2.0])
             inputs.append({"name": name, "lo": lo, "hi": lo + rng.choice([4.0, 9.0, 19.0])})
-        relevant = inputs[:level]
-        law = f"{round(rng.uniform(0.5, 9), 2)}*" + "*".join(
-            _term(rng, x["name"], x["lo"], x["hi"], consts) for x in relevant
-        )
+        relevant = inputs[:matter]
+        terms = [_term(rng, x["name"], x["lo"], x["hi"], consts) for x in relevant[2 if hard else 0 :]]
+        if hard:
+            terms.insert(0, _pair(rng, relevant[0], relevant[1], consts))
+        if hard and level > 1:  # a change of regime in the top 12% of one input's range
+            x = rng.choice(relevant)
+            edge = round(x["hi"] - 0.12 * (x["hi"] - x["lo"]), 2)
+            terms.append(f"(1+{round(rng.uniform(1.5, 4), 2)}*max(0, {x['name']}-{edge}))")
+        law = f"{round(rng.uniform(0.5, 9), 2)}*" + "*".join(terms)
         if level == 3:
             x = relevant[0]
             law += f" + {round(rng.uniform(0.5, 4), 2)}*{_term(rng, x['name'], x['lo'], x['hi'], consts)}"
@@ -130,8 +152,9 @@ def test_points(p: dict, n: int = 400) -> list[dict[str, float]]:
 
 
 def score(p: dict, model: str) -> float:
-    """How well a model describes a phenomenon's law over its whole range: 1 is exact, 0 is no
-    better than always answering the mean."""
+    """How well a model describes a phenomenon's law over its whole range: 1 is exact, and 0 is an
+    error half as large as the output's own spread. The rule is strict on purpose: a model of the
+    wrong form that merely follows the trend scores low."""
     names = [x["name"] for x in p["inputs"]]
     law, fn, points = formula(p["law"], names), formula(model, names), test_points(p)
     truth = [law(x) for x in points]
@@ -139,7 +162,7 @@ def score(p: dict, model: str) -> float:
     if any(math.isnan(g) for g in guess):
         return 0.0
     rmse = math.sqrt(statistics.fmean((t - g) ** 2 for t, g in zip(truth, guess, strict=True)))
-    return max(0.0, 1 - rmse / (statistics.pstdev(truth) or 1.0))
+    return max(0.0, 1 - 2 * rmse / (statistics.pstdev(truth) or 1.0))
 
 
 def fit(model: str, names: list[str], rows: list[tuple[dict[str, float], float]]) -> tuple[float, float]:

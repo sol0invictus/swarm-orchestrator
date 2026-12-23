@@ -55,7 +55,10 @@ def test_formulas_are_checked_and_laws_score_models():
     assert [p["level"] for p in u["phenomena"]] == [1, 1, 1, 2, 2, 2, 3, 3]
     p = u["phenomena"][0]
     assert universe.score(p, p["law"]) == 1 and universe.score(p, "3.0") == 0
-    assert 0.5 < universe.score(p, p["law"] + "*1.1") < 1  # close is worth something, exact is worth all
+    assert 0.4 < universe.score(p, p["law"] + "*1.1") < 0.6  # close is worth something, exact is worth all
+    hard = universe.generate(1, hard=True)["phenomena"]
+    assert all(len(q["relevant"]) == q["level"] + 1 for q in hard)  # no easy laws: inputs act together
+    assert all("max(0, " in q["law"] for q in hard[3:])  # and the law changes near the top of a range
 
 
 def test_measurements_cost_credits_and_instruments_differ(world):
@@ -209,6 +212,23 @@ def test_shocks_and_a_world_that_was_down(tmp_path):
     again.start()
     again.tick()
     assert again.day == 2  # no days passed while it was down
+
+
+def test_a_lab_can_only_measure_at_its_own_sites(tmp_path):
+    w = World.create(tmp_path / "w.db", ["ada", "bo", "cy", "di"], rules={"sites": 2, "hard": 1})
+    sites = [p["sites"] for p in w.universe["phenomena"]]
+    assert sites[:2] == [["ada", "bo"], ["bo", "cy"]]
+    assert all(sum(lab in s for s in sites) == 4 for lab in w.labs())  # every lab has half of the 8
+    with pytest.raises(WorldError, match="only bo and cy can measure it"):
+        w.act("ada", "pi", "measure", ["P2", "bench"])
+    assert "only bo and cy can measure it" in w.act("ada", "pi", "phenomena", [])
+    # What a lab cannot measure it can still get from a lab that can, and then publish on.
+    w.act("cy", "pi", "measure", ["P2", "bench", "--repeat", "20"])
+    w.act("cy", "pi", "offer", ["P2", "10"])
+    assert "bought 20" in w.act("ada", "pi", "buy", ["1"])
+    names = [x["name"] for x in w.phenomenon("P2")["inputs"]]
+    said = w.act("ada", "pi", "publish", ["P2", "--null", names[0], "--title", "t", "--abstract", "a"])
+    assert "published as paper 1" in said
 
 
 SCIENTIST = """

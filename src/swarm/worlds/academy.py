@@ -70,6 +70,8 @@ def rules(ctl, spec) -> str:
         "- The other labs are rivals and partners: you can write to them, sell or share data, publish together,",
         "  referee and replicate their work, sit on the panel that scores their proposals, and vote with them",
         "  on the Academy's own rules. Mail from the Academy and from other labs arrives in #academy.",
+        "- A lab can only measure a phenomenon where it has a site; `swarm phenomena` says which those are. For",
+        "  the others it needs data from a lab that has one: bought, shared, or published openly.",
         "- Do the analysis in your worktree: write data to a file with `swarm data <id> --csv > file.csv` and",
         "  fit it with your own code. A formula uses the inputs' names, numbers, + - * / **, and exp, log,",
         "  sqrt, sin, cos, tanh, abs, min, max.",

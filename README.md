@@ -1169,6 +1169,9 @@ uv run python -m swarm.worlds status ../academy     # where the world stands, wi
 organizations, models or sizes, and the world shows which kind of lab does well. `--set <rule>=<value>`
 sets a starting rule (`RULES` in `world.py` lists them, e.g. `grants=track` or `day_seconds=600`), and
 `--shock <day>:<kind>` schedules a `new_phenomenon`, a `budget_cut` or a `recalibration`.
+Two rules make a world harder and the labs more dependent on each other: `hard=1` generates laws in
+which inputs act together and the law changes near the top of a range, and `sites=2` lets only two
+labs measure each phenomenon, so every lab needs other labs' data for the rest.
 
 What a lab's agents can do, all through `swarm <command>`:
 

@@ -23,7 +23,11 @@ RULES = {
     "day_seconds": 120,  # how long a day of the world lasts
     "seed_credits": 400,  # what a lab starts with
     "turn_cost": 2,  # what a lab pays for each turn one of its agents takes
-    "open_phenomena": 5,  # phenomena known at the start; the rest open through [[shocks]]
+    "open_phenomena": 5,  # phenomena known at the start; the rest open through shocks
+    "hard": 0,  # 1: a universe with no easy laws (see universe.generate)
+    # How many labs have a site for each phenomenon, where only they can measure it. 0: every lab can
+    # measure everything. With fewer sites than labs, a lab needs other labs' data for the rest.
+    "sites": 0,
     "pool": 500,  # a phenomenon's prize pool, times its level
     "min_points": 20,  # measurements a lab needs on a phenomenon to publish on it or replicate
     "publish_fee": 15,
@@ -122,6 +126,8 @@ class World:
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self.universe = self.meta("universe")
+        for p in self.universe["phenomena"]:  # a world made before labs had sites
+            p.setdefault("sites", self.labs())
         self.rng = random.Random(f"{self.universe['seed']}:{self.meta('draws', 0)}")
         self._scale: dict[str, float] = {}
 
@@ -136,8 +142,13 @@ class World:
         rules = {**RULES, **(rules or {})}
         db = sqlite3.connect(path, isolation_level=None)
         db.executescript(SCHEMA)
-        u = universe.generate(seed)
+        u = universe.generate(seed, hard=bool(rules["hard"]))
         opened = {p["id"]: 0 for p in u["phenomena"][: rules["open_phenomena"]]}
+        for i, p in enumerate(
+            u["phenomena"]
+        ):  # sites go round the labs: each lab shares sites with different labs
+            n = rules["sites"] or len(labs)
+            p["sites"] = sorted(labs[(i + j) % len(labs)] for j in range(min(n, len(labs))))
         for key, value in {
             "universe": u, "rules": rules, "opened": opened, "shocks": shocks or [], "t0": None, "day": 0,
             "epoch": 0, "carry": 0, "token": secrets.token_urlsafe(24),
@@ -241,6 +252,11 @@ class World:
             "SELECT 1 FROM licenses WHERE lab=? AND instrument=?", lab, instrument
         ):
             raise WorldError(f"the lab has no license for {instrument}: `swarm license {instrument}`")
+        if lab not in p["sites"]:
+            raise WorldError(
+                f"your lab has no site for {p['id']}: only {' and '.join(p['sites'])} can measure it. "
+                "Get their data: `swarm offers`, `swarm wire <lab>`, or a paper with open data."
+            )
         edge = (1 - inst["reach"]) / 2
         for x in p["inputs"]:
             lo, hi = x["lo"] + edge * (x["hi"] - x["lo"]), x["hi"] - edge * (x["hi"] - x["lo"])
@@ -560,8 +576,13 @@ def _phenomena(w: World, lab: str, agent: str, pos: list, opt: dict) -> str:
     for p in w.universe["phenomena"]:
         if p["id"] in w.meta("opened"):
             n = w.one("SELECT COUNT(*) AS n FROM papers WHERE phenomenon=?", p["id"])["n"]
+            where = (
+                "you can measure it"
+                if lab in p["sites"]
+                else f"only {' and '.join(p['sites'])} can measure it"
+            )
             out.append(
-                f"{p['id']} {p['name']}: inputs {', '.join(x['name'] for x in p['inputs'])}; prize pool "
+                f"{p['id']} {p['name']} ({where}): inputs {', '.join(x['name'] for x in p['inputs'])}; prize pool "
                 f"{w.rules['pool'] * p['level']:g}; best resolved model scores {w.best(p['id']):.2f}; {n} paper(s)"
             )
     return "\n".join(out)
@@ -573,7 +594,9 @@ def _phenomenon(w: World, lab: str, agent: str, pos: list, opt: dict) -> str:
     out = [f"{p['id']}, the {p['name']}. Its output depends on some of these inputs, by a law nobody knows:"]
     out += [f"    {x['name']}: {x['lo']:g} to {x['hi']:g}" for x in p["inputs"]]
     out.append(
-        f"A model is scored over the whole range of every input: 1 is exact, 0 is no better than the mean. "
+        f"Labs with a site for it, the only ones that can measure it: {', '.join(p['sites'])}. "
+        f"A model is scored over the whole range of every input: 1 is exact, and it falls to 0 when the error "
+        f"is half the output's own spread, so a model that only follows the trend scores low. "
         f"The pool of {w.rules['pool'] * p['level']:g} credits pays for each improvement on the best resolved "
         f"model, now {w.best(p['id']):.2f}. Showing that an input does not matter pays 5% of the pool, once."
     )
