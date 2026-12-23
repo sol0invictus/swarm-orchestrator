@@ -4,6 +4,7 @@ from pathlib import Path
 
 from conftest import HEAD, SOLO, WORKERS, run_to_finish, statuses
 
+from swarm import gitview
 from swarm.mergeq import git
 
 # Stands in for docker: records the call, then runs the command on this machine.
@@ -45,7 +46,7 @@ def test_turns_and_the_gate_run_in_containers(make, tmp_path):
     finally:
         del os.environ["SWARM_TEST_SECRET"]
     assert statuses(db) == ["merged"]
-    home, wt = cfg.data_dir / "homes" / "w", cfg.worktree("w")
+    home, wt = cfg.data_dir / "homes" / "w", gitview.path(cfg, "w")
     assert git(cfg.run.repo, "show", f"{cfg.integration_branch}:w.txt") == f"{home} w"
     turn, gate = (tmp_path / "docker.log").read_text().splitlines()[:2]
     assert turn.startswith("run --rm -i --init --name swarm-t-w-1-") and f"-w {wt} -v {wt}:{wt}" in turn
