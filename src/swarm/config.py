@@ -52,6 +52,7 @@ class Merge:
     require_approval: bool = False  # the operator approves each submission
     required_reviews: int = 0  # approvals needed from other agents before the queue takes it
     batch_size: int = 1  # merge up to N submissions per test run; falls back to one by one on failure
+    preflight: str = ""  # quick command run on the merged result at submit (lint, say); failing refuses it
     score_command: str = ""  # prints a number; a merge must not lower it
     min_score_delta: float = 0.0  # required improvement over the current score
     judge: str = ""  # acceptance criteria in plain words; a model reads the change and accepts or rejects it

@@ -184,6 +184,7 @@ def compute(db: DB) -> dict:
 
     merged = [s for s in subs if s["status"] == "merged"]
     rejected = [s for s in subs if s["status"] == "rejected"]
+    merged_tasks = {s["task"] for s in merged if s["task"]}
     by_reason: dict[str, int] = {}
     for s in rejected:
         by_reason[s["reason"] or "other"] = by_reason.get(s["reason"] or "other", 0) + 1
@@ -291,6 +292,10 @@ def compute(db: DB) -> dict:
         "median_minutes_to_verdict": _median(list(waits.values())),  # submitted to its last review
         "max_minutes_to_verdict": max(waits.values(), default=None),
         "submissions_per_merge": _share(len(subs), len(merged)),  # 1 means no rework
+        "submissions_per_merged_task": _share(  # the same, for the submissions made for tasks that merged
+            sum(1 for s in subs if s["task"] in merged_tasks), len(merged_tasks)
+        ),
+        "preflight_refused": int(db.meta("preflight_refused", "0")),  # refused at submit; not rejections
         "median_minutes_queue_wait": _median(  # last review (or submit) to merged: the queue and the gate
             [(s["finished"] - max(verdict_at.get(s["id"], 0), s["ts"])) / 60 for s in merged if s["finished"]]
         ),
