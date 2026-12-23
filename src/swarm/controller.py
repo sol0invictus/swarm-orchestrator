@@ -250,14 +250,14 @@ class Controller(Lifecycle, Briefing, Turns):
 
     def sample(self) -> None:
         self.db.x(
-            "INSERT OR REPLACE INTO samples SELECT ?, COUNT(*), SUM(state='running'), SUM(hold NOT IN ('', 'retired')), "
-            "SUM(state='exhausted'), "
+            "INSERT OR REPLACE INTO samples SELECT ?, SUM(hold!='retired'), SUM(state='running' AND hold!='retired'), SUM(hold NOT IN ('', 'retired')), "
+            "SUM(state='exhausted' AND hold!='retired'), "
             "(SELECT COUNT(*) FROM submissions WHERE status IN ('queued','testing')), "
             "(SELECT COUNT(*) FROM submissions WHERE status IN ('in_review','awaiting_approval')), "
             "(SELECT COUNT(*) FROM submissions WHERE status='merged'), "
             "(SELECT COUNT(*) FROM submissions WHERE status='rejected'), "
             "(SELECT COUNT(*) FROM messages), (SELECT COUNT(*) FROM tasks WHERE status='done'), "
-            "SUM(turns), SUM(tokens_in), SUM(tokens_out), SUM(usd) FROM agents WHERE hold!='retired'",
+            "SUM(turns), SUM(tokens_in), SUM(tokens_out), SUM(usd) FROM agents",
             time.time(),
         )  # fmt: skip
 

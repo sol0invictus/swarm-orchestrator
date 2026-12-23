@@ -122,6 +122,12 @@ ADDED = [
 
 
 OPERATOR_FILE = "operator.token"
+# The one place run totals come from: every agent that ever ran, those who left included.
+TOTALS = (
+    "SELECT COUNT(*) AS agents, COALESCE(SUM(hold!='retired'), 0) AS active, COALESCE(SUM(turns), 0) AS turns, "
+    "COALESCE(SUM(tokens_in), 0) AS tokens_in, COALESCE(SUM(tokens_out), 0) AS tokens_out, "
+    "COALESCE(SUM(tokens_in + tokens_out), 0) AS tokens, COALESCE(SUM(usd), 0) AS usd FROM agents"
+)
 
 
 def digest(token: str) -> str:
@@ -217,6 +223,10 @@ class DB:
         """The name of the agent this token belongs to, or None."""
         row = self.one("SELECT name FROM agents WHERE token=? AND hold!='retired'", digest(token))
         return row["name"] if token and row else None
+
+    def totals(self) -> dict:
+        """Agents, turns, tokens and dollars over every agent that ever ran, those who left included."""
+        return self.one(TOTALS) or {}
 
     def agent(self, name: str) -> dict | None:
         return self.one("SELECT * FROM agents WHERE name=?", name)
