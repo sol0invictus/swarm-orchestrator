@@ -95,6 +95,13 @@ older code that meets a newer database refuses with "this run was written by a n
 (schema N); upgrade" (the hub lists no such run and its commands refuse it with that text). Whoever
 changes `SCHEMA` or `ADDED` in `db.py` bumps `SCHEMA_VERSION`.
 
+The process that drives a run (`swarm serve`, or the hub) holds a lock on `driver.lock` in the run's data
+folder until it stops or dies. The hub shows a run as "running elsewhere" while another process holds it,
+and refuses to resume or reopen it then, finished or not. A crashed run is never mistaken for a live one,
+because the operating system drops the lock with the process. A second `swarm serve` of the same run is
+refused with the pid and code version of the first (after retrying for about a second). Looking at who holds
+the lock only reads, so the hub listing runs never makes a starting `swarm serve` fail.
+
 ## From Claude Code and Codex
 
 `swarm mcp` is an MCP server with the operator's controls, so you can run and steer swarms by talking to
@@ -586,7 +593,12 @@ uv run swarm serve /tmp/vote/swarm.toml
 
 While a run is going it saves a checkpoint every `run.checkpoint_minutes` (5 by default; 0 turns it
 off), and whenever you press Checkpoint in the dashboard. A checkpoint is a copy of the run's database
-and notes, plus where the integration branch and every agent's branch stood.
+and notes, plus where the integration branch and every agent's branch stood. The copy leaves out the
+tables that only ever grow (`events`, `samples`, `incidents`, `org_changes`, `verifications`; `events`
+is by far the largest in a long run): the checkpoint records how far each had grown, and a fork takes
+those rows from the run's own database. So a fork needs the run's folder to be there. On the database
+of `examples/loadtest.py --agents 20` a checkpoint went from 327,680 to 196,608 bytes (taking it from
+9 to 11 ms); the saving grows with the length of the run, since the events do.
 
 A fork is a new run that starts from a checkpoint, with config changes if you want them. That is how
 you ask "what if they had been organized differently from minute 5 on": fork the same checkpoint
@@ -1104,9 +1116,9 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - A mod's replacement of an MCP tool changes `swarm wait`, `set`, `link` and `command`, but not the other operator commands that read the run directly (`swarm status`, `report`, `export`, `read`, `post`, ...).
 
-- Checkpoints are full copies of the run's database, so long runs with many agents use disk: raise
-  `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
-  automatic ones.
+- A checkpoint still copies the tables that change (agents, tasks, messages, submissions...), so long
+  runs with many agents use disk: raise `run.checkpoint_minutes`, set it to 0, or set
+  `run.keep_checkpoints` to keep only the newest automatic ones.
 - A reviewer who tries to message a plant's stand-in author gets "no such recipient", which can give the plant away.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
@@ -1120,7 +1132,5 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
   weight in later auctions, and only when `org.use_records` is on.
 - A change judged in parts costs one model call per part and one more for the verdict.
-- The hub tells that another process is driving a run by recent writes to its database. A finished run
-  that `swarm serve` still has open looks idle, so do not reopen it from the hub while that server runs.
 - Runs the hub drives stop when the hub stops. Restarting the hub does not carry them over; resume them.
 - The hub starts runs from existing configs. It does not create or edit configs, or start studies.

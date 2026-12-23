@@ -99,6 +99,9 @@ CREATE TABLE IF NOT EXISTS verifications(
 CREATE TABLE IF NOT EXISTS judgments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, judge TEXT, kind TEXT, target TEXT, label TEXT, detail TEXT);
 """
+# Tables whose rows are only ever added, never changed or removed. A checkpoint keeps just how far each
+# had grown (its last rowid) instead of a copy; a fork takes the rows up to that point from the live run.
+LOGS = ("events", "samples", "incidents", "org_changes", "verifications")
 # The schema this code writes. Bump it whenever SCHEMA or ADDED changes: code opening a database with a
 # higher number refuses it, and a database with a lower one is migrated on open. 1 = no version stored.
 SCHEMA_VERSION = 2

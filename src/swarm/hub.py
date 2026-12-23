@@ -12,7 +12,6 @@ import os
 import secrets
 import sqlite3
 import threading
-import time
 import tomllib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -21,7 +20,7 @@ from pathlib import Path
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import fork
+from . import fork, lock
 from .config import NAME, Config, load, parse_override
 from .controller import Controller
 from .db import DB, OPERATOR_FILE, TOTALS, check_version
@@ -31,8 +30,6 @@ from .runproc import Children, forward
 from .server import create_app
 
 PAGE = Path(__file__).with_name("hub.html")
-TOUCH_GRACE = 1  # seconds after our own last write to a run before a write counts as another process's
-ACTIVE_SECONDS = 20  # a run whose database changed this recently is being driven by some process
 
 
 def key_of(path: Path) -> str:
@@ -99,7 +96,6 @@ class Hub:
         self.live: dict[str, Live] = {}  # runs opened for viewing
         self.children = Children()  # runs this hub drives, each in a process of its own
         self._cache: dict[str, tuple[float, dict]] = {}
-        self._touched: dict[str, float] = {}  # when this server last wrote to a run it is not driving
         self._lock = threading.Lock()
         self._save()
 
@@ -151,10 +147,7 @@ class Hub:
         elif here:
             run["state"] = "running"
         else:  # not ours: either another process is driving it, or nothing is
-            theirs = (
-                changed > self._touched.get(key, 0) + TOUCH_GRACE and time.time() - changed < ACTIVE_SECONDS
-            )
-            run["state"] = "external" if theirs else "stopped"
+            run["state"] = "external" if lock.holder(data_dir) else "stopped"
         run["here"] = here
         run["checkpoints"] = [
             {k: c[k] for k in ("id", "minute", "label", "merged", "tasks_done")}
@@ -233,7 +226,6 @@ class Hub:
             ctl = Controller(cfg, db)
             ctl.mq.head = git(cfg.run.repo, "rev-parse", cfg.integration_branch, check=False)
             self.live[key] = Live(cfg, db, ctl, create_app(cfg, db, ctl))
-            self._touched[key] = time.time()  # opening the database can touch the file
             return self.live[key]
 
     async def _drive(self, key: str, data_dir: Path, *args: str) -> None:
@@ -267,7 +259,9 @@ class Hub:
             DB(data_dir / "swarm.db").close()  # raises when a newer agent-swarm wrote it
             raise ValueError("no such run")
         if run["state"] == "external":
-            raise ValueError("another process is driving this run: stop it there first")
+            raise ValueError(
+                f"another process ({lock.holder(data_dir)}) is driving this run: stop it there first"
+            )
         if restart and run["finished_at"] and not reopen:
             raise ValueError("this run is finished: restart it with reopen to let it continue")
         if run["here"] and not (restart or run["finished_at"]):
@@ -300,7 +294,6 @@ class Hub:
             db = DB(data_dir / "swarm.db")
             db.x("UPDATE agents SET state='idle' WHERE state='running'")
             db.close()
-        self._touched[key] = time.time()
 
     async def close(self) -> None:
         await self.children.close()
