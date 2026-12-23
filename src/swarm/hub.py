@@ -24,7 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from . import fork
 from .config import NAME, Config, load, parse_override
 from .controller import Controller
-from .db import DB
+from .db import DB, TOTALS
 from .live import Links
 from .mergeq import git
 from .server import create_app
@@ -55,18 +55,22 @@ def _summary(data_dir: Path) -> dict:
             return row[0] if row else None
 
         meta = dict(con.execute("SELECT key, value FROM meta"))
+        cur = con.execute(TOTALS)
+        totals = dict(zip([c[0] for c in cur.description], cur.fetchone()))
         return {
             "name": meta.get("run_name", data_dir.name),
             "started_at": float(meta.get("started_at", 0)),
             "finished_at": float(meta.get("finished_at", 0)),
             "finish_reason": meta.get("finish_reason", ""),
-            "agents": val("SELECT COUNT(*) FROM agents WHERE hold!='retired'"),
+            "agents": totals["active"],
             "tasks": val("SELECT COUNT(*) FROM tasks"),
             "tasks_done": val("SELECT COUNT(*) FROM tasks WHERE status='done'"),
             "merged": val("SELECT COUNT(*) FROM submissions WHERE status='merged'"),
             "rejected": val("SELECT COUNT(*) FROM submissions WHERE status='rejected'"),
-            "tokens": val("SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM agents"),
-            "usd": val("SELECT COALESCE(SUM(usd), 0) FROM agents"),
+            "agents_ever": totals["agents"],
+            "turns": totals["turns"],
+            "tokens": totals["tokens"],
+            "usd": totals["usd"],
             "eval": val("SELECT score FROM evals WHERE score IS NOT NULL ORDER BY id DESC LIMIT 1"),
             "last_turn": val("SELECT MAX(ended) FROM turns") or 0,
             "forked_from": json.loads(meta.get("forked_from", "null")),

@@ -274,12 +274,12 @@ function renderHeader() {
   $("title").textContent = "swarm / " + run.name;
   $("title").hidden = !!hubKey;
   const mins = Math.floor(((run.finished_at || Date.now() / 1000) - run.started_at) / 60);
-  const sum = f => ag.reduce((a, x) => a + x[f], 0);
+  const t = state.totals;
   const done = run.finished_at ? `finished (${run.finish_reason}) · ` : "";
   const ev = state.eval ? ` · eval ${k(state.eval.score)}` : "";
   $("stats").textContent = `${done}${run.integration_branch} @ ${run.head} · ${Math.floor(mins / 60)}h ${mins % 60}m · ` +
-    `${ag.filter(a => a.state === "running").length}/${ag.length} running · ${sum("turns")} turns · ` +
-    `${k(sum("tokens_in") + sum("tokens_out"))} tokens · $${sum("usd").toFixed(2)}${ev}`;
+    `${ag.filter(a => a.state === "running").length}/${ag.length} running · ${t.active} of ${t.agents} agents active · ${t.turns} turns · ` +
+    `${k(t.tokens)} tokens · $${t.usd.toFixed(2)}${ev}`;
   $("reopen").hidden = !run.finished_at;
   const dms = state.channels.filter(c => c.name.startsWith("dm:")), pub = state.channels.filter(c => !c.name.startsWith("dm:"));
   const chan = c => `<div class="chan ${c.name === channel ? "on" : ""}" data-chan="${esc(c.name)}"><span>${esc(label(c.name))}</span>` +
@@ -291,7 +291,7 @@ function renderHeader() {
     (dms.length ? "<h2>Direct messages</h2>" + dms.slice(0, 60).map(chan).join("") : "") +
     (order.length ? `<h2>Waiting for a reply (${order.length})</h2>` + order.slice(0, 12).map(ask).join("") : "");
   const sc = state.sub_counts, waiting = (sc.queued || 0) + (sc.testing || 0) + (sc.in_review || 0) + (sc.awaiting_approval || 0);
-  const tabsDef = [["overview", "Overview", ""], ["project", "Project", ""], ["replay", "Replay", ""], ["org", "Organization", ""], ["agents", "Agents", ag.length], ["queue", "Merge queue", waiting || ""], ["tasks", "Tasks", state.task_counts.open || ""],
+  const tabsDef = [["overview", "Overview", ""], ["project", "Project", ""], ["replay", "Replay", ""], ["org", "Organization", ""], ["agents", "Agents", state.totals.agents], ["queue", "Merge queue", waiting || ""], ["tasks", "Tasks", state.task_counts.open || ""],
                    ["incidents", "Incidents", state.incident_count || ""], ["charts", "Charts", ""],
                    ...state.panels.map(p => ["mod:" + p.id, esc(p.title), ""])];
   if (!tabsDef.some(([id]) => id === tab)) tab = "overview";  // a mod's tab that this run does not have
@@ -326,13 +326,18 @@ function agentsPane() {
         <button data-act="trace">Transcript</button><button data-act="dm">Message</button></div></td></tr>`;
     return html;
   }).join("");
+  const left = state.departed.filter(a => !f || a.name.includes(f) || (a.lane || "").includes(f)).map(a =>
+    `<tr class="agent dim"><td><b>${esc(a.name)}</b></td><td>${badge("left")}</td>
+      <td>${esc(a.lane)}</td><td>${esc(a.boss)}</td><td class="num">${a.turns}</td>
+      <td class="num">${k(a.tokens_in + a.tokens_out)}</td><td class="num">${a.usd.toFixed(2)}</td></tr>
+      <tr class="detail"><td colspan="7"><div class="note">Left ${time(a.retired)}: ${esc(a.note || "no reason recorded")}</div></td></tr>`).join("");
   const chips = Object.entries(counts).map(([s, n]) =>
     `<span class="badge ${s} ${statusFilter === s ? "sel" : ""}" data-status="${s}">${s} ${n}</span>`).join("");
   return `<div class="tools"><input id="filter" placeholder="Filter by name, lane, harness or model" value="${esc(filter)}">
       <select id="tpl">${state.run.templates.map(t => `<option>${esc(t)}</option>`).join("")}</select>
       <input id="tcount" type="number" min="1" value="1" style="flex:0 0 60px"><button id="scale">Add agents</button></div>
     <div class="chips">${chips}</div>
-    <table><tr>${head}</tr>${body}</table>
+    <table><tr>${head}</tr>${body}${left}</table>
     ${rows.length > 500 ? `<div class="empty">Showing 500 of ${rows.length}. Narrow the filter to see the rest.</div>` : ""}`;
 }
 
@@ -444,9 +449,8 @@ function stack(id, title, lines) {
 function overviewPane() {
   if (!ov || !series) return '<div class="empty">Loading.</div>';
   const ag = state.agents, t0 = state.run.started_at, sc = state.sub_counts, tc = state.task_counts;
-  const sum = f => ag.reduce((a, x) => a + x[f], 0);
   const merged = sc.merged || 0, rejected = sc.rejected || 0, waiting = (sc.queued || 0) + (sc.testing || 0) + (sc.in_review || 0) + (sc.awaiting_approval || 0);
-  const tasksAll = Object.values(tc).reduce((a, b) => a + b, 0), tokens = sum("tokens_in") + sum("tokens_out");
+  const tasksAll = Object.values(tc).reduce((a, b) => a + b, 0), tokens = state.totals.tokens;
   const failed = ov.causes.reduce((a, c) => a + c.failed, 0), turns = ov.causes.reduce((a, c) => a + c.turns, 0);
   const tile = (l, v, sub) => `<div class="tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
   const tiles = `<div class="tiles">
@@ -454,7 +458,7 @@ function overviewPane() {
     ${tile("Merged", merged, `${pct(merged, merged + rejected)} of decided · ${waiting} waiting`)}
     ${tile("Hidden eval", state.eval ? k(state.eval.score) : "-", series.evals.length ? `${series.evals.length} evaluations · first ${k(series.evals[0].score)}` : "not configured or not run yet")}
     ${tile("Tasks done", `${tc.done || 0} / ${tasksAll}`, `${tc.claimed || 0} claimed · ${tc.open || 0} open`)}
-    ${tile("Tokens", k(tokens), `$${sum("usd").toFixed(2)} · ${merged ? k(tokens / merged) + " per merge" : "no merges yet"}`)}
+    ${tile("Tokens", k(tokens), `$${state.totals.usd.toFixed(2)} · ${merged ? k(tokens / merged) + " per merge" : "no merges yet"}`)}
     ${tile("Turns", turns, `${failed} failed · ${state.incident_count} incidents`)}</div>`;
 
   const byLane = {};
