@@ -73,6 +73,17 @@ Open the printed link. The page lists your projects with their runs, spend and b
 project to start a run from one of its configs, stop or resume a run, read a run's or a study's report,
 or open a run's dashboard. Inside a dashboard, the header switches between projects and runs.
 
+The project page also writes the project's files. "New config" makes a `*.toml` from a starter, from text
+you paste, or from a goal (the planner of `swarm plan` writes it: one model call, only when you give a
+goal); "Edit config" and a study's "Edit" change a file. Every file is checked before it is written (valid
+TOML, a config that loads, a study whose base exists) and a bad one is refused with the reason, leaving the
+old file as it was. A study's "Start" runs `swarm study run` as a process of its own, with its output in
+`.swarm/studies/<name>/study.log`; its runs appear in the list and its report appears when it ends. It
+is in a session of its own and goes on if the hub stops; its pid is in `study.pid` there, so a study that
+is running is not started a second time, also by a hub that was started later. The API:
+`GET` and `POST /api/hub/projects/<project>/files/<file>` (body `text`; `new: true` to create; `goal`,
+`harness`, `model` to plan) and `POST /api/hub/studies` (`project`, `file`).
+
 A run that the hub did not start is opened for viewing only: the hub writes nothing to it and starts
 none of its agents, so you can look at a run that `swarm serve` or a study is driving. "Resume" takes
 over a stopped run; "Reopen" lets a finished one continue, also one the hub itself ran to the end (the MCP `control_run` with `resume` does the same). The hub passes each run's dashboard and API on at `/r/<key>` on its own port, so one port opens every run.
@@ -1133,4 +1144,3 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   weight in later auctions, and only when `org.use_records` is on.
 - A change judged in parts costs one model call per part and one more for the verdict.
 - Runs the hub drives stop when the hub stops. Restarting the hub does not carry them over; resume them.
-- The hub starts runs from existing configs. It does not create or edit configs, or start studies.
