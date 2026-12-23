@@ -15,7 +15,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import board, mods, org, preflight, sandbox
+from . import board, mods, org, preflight, reruns, sandbox
 from .config import Config
 from .db import DB
 from .metrics import scores
@@ -109,6 +109,8 @@ async def tests_step(mq: "MergeQueue", start: str, subs: list[dict]) -> str:
     if not command:
         return ""
     rc, out = await mq._run(command)
+    if rc and await reruns.second_look(mq, out):
+        return ""
     return f"`{command}` failed on the merged result (exit {rc}). Last lines:\n{tail(out)}" if rc else ""
 
 

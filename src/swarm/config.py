@@ -54,6 +54,9 @@ class Merge:
     required_reviews: int = 0  # approvals needed from other agents before the queue takes it
     batch_size: int = 1  # merge up to N submissions per test run; falls back to one by one on failure
     preflight: str = ""  # quick command run on the merged result at submit (lint, say); failing refuses it
+    rerun_failed: bool = False  # a failing gate command: run only the failed tests again, once, alone
+    rerun_command: str = ""  # that rerun, with {failed} as the failed names, e.g. "scripts/check {failed}"
+    failed_kind: str = "pytest"  # how the failed names are read from the output: a named mods.failed_kind
     score_command: str = ""  # prints a number; a merge must not lower it
     min_score_delta: float = 0.0  # required improvement over the current score
     judge: str = ""  # acceptance criteria in plain words; a model reads the change and accepts or rejects it
@@ -487,6 +490,9 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     if built["merge"].judge_harness not in ("claude", "codex"):
         raise ConfigError("[merge] judge_harness must be claude or codex")
     choice(mods.judge, built["merge"].judge_kind, "[merge] ")
+    choice(mods.failed_kind, built["merge"].failed_kind)
+    if built["merge"].rerun_failed and "{failed}" not in built["merge"].rerun_command:
+        raise ConfigError("[merge] rerun_failed needs a rerun_command with {failed} in it")
     if built["merge"].judge_part_chars < 1 or built["merge"].judge_max_parts < 1:
         raise ConfigError("[merge] judge_part_chars and judge_max_parts must be 1 or more")
     choice(mods.notify, built["notify"].policy, "[notify] ")

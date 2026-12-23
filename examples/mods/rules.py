@@ -93,3 +93,9 @@ def small(ctl, diff: str, criteria: str, subs: list[dict]) -> tuple[bool, str]:
 @mods.on("merged")
 def thank(ctl, submission: dict) -> None:
     board.tell(ctl.db, submission["agent"], f"Thanks: submission {submission['id']} is in.")
+
+
+@mods.failed_kind("t-words")
+def t_words(out: str) -> list[str]:
+    """The words of the gate's output that start with `t_`: the failed test names, for `merge.rerun_failed`."""
+    return [word for word in out.split() if word.startswith("t_")]
