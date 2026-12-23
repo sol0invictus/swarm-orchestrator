@@ -211,7 +211,7 @@ def routes(app: FastAPI, ctx: SimpleNamespace) -> None:
             "t0": float(db.meta("started_at")),
             "t1": finished or time.time(),
             "finished": bool(finished),
-            "agents": db.q("SELECT name, lane, boss, created FROM agents WHERE hold!='retired'"),
+            "agents": db.q("SELECT name, lane, boss, also, created FROM agents WHERE hold!='retired'"),
             "turns": db.q(
                 "SELECT agent, turn, started, ended, ok, cause, tokens_in + tokens_out AS tokens FROM turns ORDER BY started"
             ),

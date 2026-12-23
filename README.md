@@ -154,6 +154,18 @@ reports_to = "lead"        # four workers per lead; spread evenly
   config holds a tall organization, a single manager and a flat swarm, and a study switches between
   them by changing counts.
 
+**Dotted lines.** An agent may have a second kind of manager: `also_reports_to = ["quality"]` on its
+template, next to `reports_to = "lead"`, names templates (each must exist and not be the agent's
+own). Each new agent gets, from each of them, the agent with the fewest dotted reports; a template
+with no agents adds none. The two lines mean different things. The primary manager is the one in the
+tree: it assigns, hires and fires, and `assign`, `fire` and succession follow it alone. A dotted-line
+manager counts as team (`comms = "team"`, `@team`, `review_by = "team"`, and a channel `#team-<manager>`
+the dotted reports may post in), may assign a task to a dotted report when the task's lane is the
+manager's own lane (a manager without a lane assigns none), and is told when a dotted report finishes
+a task someone else assigned. `swarm org` and the Organization tab's tooltips show the dotted lines,
+`/api/org` lists them under `dotted`, and the metrics count them as `dotted_lines`; levels and span of
+control count the primary line only. Without `also_reports_to` nothing changes.
+
 `[org]` says what a reporting line means in the run:
 
 | Key | Values |
@@ -645,6 +657,7 @@ Each of these is a config key, so each can be a study variant.
 | Does communication help | `run.board`, `notify.policy` (`mentions`, `lane`, `none`) |
 | Flat swarm, lanes, or planner and workers | `[lanes]`, `agents.<name>.lane`, `.can_create_tasks`, `.prompt` |
 | Flat, one manager, or several levels | `agents.<name>.reports_to`, `agents.<manager>.count` (0 removes a level) |
+| A second, dotted-line manager | `agents.<name>.also_reports_to` |
 | Span of control | the ratio of `count` between a template and the one it reports to |
 | Who may talk to whom | `org.comms` (`open`, `team`, `chain`) |
 | Self-serve, assigned or auctioned work | `org.claim`, `org.assign`, `org.auction_seconds` |
@@ -1015,7 +1028,9 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   running total for a resumed session, so this cap may act per session, not per turn.
 - Codex reports tokens but not cost, so dollar budgets only apply to Claude Code agents.
 - Compaction counts rely on Claude Code's `compact_boundary` event and are not verified.
-- A reporting line is a tree: each agent has one manager. Matrix organizations are not modelled.
+- A dotted line is chosen when an agent joins (the least loaded agent of the template) and does not
+  move when agents leave; a dotted-line manager cannot be changed while the run is live, and
+  `self_organize` moves the primary line only.
 - A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
   weight in later auctions, and only when `org.use_records` is on.
 - The acceptance judge (`merge.judge`) sees the first 30,000 characters of a change.

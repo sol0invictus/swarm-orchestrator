@@ -102,6 +102,7 @@ ADDED = [
     "lessons ADD COLUMN origin TEXT DEFAULT 'agent'",  # agent | auto | project
     "lessons ADD COLUMN run TEXT DEFAULT ''",  # the earlier run a project lesson comes from
     "agents ADD COLUMN boss TEXT DEFAULT ''",
+    "agents ADD COLUMN also TEXT DEFAULT ''",  # dotted-line managers, comma separated
     "tasks ADD COLUMN assigned_by TEXT DEFAULT ''",
     "tasks ADD COLUMN result TEXT DEFAULT ''",
     "verifications ADD COLUMN cmd TEXT DEFAULT ''",  # a run of the verifier's command is evidence, not a verdict
