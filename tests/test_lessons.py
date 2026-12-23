@@ -63,11 +63,24 @@ def test_repeats_and_the_cap_drop_automatic_lessons(make):
     assert texts(db) == ["one thing"]
 
 
+def test_the_swarm_fills_half_the_cap_and_agents_can_still_remember(make):
+    cfg, db, _ = make(HEAD + "[limits]\nmax_lessons = 4\n" + WORKERS.format(n=1))
+    for n in range(5):
+        lessons.learn(cfg, db, f"auto {n}", "a.py")
+    assert len(texts(db)) == 2
+    lessons.remember(cfg, db, "w1", "mine one")
+    lessons.remember(cfg, db, "w1", "mine two")
+    with pytest.raises(memory.RecallError):
+        lessons.remember(cfg, db, "w1", "mine three")
+
+
 def test_lessons_are_shown_on_claim_submit_and_review_and_counted(make):
     cfg, db, ctl = make(REVIEWED)
     lessons.remember(cfg, db, "w2", "parser.py: never use tabs", "parser.py")
     lessons.remember(cfg, db, "w2", "unrelated", "docs.md")
     tid = task(db, "Fix the parser", body="see parser.py")
+    plain = task(db, "Tune", body="e.g. 1.5 or i.e. nothing")
+    assert lessons.claim_note(cfg, db, plain) == ""
     assert lessons.claim_note(cfg, db, tid).startswith("1 lesson about task 1: [1] parser.py: never use tabs")
     commit(cfg, "w1", "parser.py", "x\n")
     sid = ctl.mq.submit("w1", "parser", tid)["id"]

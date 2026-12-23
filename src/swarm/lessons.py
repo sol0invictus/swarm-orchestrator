@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS lessons(
   idle INTEGER DEFAULT 0);                          -- runs started since a task was last shown it
 CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, body TEXT, by TEXT, ts REAL, run TEXT);
 """
-PATHS = re.compile(r"[\w.-]+(?:/[\w.-]+)+|[\w-]+\.\w{1,5}\b")
+PATHS = re.compile(r"[\w.-]+(?:/[\w.-]+)+|[\w-]+\.[A-Za-z]\w{1,4}\b")
 CLIP = 200
 LESSON_CHARS = 400
 
@@ -145,7 +145,11 @@ def keep_fact(cfg, who: str, key: str, body: str) -> None:
 
 
 def learn(cfg, db, text: str, about: str = "") -> None:
-    """A lesson the swarm writes itself. One that is a repeat, or does not fit under the cap, is dropped."""
+    """A lesson the swarm writes itself. One that is a repeat, or does not fit under half the cap, is dropped:
+    the other half stays free for `swarm remember`."""
+    cap = cfg.limits.max_lessons
+    if cap and db.val("SELECT COUNT(*) FROM lessons WHERE origin='auto'") >= max(cap // 2, 1):
+        return
     try:
         remember(cfg, db, "swarm", clip(text, LESSON_CHARS), clip(about, LESSON_CHARS), "auto")
     except memory.RecallError:
