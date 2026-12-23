@@ -1,6 +1,7 @@
 """Configs and studies as the hub's page edits them: read, create and change a project's `*.toml`
 files, each checked before it is written, and start a study as a process of its own."""
 
+import os
 import re
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import tomllib
 from pathlib import Path
 
 from .config import build, load
-from .study import load_study
+from .study import parse_study
 
 FILE = re.compile(r"^[\w][\w.-]*\.toml$")
 STARTER = """[run]
@@ -38,12 +39,7 @@ def check(folder: Path, text: str) -> str:
     except tomllib.TOMLDecodeError as e:
         raise ValueError(f"not valid TOML: {e}") from None
     if "study" in raw:
-        probe = folder / ".check.toml"  # a study's base is found next to the file
-        probe.write_text(text)
-        try:
-            base = load_study(probe).base
-        finally:
-            probe.unlink()
+        base = parse_study(raw, folder / "study.toml").base
         if not base.is_file():
             raise ValueError(f"the study's base config {base.name} does not exist in this project")
         load(base)
@@ -71,9 +67,21 @@ def plan(folder: Path, file: str, goal: str, harness: str, model: str) -> str:
 
 
 def spawn_study(folder: Path, file: str, name: str) -> subprocess.Popen:
-    """`swarm study run`, with its output in the study's folder. It goes on if the hub stops."""
+    """`swarm study run`, with its output in the study's folder and its pid in `study.pid`. It is in a
+    session of its own, so it goes on if the hub stops."""
     out = folder / ".swarm" / "studies" / name
     out.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-m", "swarm.cli", "study", "run", str(folder / file)]
     with open(out / "study.log", "ab") as log:
-        return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    (out / "study.pid").write_text(str(proc.pid))
+    return proc
+
+
+def study_alive(folder: Path, name: str) -> bool:
+    """Whether a study of this project is running, by its pid file: true for one an earlier hub started."""
+    try:
+        os.kill(int((folder / ".swarm" / "studies" / name / "study.pid").read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False

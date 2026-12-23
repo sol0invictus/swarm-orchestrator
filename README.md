@@ -79,7 +79,8 @@ goal); "Edit config" and a study's "Edit" change a file. Every file is checked b
 TOML, a config that loads, a study whose base exists) and a bad one is refused with the reason, leaving the
 old file as it was. A study's "Start" runs `swarm study run` as a process of its own, with its output in
 `.swarm/studies/<name>/study.log`; its runs appear in the list and its report appears when it ends. It
-goes on if the hub stops, and a study that is running is not started a second time. The API:
+is in a session of its own and goes on if the hub stops; its pid is in `study.pid` there, so a study that
+is running is not started a second time, also by a hub that was started later. The API:
 `GET` and `POST /api/hub/projects/<project>/files/<file>` (body `text`; `new: true` to create; `goal`,
 `harness`, `model` to plan) and `POST /api/hub/studies` (`project`, `file`).
 

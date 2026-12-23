@@ -55,7 +55,11 @@ class Study:
 
 def load_study(path: str | Path) -> Study:
     path = Path(path).resolve()
-    raw = tomllib.loads(path.read_text())
+    return parse_study(tomllib.loads(path.read_text()), path)
+
+
+def parse_study(raw: dict, path: Path) -> Study:
+    """A study from its parsed form; `path` is where its file is, or will be."""
     s = raw.get("study", {})
     if not NAME.match(s.get("name", "")):
         raise ConfigError(f"[study] name must match {NAME.pattern}")

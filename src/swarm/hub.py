@@ -191,8 +191,9 @@ class Hub:
         return out
 
     def _studying(self, project: str, name: str) -> bool:
-        proc = self.studies.get((project, name))
-        return proc is not None and proc.poll() is None
+        if proc := self.studies.get((project, name)):
+            return proc.poll() is None  # ours: reaped here, so a finished one is not mistaken for a live pid
+        return hubconfig.study_alive(self._folder(project), name)
 
     def file_text(self, project: str, file: str) -> str:
         path = hubconfig.path_of(self._folder(project), file)
@@ -209,7 +210,12 @@ class Hub:
             if not new:
                 raise ValueError("a goal makes a new config; it does not change one")
             await asyncio.to_thread(hubconfig.plan, folder, file, goal, harness, model)
-            return hubconfig.check(folder, hubconfig.path_of(folder, file).read_text())
+            path = hubconfig.path_of(folder, file)
+            try:
+                return hubconfig.check(folder, path.read_text())
+            except ValueError:
+                path.unlink()  # a refusal writes nothing
+                raise
         if not (text or new):
             raise ValueError("an edit needs the new text")
         return await asyncio.to_thread(hubconfig.save, folder, file, text or hubconfig.STARTER, new)

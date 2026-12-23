@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -118,3 +121,29 @@ def test_a_study_is_started_from_the_hub_and_reports(hub):
     (study,) = call("GET", "/api/hub/projects")[1][0]["studies"]
     assert study["running"] is False and study["report"] is True
     assert "Study shapes" in h.study_report(call.id, "shapes")
+
+
+def test_a_running_study_is_known_from_disk_to_a_new_hub(hub, tmp_path):
+    h, call = hub
+    base = f"/api/hub/projects/{call.id}/files"
+    call("POST", f"{base}/study.toml", {"new": True, "text": STUDY})
+    pidfile = call.project / ".swarm" / "studies" / "shapes" / "study.pid"
+    pidfile.parent.mkdir(parents=True)
+    pidfile.write_text(str(os.getpid()))  # a live process, as if an earlier hub had started the study
+    again = Hub(h.file.parent, h.url)
+    assert again.projects()[0]["studies"][0]["running"] is True
+    with pytest.raises(ValueError, match="already running"):
+        again.start_study(call.id, "study.toml")
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    pidfile.write_text(str(gone.pid))
+    assert again.projects()[0]["studies"][0]["running"] is False
+
+
+def test_a_planned_file_that_fails_the_check_is_removed(hub, monkeypatch):
+    _, call = hub
+    monkeypatch.setattr("swarm.plan.propose", lambda goal, out, *rest: out.write_text("x = 1\n"))
+    code, body = call("POST", f"/api/hub/projects/{call.id}/files/plan.toml", {"new": True, "goal": "g"})
+    assert code == 400 and body["detail"].startswith("neither")
+    assert not (call.project / "plan.toml").exists()
+    assert not (call.project / ".check.toml").exists()
