@@ -102,11 +102,16 @@ def ask(harness: str, model: str, prompt: str, timeout: int = 300) -> dict:
                 stdin=subprocess.DEVNULL,
             )
             answer = out.read_text() if out.exists() else r.stdout
+    return find_json(answer or r.stderr, "the judge")
+
+
+def find_json(answer: str, who: str) -> dict:
+    """The JSON object in a model's answer."""
     start, end = answer.find("{"), answer.rfind("}")
     try:
         return json.loads(answer[start : end + 1])
     except ValueError:
-        raise ValueError(f"the judge did not return JSON: {_clip(answer or r.stderr, 300)}") from None
+        raise ValueError(f"{who} did not return JSON: {_clip(answer, 300)}") from None
 
 
 def judge(
