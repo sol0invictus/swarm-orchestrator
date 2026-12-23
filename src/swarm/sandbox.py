@@ -21,6 +21,7 @@ IDENTITY = ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_CO
 
 mods.sandbox("none")(None)
 mods.sandbox("ssh")(None)  # turns run through remote.py; the gate and the eval stay on this machine
+LOOPBACK = ("127.0.0.1", "localhost")
 OS_TOOL = {"Darwin": "sandbox-exec", "Linux": "bwrap"}
 
 
@@ -32,6 +33,24 @@ def unavailable(kind: str) -> str:
     if not tool:
         return f'[sandbox] kind = "os" works on macOS (sandbox-exec) and Linux (bwrap), not on {platform.system()}'
     return "" if shutil.which(tool) else f'[sandbox] kind = "os" needs `{tool}`, which is not installed'
+
+
+def unenforceable(sb, run) -> str:
+    """Why `sb.network` cannot be enforced by this kind of sandbox here, or ''. A host name cannot be
+    filtered by the OS itself: the agent may reach only the swarm API and, for "model", the controller's proxy."""
+    if sb.network == "open":
+        return ""
+    if sb.network not in ("model", "none"):
+        return f'[sandbox] network must be "open", "model" or "none", not "{sb.network}"'
+    if sb.kind != "os" or platform.system() != "Darwin":
+        return f'[sandbox] network = "{sb.network}" works with kind = "os" on macOS only, not {sb.kind} on {platform.system()}'
+    if run.host not in LOOPBACK:
+        return f'[sandbox] network = "{sb.network}" needs [run] host = "127.0.0.1": the swarm API is the one address left open'
+    if sb.network == "model" and not sb.allow:
+        return (
+            '[sandbox] network = "model" needs allow: the model provider\'s hosts, e.g. ["api.anthropic.com"]'
+        )
+    return ""
 
 
 def on(cfg: Config) -> bool:
@@ -97,11 +116,18 @@ def _quoted(path: str) -> str:
     return '(subpath "' + path.replace("\\", "\\\\").replace('"', '\\"') + '")'
 
 
-def profile(data_dir: Path, rw: list[str], ro: list[str]) -> str:
+def profile(
+    data_dir: Path,
+    rw: list[str],
+    ro: list[str],
+    ports: list[int] | None = None,
+    hidden: list[str] | None = None,
+) -> str:
     """A macOS sandbox profile: everything may be read; writes only to `rw`, the scratch folders and
     the terminal; and nothing under the run's data folder is read or written except `rw` and `ro`.
     Later rules win, so the data folder is shut after scratch space (a test or a temp dir may sit inside
-    one) and opened again for the agent's own folders."""
+    one) and opened again for the agent's own folders. With `ports`, connections go to those ports of
+    this machine and nowhere else. `hidden` folders are not read at all."""
     scratch = " ".join(_quoted(_real(p)) for p in guard.scratch())
     own = " ".join(_quoted(p) for p in rw)
     return "\n".join([
@@ -111,10 +137,13 @@ def profile(data_dir: Path, rw: list[str], ro: list[str]) -> str:
         f"(deny file-read* file-write* {_quoted(_real(data_dir))})",
         f"(allow file-read* file-write* {own})" if own else "",
         f"(allow file-read* {' '.join(_quoted(p) for p in ro)})" if ro else "",
+        f"(deny file-read* file-write* {' '.join(_quoted(p) for p in hidden)})" if hidden else "",
+        "(deny network-outbound)" if ports is not None else "",
+        *(f'(allow network-outbound (remote ip "localhost:{p}"))' for p in ports or []),
     ])  # fmt: skip
 
 
-def bwrap_args(data_dir: Path, rw: list[str], ro: list[str]) -> list[str]:
+def bwrap_args(data_dir: Path, rw: list[str], ro: list[str], hidden: list[str] | None = None) -> list[str]:
     """The same confinement for bubblewrap: the disk read-only, scratch and own folders writable, the data folder hidden."""
     a = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]
     for p in (_real(p) for p in guard.scratch()):
@@ -124,7 +153,18 @@ def bwrap_args(data_dir: Path, rw: list[str], ro: list[str]) -> list[str]:
         a += ["--bind", p, p]
     for p in ro:
         a += ["--ro-bind", p, p]
+    for p in hidden or []:
+        a += ["--tmpfs", p]
     return a
+
+
+def reach(cfg: Config, env: dict[str, str]) -> list[int] | None:
+    """The ports an agent's turn may connect to, or None for any. Only turns (they know the swarm API's
+    address) are held to `sandbox.network`; the gate's and the eval's commands are not."""
+    if cfg.sandbox.network == "open" or "SWARM_URL" not in env:
+        return None
+    proxy = env.get("HTTPS_PROXY", "").rpartition(":")[2]
+    return [cfg.run.port, *([int(proxy)] if proxy.isdigit() else [])]
 
 
 @mods.sandbox("os")
@@ -133,11 +173,13 @@ def confined(
     env: dict[str, str], secrets: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, str]]:  # fmt: skip
     """Run on this machine, with the OS stopping writes outside the folders in `mounts` (and scratch
-    space) and reads of the run's data folder outside them. The environment is this process's, with `env` over it."""
+    space) and reads of the run's data folder outside them, and of the repository's git directory unless
+    it is one of the `mounts` (the gate's is). An agent has its own git view, not that directory. The environment is this process's, with `env` over it."""
     asked = [str(m) for m in cfg.sandbox.mounts]
     rw = [_real(m) for m in [workdir, *mounts, *(m for m in asked if not m.endswith(":ro"))]]
     ro = [_real(m) for m in asked if m.endswith(":ro")]
     full = {**os.environ, **env, **(secrets or {})}
+    hidden = [g for g in [_real(Path(cfg.run.repo) / ".git")] if os.path.isdir(g) and g not in rw]
     if platform.system() == "Darwin":
-        return ["sandbox-exec", "-p", profile(cfg.data_dir, rw, ro), *argv], full
-    return [*bwrap_args(cfg.data_dir, rw, ro), "--chdir", str(workdir), *argv], full
+        return ["sandbox-exec", "-p", profile(cfg.data_dir, rw, ro, reach(cfg, env), hidden), *argv], full
+    return [*bwrap_args(cfg.data_dir, rw, ro, hidden), "--chdir", str(workdir), *argv], full

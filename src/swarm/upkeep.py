@@ -10,7 +10,7 @@ import threading
 import time
 from fnmatch import fnmatch
 
-from . import board, mods, protocols
+from . import board, gitview, mods, protocols
 from .mergeq import git
 
 
@@ -77,7 +77,7 @@ def stalls(ctl) -> None:
 
 def changed_files(ctl, name: str) -> set[str]:
     """Files an agent has changed against the integration branch: committed, edited or new."""
-    wt, integ = ctl.cfg.worktree(name), ctl.cfg.integration_branch
+    wt, integ = gitview.work(ctl.cfg, name), ctl.cfg.integration_branch
     out = (
         git(wt, "diff", "--name-only", f"{integ}...HEAD", check=False),
         git(wt, "diff", "--name-only", "HEAD", check=False),

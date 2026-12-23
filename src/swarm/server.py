@@ -10,7 +10,21 @@ from types import SimpleNamespace
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import board, console, guard, lessons, live, memory, metrics, mods, org, protocols, upkeep
+from . import (
+    board,
+    console,
+    gitview,
+    guard,
+    lessons,
+    live,
+    memory,
+    metrics,
+    mods,
+    org,
+    protocols,
+    sandbox,
+    upkeep,
+)
 from .config import Config
 from .controller import Controller
 from .db import DB
@@ -452,6 +466,8 @@ def create_app(cfg: Config, db: DB, ctl: Controller) -> FastAPI:
         if me == "human":
             raise SwarmError("only agents submit branches")
         title = ctl.may("submit", me, title=body.get("title", ""))["title"]
+        if sandbox.on(cfg):
+            gitview.collect(cfg, me)  # the agent's commits are in its own repository until now
         got = mq.submit(me, title, int(body.get("task") or 0), str(body.get("ref") or ""))
         return {**got, "lessons": lessons.submit_note(cfg, db, got["id"])}
 

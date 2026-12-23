@@ -142,6 +142,12 @@ class Sandbox:
     hosts: list[str] = field(default_factory=list)  # kind ssh: where turns run, e.g. ["me@h1", "h2"]
     ssh: str = "ssh -o BatchMode=yes -o ConnectTimeout=10"  # kind ssh: the command that reaches a host
     remote_dir: str = "swarm"  # kind ssh: the folder on a host, relative to its home, for repositories
+    # What an agent's turn may reach over the network: open | model (the swarm API and the hosts in
+    # `allow`, through a proxy of the controller) | none (only the swarm API). Kind os on macOS only.
+    network: str = "open"
+    allow: list[str] = field(
+        default_factory=list
+    )  # network model: the model provider's hosts, e.g. ["api.anthropic.com"]
 
 
 @dataclass
@@ -469,9 +475,9 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
         raise ConfigError('[session] recall = "embeddings" needs embed_command')
     if built["sandbox"].kind == "ssh" and not built["sandbox"].hosts:
         raise ConfigError('[sandbox] kind = "ssh" needs hosts')
-    from .sandbox import unavailable  # sandbox.py needs this module
+    from .sandbox import unavailable, unenforceable  # sandbox.py needs this module
 
-    if why := unavailable(built["sandbox"].kind):
+    if why := unavailable(built["sandbox"].kind) or unenforceable(built["sandbox"], built["run"]):
         raise ConfigError(why)
     for rule in built["sandbox"].guard_rules:
         choice(mods.guard, rule)
