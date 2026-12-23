@@ -784,6 +784,7 @@ Each of these is a config key, so each can be a study variant.
 | Free-riding or dishonest agents | `examples/mods/faults.py`: `mod.faults.free_riders`, `mod.faults.liars` |
 | Does peer review pay for itself | `merge.required_reviews`, `agents.<name>.can_review` |
 | How strict should the gate be | `merge.preflight` (refuses a submit before review), `merge.test_command`, `merge.score_command`, `merge.min_score_delta`, `merge.judge` |
+| Should a test that fails and passes alone block a merge | `merge.rerun_failed`, `merge.rerun_command`, `merge.failed_kind`: when `test_command` fails, only the failed tests are run again, alone, once. If they pass the change merges and a `flaky` incident names them; otherwise it is rejected as before. `rerun_command` is a template with `{failed}` (the names, shell-quoted), e.g. `scripts/check {failed}`. No names read from the output means no rerun. The names come from a named `@mods.failed_kind`; built in: `pytest` |
 | Who judges a change against `merge.judge` | `merge.judge_kind`: a named `@mods.judge`; built in: `model` (a headless model call with `merge.judge_harness` and `merge.judge_model`). A change longer than `merge.judge_part_chars` (30000) is read in parts of whole files, one call each, then one call draws the verdict over the part verdicts. At most `merge.judge_max_parts` (8) parts are read; when the cap is hit the unread parts are named in the verdict and in `#merges` |
 | The order of the gate's steps | `merge.steps = ["score", "tests"]`: names of gate steps, run in that order, the first to fail rejects. Default: `tests`, `merge.checks`, `judge`, `score`. A step whose setting is empty passes; unknown names are a config error. Review and approval come before the gate and stay where they are |
 | A gate that was killed from outside | A gate command ended by SIGTERM or SIGKILL (exit -15, -9, 143, 137) says nothing about the change: the submission is gated again once, then rejected with reason `interrupted`, never `tests`. A run that stops mid-gate requeues it on resume |
@@ -1047,6 +1048,7 @@ of the run load them again.
 | `@mods.notify("name")` | Which messages are pushed to an agent | `notify.policy` |
 | `@mods.sandbox("name")` | How a turn's command is isolated | `sandbox.kind` |
 | `@mods.judge("name", how=...)` | Who reads a change against the acceptance criteria: `fn(ctl, diff, criteria, subs) -> (accept, why)`; built in: `model` | `merge.judge_kind` |
+| `@mods.failed_kind("name")` | How the failed tests are read from a failing gate command's output, to rerun them: `fn(output) -> [names]`; built in: `pytest` (the `FAILED <id>` lines) | `merge.failed_kind` |
 | `@mods.recall("name", how=...)` | How recall ranks what the swarm knows: `fn(query, docs) -> docs` | `session.recall` |
 | `@mods.gate("name")` | A step of the merge gate. Built in: `tests`, `judge`, `score` | `merge.checks` (added after the tests), `merge.steps` (the whole order) |
 | `@mods.hire("name", vote=...)` | Who may add agents under themselves | `org.hire` |
