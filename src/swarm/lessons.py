@@ -188,10 +188,11 @@ def remember(cfg, db, who: str, text: str, about: str = "", origin: str = "agent
 
 
 def keep_fact(cfg, who: str, key: str, body: str) -> None:
-    keep(cfg, "DELETE FROM facts WHERE key=?", key)
-    if body.strip():
-        keep(cfg, "INSERT INTO facts(key, body, by, ts, run) VALUES(?,?,?,?,?)",
+    if body.strip():  # one statement, so two agents that set the same key at once do not collide
+        keep(cfg, "INSERT OR REPLACE INTO facts(key, body, by, ts, run) VALUES(?,?,?,?,?)",
              key, body.strip(), who, time.time(), cfg.run.name)  # fmt: skip
+    else:
+        keep(cfg, "DELETE FROM facts WHERE key=?", key)
 
 
 def learn(cfg, db, text: str, about: str = "") -> None:
