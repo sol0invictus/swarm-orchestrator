@@ -286,10 +286,19 @@ into an agent's next prompt only if it is a DM, an @mention, or a reply in a thr
   is waiting for an answer, recent findings and handoffs, and how busy each channel is. An agent
   starting with a cleared memory, in a fresh session or a fork, is given it instead of the history.
 - **Recall.** `swarm recall "<words>"` searches what the swarm already knows: lessons, facts, task
-  results, merged work, review comments and posts (handoffs included), ranked with SQLite FTS5
-  bm25, the best few with where each came from (the plain word-count match is used where SQLite
-  has no FTS5). `session.recall` picks the ranking by name (`bm25`, `keyword`, or a mod's
-  `@mods.recall`: `fn(query, docs) -> the matching docs, best first`, so a mod can rank by embeddings).
+  results, merged work, review comments and posts (handoffs included), the best few with where each
+  came from. `session.recall` picks the ranking by name:
+  `semantic` (default) needs no network and no model: it expands the query and every document with
+  word stems, a small built-in table of related words and character trigrams, and ranks with bm25, so
+  "flaky test" finds "fails under load, passes alone"; `bm25` (SQLite FTS5, the plain word-count
+  match where SQLite has no FTS5) and `keyword` match the words only; `embeddings` ranks by cosine
+  similarity of vectors from `session.embed_command` (a command that reads one text per line on stdin
+  and prints one JSON vector per line; vectors are cached in the memory database per command, so a
+  new command recomputes them; if the command fails or gives vectors of unequal size, recall answers
+  with `semantic` and says so once in #general); or a mod's `@mods.recall`: `fn(query, docs) -> the matching
+  docs, best first`. On the small labelled set in `tests/test_semantic_recall.py` (15 queries in other
+  words than the notes, recall@5) keyword and bm25 find 0.33 and `semantic` 1.00; the set and the
+  word table were written by the same hand, so expect less on your own notes.
 - **Lessons.** `swarm remember "<lesson>" [--about <topic or path>]` stores something a later agent
   should know. A lesson already stored is not stored twice, `limits.max_lessons` caps them (60), and
   recall lists lessons before anything else.
@@ -1082,7 +1091,6 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   `run.checkpoint_minutes`, set it to 0, or set `run.keep_checkpoints` to keep only the newest
   automatic ones.
 - A reviewer who tries to message a plant's stand-in author gets "no such recipient", which can give the plant away.
-- Recall ranks by matching words, not by meaning.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's

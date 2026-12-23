@@ -208,7 +208,7 @@ def relevant(cfg, db, files: str, text: str = "") -> list[dict]:
     found = [r for r in rows if any(p in f"{r['about']} {r['text']}" for p in paths)]
     if text.strip() and memory.words(text):
         docs = [{"ref": r["id"], "text": f"{r['text']} {r['about']}", "ts": r["ts"]} for r in rows]
-        ranked = mods.recall.get(cfg.session.recall)(text, docs)
+        ranked = memory.ranker(cfg.session.recall, db, cfg.session.embed_command)(text, docs)
         found += [r for r in rows if r["id"] in {d["ref"] for d in ranked} and r not in found]
     return found[: cfg.session.recall_hits]
 

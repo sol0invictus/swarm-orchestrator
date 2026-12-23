@@ -169,7 +169,12 @@ class Session:
     fresh_every: int = 0  # start a new harness session every N turns (0 = keep one session)
     notes: bool = True  # give each agent a notes file that survives fresh sessions
     notes_chars: int = 4000  # how much of the notes file a fresh or successor agent is given; 0 = all
-    recall: str = "bm25"  # how recall ranks what the swarm knows: bm25 | keyword | a mod's
+    recall: str = (
+        "semantic"  # how recall ranks what the swarm knows: semantic | bm25 | keyword | embeddings | a mod's
+    )
+    embed_command: str = (
+        ""  # for recall = "embeddings": reads a text per line on stdin, prints a JSON vector per line
+    )
     recall_hits: int = 3  # what a task's agent is told the swarm already knows about it (0 = nothing)
 
 
@@ -457,6 +462,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.voters, decide.voters)
     choice(mods.sandbox, built["sandbox"].kind)
     choice(mods.recall, built["session"].recall, "[session] ")
+    if built["session"].recall == "embeddings" and not built["session"].embed_command:
+        raise ConfigError('[session] recall = "embeddings" needs embed_command')
     if built["sandbox"].kind == "ssh" and not built["sandbox"].hosts:
         raise ConfigError('[sandbox] kind = "ssh" needs hosts')
     from .sandbox import unavailable  # sandbox.py needs this module

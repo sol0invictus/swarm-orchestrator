@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, body TEXT, by TEXT, ts RE
 -- Durable lessons agents stored on purpose (see memory.remember); `used` counts the times recall returned one.
 CREATE TABLE IF NOT EXISTS lessons(
   id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, about TEXT DEFAULT '', by TEXT, ts REAL, used INTEGER DEFAULT 0);
+-- Vectors an embed command computed for texts (see semantic.py), by the hash of the text.
+CREATE TABLE IF NOT EXISTS embeddings(key TEXT PRIMARY KEY, vec TEXT);
 -- The lessons a task's agent was shown, to see whether they help (see lessons.py).
 CREATE TABLE IF NOT EXISTS lesson_shown(task INTEGER, lesson INTEGER, PRIMARY KEY(task, lesson));
 -- Answers to a proposal: each agent it was put to accepts or declines.

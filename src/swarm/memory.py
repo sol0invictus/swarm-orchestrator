@@ -2,14 +2,14 @@
 has recorded (facts, task results, merged work, review comments, board posts, handoffs). Ranking
 is a named choice (`mods.recall`, `[session] recall`), so a mod can rank by embeddings instead."""
 
-import re
 import sqlite3
 import time
+from functools import partial
 
 from . import board, mods, org
 from .db import DB
+from .semantic import WORDS, embeddings
 
-WORDS = re.compile(r"\w{3,}")
 MAX_QUERY_WORDS = 30
 
 
@@ -109,13 +109,21 @@ def bm25(query: str, docs: list[dict]) -> list[dict]:
     return [{**docs[i], "hits": 1} for (i,) in ranked]
 
 
-def recall(db: DB, query: str, readable, rank: str = "bm25", limit: int = 12, skip: str = "") -> list[dict]:
+def ranker(name: str, db: DB, embed: str = ""):
+    """The ranking called `name`; `embeddings` also needs the database and the embed command."""
+    rank = mods.recall.get(name)
+    return partial(rank, db=db, command=embed) if rank is embeddings else rank
+
+
+def recall(
+    db: DB, query: str, readable, rank: str = "semantic", limit: int = 12, skip: str = "", embed: str = ""
+) -> list[dict]:
     """The best matches, lessons first. `skip` is a ref to leave out, such as the task being asked about."""
     if not words(query):
         raise RecallError("search for words of 3 or more letters")
     lessons, found = documents(db, readable)
-    ranker = mods.recall.get(rank)
-    best = [d for d in [*ranker(query, lessons), *ranker(query, found)] if d["ref"] != skip][:limit]
+    ranking = ranker(rank, db, embed)
+    best = [d for d in [*ranking(query, lessons), *ranking(query, found)] if d["ref"] != skip][:limit]
     for key, n in (("recalls", 1), ("hits", len(best))):
         db.set_meta(f"memory:{key}", str(int(db.meta(f"memory:{key}", "0")) + n))
     ids = [int(d["ref"].split()[1]) for d in best if d["what"] == "lesson"]
@@ -156,6 +164,7 @@ def task_memory(ctl, spec, row) -> str:
             ctl.cfg.session.recall,
             ctl.cfg.session.recall_hits,
             skip=f"#{t['id']}",
+            embed=ctl.cfg.session.embed_command,
         )
         if hits:
             from . import lessons
