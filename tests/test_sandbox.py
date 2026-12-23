@@ -2,7 +2,7 @@ import os
 import sys
 from pathlib import Path
 
-from conftest import HEAD, SOLO, WORKERS, run_to_finish, statuses
+from conftest import HEAD, SOLO, WORKERS, serving, statuses, wait_for
 
 from swarm.mergeq import git
 
@@ -28,7 +28,7 @@ exec "$@"
 
 def test_turns_and_the_gate_run_in_containers(make, tmp_path):
     cfg, db, ctl = make(
-        HEAD
+        HEAD.replace("quiet_seconds = 3", "quiet_seconds = 600")
         + '[merge]\ntest_command = "test -f w.txt"\n[limits]\nmax_turns = 2\n'
         + '[sandbox]\nkind = "docker"\nruntime = "{dir}/docker"\nhost = "127.0.0.1"\nmemory = "1g"\n'
         + 'mounts = ["{dir}:{dir}:ro"]\nenv = ["SWARM_TEST_SECRET", "NOT_SET_HERE"]\n'
@@ -41,7 +41,8 @@ def test_turns_and_the_gate_run_in_containers(make, tmp_path):
     (tmp_path / "docker").chmod(0o755)
     os.environ["SWARM_TEST_SECRET"] = "hunter2"
     try:
-        run_to_finish(cfg, db, ctl)
+        with serving(cfg, db, ctl):
+            wait_for(lambda: statuses(db) == ["merged"])
     finally:
         del os.environ["SWARM_TEST_SECRET"]
     assert statuses(db) == ["merged"]
