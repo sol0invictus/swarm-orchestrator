@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
-from . import board, mods, org, protocols, redact, runend
+from . import board, mods, netproxy, org, protocols, redact, runend
 from .briefing import Briefing
 from .config import AgentSpec, Config
 from .db import DB
@@ -54,6 +54,7 @@ class Controller(Lifecycle, Briefing, Turns):
         self.git_dir = git(cfg.run.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         self.notes_dir = cfg.data_dir / "notes"
         self.hosts = Hosts(self)
+        self.proxy: asyncio.Server | None = None  # sandbox.network = "model": the hosts agents may reach
         self.finished = False
         self.quiet_since: float | None = None
         self.next_start = 0.0
@@ -200,6 +201,8 @@ class Controller(Lifecycle, Briefing, Turns):
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.db.set_meta("url", self.url)  # where this run is served, for `swarm mcp`
+        if self.cfg.sandbox.network == "model":
+            self.proxy = await netproxy.serve(self.cfg.sandbox.allow)
         for i, name in enumerate(self.specs):
             self._launch(name, i * self.cfg.run.stagger_seconds)
         self.aux = [asyncio.create_task(c) for c in (self.mq.loop(), self.mq.eval_loop(), self._watch())]
@@ -226,6 +229,8 @@ class Controller(Lifecycle, Briefing, Turns):
         for proc in self.procs.values():
             kill(proc)
         await asyncio.gather(*jobs, return_exceptions=True)
+        if self.proxy:
+            self.proxy.close()
 
     # ---- operator controls -------------------------------------------------------------
 

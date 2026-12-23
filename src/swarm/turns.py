@@ -9,10 +9,10 @@ import time
 from collections import Counter, deque
 from pathlib import Path
 
-from . import board, guard, mods, protocols, sandbox
+from . import board, gitview, guard, mods, protocols, sandbox
 from .config import AgentSpec
 from .harness import Failure, Parsed, TurnContext
-from .mergeq import INTEGRATION, kill, stop
+from .mergeq import INTEGRATION, SwarmError, kill, stop
 
 log = logging.getLogger(__name__)
 
@@ -89,7 +89,9 @@ class Turns:
         resume = bool(row["session_id"])
         session = row["session_id"] or adapter.new_session()
         dirs = [str(self.notes_dir)] if self.cfg.session.notes else []
-        ctx = TurnContext(self.git_dir, dirs, lim, self._guarded(spec))
+        views = gitview.on(self.cfg)  # a sandboxed agent works in a git repository of its own
+        wt = await asyncio.to_thread(gitview.prepare, self.cfg, name) if views else self.cfg.worktree(name)
+        ctx = TurnContext(str(wt / ".git") if views else self.git_dir, dirs, lim, self._guarded(spec))
         argv = adapter.argv(spec, prompt, session, resume, ctx)
         more = {k: str(v) for fn in mods.env.each(self.cfg.mods) for k, v in (fn(self, spec) or {}).items()}
         token = self.token(name)
@@ -98,7 +100,7 @@ class Turns:
             "SWARM_URL": self.url, "SWARM_TOKEN": token, "SWARM_AGENT": name,
             "SWARM_DATA_DIR": str(self.cfg.data_dir),
             "SWARM_GUARD_DIRS": os.pathsep.join(dirs), "SWARM_GUARD_RULES": ",".join(self.cfg.sandbox.guard_rules),
-            "SWARM_WORKTREE": str(self.cfg.worktree(name)),
+            "SWARM_WORKTREE": str(wt),
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
         }  # fmt: skip
         if sandbox.on(self.cfg):
@@ -107,11 +109,14 @@ class Turns:
             inside = {
                 **more, "SWARM_URL": sandbox.url(self.cfg, self.url), "SWARM_AGENT": name, "HOME": str(home),
             }  # fmt: skip
+            if self.proxy:
+                url = f"http://127.0.0.1:{self.proxy.sockets[0].getsockname()[1]}"
+                inside |= {k: url for k in ("HTTPS_PROXY", "https_proxy")}
             if self.cfg.sandbox.kind == "os":
                 inside = {**env, **inside}  # a process on this machine keeps its environment
-            mounts = [self.cfg.worktree(name), self.git_dir, home, *ctx.extra_dirs]
+            mounts = [wt, *([] if views else [self.git_dir]), home, *ctx.extra_dirs]
             argv, env = sandbox.wrap(
-                self.cfg, f"{name}-{turn}", argv, self.cfg.worktree(name), mounts, inside,
+                self.cfg, f"{name}-{turn}", argv, wt, mounts, inside,
                 {"SWARM_TOKEN": token},
             )  # fmt: skip
         host = ""
@@ -147,7 +152,7 @@ class Turns:
         piped = scripted or bool(host)
         self.emit("turn_start", agent=name, turn=turn, prompt=prompt)
         proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=str(self.cfg.worktree(name)), env=env,
+            *argv, cwd=str(wt), env=env,
             stdin=asyncio.subprocess.PIPE if piped else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             limit=2**24, start_new_session=True,
@@ -249,6 +254,11 @@ class Turns:
             self.procs.pop(name, None)
         if host:
             await self.hosts.collect(host, name, turn)
+        if views:
+            try:
+                await asyncio.to_thread(gitview.collect, self.cfg, name)
+            except SwarmError as e:
+                self.incident(name, turn, "diverged", f"the branch in the sandbox was not taken: {e}")
 
         ok = proc.returncode == 0 and not cut and (total.done or not adapter.reports_done)
         now_row = self.db.agent(name)

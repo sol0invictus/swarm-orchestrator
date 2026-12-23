@@ -579,10 +579,10 @@ env = ["ANTHROPIC_API_KEY"]    # names of your variables to pass in; values neve
 mounts = ["/data/checks:/data/checks:ro"]   # anything else the containers need, e.g. your check scripts
 ```
 
-A container sees the agent's own worktree, the repository's git directory, the agent's notes and a
+A container sees the agent's own git view (below), the agent's notes and a
 home folder of its own (`.swarm/<run>/homes/<agent>`, where the harness keeps its session between
 turns). It does not see other agents' worktrees, your home folder or the run's database. A gate or eval
-container sees the integration worktree. Agents reach the board at `sandbox.host`, by default
+container sees the integration worktree and the repository's git directory. Agents reach the board at `sandbox.host`, by default
 `host.docker.internal`.
 
 - The model CLIs need credentials inside the container: pass an API key by name with `env`. A login
@@ -592,6 +592,17 @@ container sees the integration worktree. Agents reach the board at `sandbox.host
 - Folders must be visible to the container runtime. Colima and Docker Desktop share your home folder,
   not `/tmp`.
 - `runtime = "podman"` or another docker-compatible command works the same way.
+
+### A git view for each sandboxed agent
+
+With `kind = "docker"` or `"os"` an agent does not work in the repository's shared git directory. Its
+turns run in `.swarm/<run>/views/<agent>`, a repository of its own that holds the agent's branch and the
+integration branch and nothing else: no remote, no other agents' branches or work. Before each turn the
+controller fetches the two branches into the view (the agent's branch only moves forward). After each
+turn, and when the agent runs `swarm submit`, it fetches the agent's branch back, fast-forward only; a
+branch that cannot be taken is an incident `diverged` (and a refused submit), never forced. Uncommitted
+files stay in the view; `swarm submit` does not warn about them as it does without a sandbox. The
+integration branch the agent sees is the one from the start of its turn.
 
 ### Agents on other machines
 
@@ -636,7 +647,7 @@ mounts = ["/data/checks:/data/checks:ro"]   # extra folders: read-write, or read
 Each turn and each gate or eval command runs on this machine, as a child of `sandbox-exec` (macOS) or
 `bwrap` (Linux, when installed), and the operating system, not a reading of the command, enforces:
 
-- Writes are refused everywhere except the agent's worktree, the repository's git directory, the run's notes folder,
+- Writes are refused everywhere except the agent's git view, the run's notes folder,
   its home folder (`.swarm/<run>/homes/<agent>`), your `mounts` that are not `:ro`, the scratch folders the
   guard allows (the temp dir and the uv, pip and npm caches) and the terminal. A script, a program's own
   file writes and a child process are confined the same way.
@@ -646,11 +657,34 @@ Each turn and each gate or eval command runs on this machine, as a child of `san
 - Config is refused at load, with the reason, where the tool is missing (`sandbox-exec` or `bwrap` not
   installed, or another OS).
 
-Not confined: network access, reads of the rest of your disk (your home folder, other repositories), the
-repository's git directory (writable, and it shows other agents' branches), and the machine's
-processes and CPU. Agents reach the board at the same address as without a sandbox. macOS marks `sandbox-exec` as
+Not confined: reads of the rest of your disk (your home folder, other repositories, including the
+repository itself) and the machine's processes and CPU. The agent works in its own git view, so the
+repository's git directory is not written by it; the network is open unless you set `network` (below). Agents reach the board at the same address as without a sandbox. macOS marks `sandbox-exec` as
 deprecated, though it works; the profile is in `sandbox.profile`. Only the macOS profile was run in this
 repository's tests; the `bwrap` arguments are built and checked but were not run on Linux.
+
+### Network
+
+```toml
+[run]
+host = "127.0.0.1"
+[sandbox]
+kind = "os"
+network = "model"                    # open (default) | model | none
+allow = ["api.anthropic.com"]        # model: the provider's hosts, and their subdomains
+```
+
+`none` lets an agent's turn connect to the swarm API and nothing else. `model` adds the hosts in
+`allow`, reached through a proxy the controller runs on this machine: the turn gets `HTTPS_PROXY`, and
+the OS refuses every other connection, so a program that ignores the proxy simply cannot connect. The
+proxy serves https (CONNECT) only, by host name. `allow` is empty by default; `model` needs you to fill
+it in. Only agents' turns are held to this; the merge gate's and the eval's commands are not.
+
+The OS cannot filter by host name, so this is enforced for `kind = "os"` on macOS with
+`[run] host = "127.0.0.1"` only. Any other kind or system, or `model` without `allow`, is refused when
+the config loads. Docker would need a network and firewall set up outside this program: use
+`sandbox.args` (e.g. `--network`) as before. Checked on macOS with a scripted agent against a local
+listener; never tried with a real model provider or on Linux.
 
 ### Guard
 
@@ -1060,8 +1094,9 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - Recall ranks by matching words, not by meaning.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
-- In a sandbox the agents share the repository's git directory, so one agent can read another's
-  branches. Network access is not restricted unless you pass `--network` in `sandbox.args`.
+- Network limits (`sandbox.network`) are enforced only by kind `os` on macOS; docker and Linux (`bwrap`)
+  need `sandbox.args` and your own firewall. The git view of each sandboxed agent is checked with `os` on
+  macOS; no container runtime was run. An agent of kind `os` can still read the repository itself.
 - `max_usd_per_turn` is passed to Claude Code as `--max-budget-usd`. Claude Code reports cost as a
   running total for a resumed session, so this cap may act per session, not per turn.
 - Codex reports tokens but not cost, so dollar budgets only apply to Claude Code agents.
