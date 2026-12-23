@@ -1050,7 +1050,6 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's
   branches. Network access is not restricted unless you pass `--network` in `sandbox.args`.
-<<<<<<< HEAD
 - Compaction counts rely on Claude Code's `compact_boundary` event. They are tested against a stream
   in the documented shape, not against a capture of a real compaction.
 - A dotted line is chosen when an agent joins (the least loaded agent of the template) and does not
