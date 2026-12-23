@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import mods, prompts
+from . import mods, pricing, prompts
 
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 RESERVED = {
@@ -60,6 +60,8 @@ class Merge:
     judge_kind: str = "model"  # who reads the change against `judge`: a named mods.judge; built in: model
     judge_harness: str = "claude"  # claude | codex
     judge_model: str = ""
+    judge_part_chars: int = 30000  # a change longer than this is judged in parts
+    judge_max_parts: int = 8  # the most parts read; the rest are left unread and it is reported
     checks: list[str] = field(default_factory=list)  # further gate checks, by name, that mods provide
     # The gate steps in order, by name: tests, judge, score and the mods' checks. Empty = tests, then
     # `checks`, then judge, then score. A step whose setting is empty passes.
@@ -216,6 +218,15 @@ class Limits:
 
 
 @dataclass
+class Price:
+    """Dollars per million tokens of one model."""
+
+    input: float
+    output: float
+    cached_input: float | None = None  # input read from a cache; the input price unless you say
+
+
+@dataclass
 class AgentSpec:
     name: str
     harness: str
@@ -295,6 +306,7 @@ class Config:
     waves: list[Wave]
     tripwires: list[Tripwire]
     decisions: list[dict]  # put to the whole swarm when the run starts
+    prices: dict[str, Price]  # by model, for harnesses that report no cost (pricing.py)
     prompts: dict[str, str]  # what agents are told, by section (prompts.py)
     prompts_sha: str  # a short hash of those sections, recorded in the run's manifest
     mods: tuple[str, ...]  # the names of the mods this run uses
@@ -393,7 +405,7 @@ def load(
 
 def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     """A config from its parsed form (a file, or a run's manifest). Relative paths start at `base`."""
-    unknown = set(raw) - set(SECTIONS) - LISTS - {"lanes", "mod"}
+    unknown = set(raw) - set(SECTIONS) - LISTS - {"lanes", "mod", "prices"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {sorted(unknown)}")
     if isinstance(raw.get("org", {}).get("hire"), bool):
@@ -468,6 +480,8 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     if built["merge"].judge_harness not in ("claude", "codex"):
         raise ConfigError("[merge] judge_harness must be claude or codex")
     choice(mods.judge, built["merge"].judge_kind, "[merge] ")
+    if built["merge"].judge_part_chars < 1 or built["merge"].judge_max_parts < 1:
+        raise ConfigError("[merge] judge_part_chars and judge_max_parts must be 1 or more")
     choice(mods.notify, built["notify"].policy, "[notify] ")
     run.repo = str((base / run.repo).resolve())
     raw.setdefault("run", {})["repo"] = run.repo  # the manifest records the resolved path
@@ -526,13 +540,17 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
             raise ConfigError(f"tripwire {t.name}: bad pattern: {e}") from None
     if run.stop_when == "verified" and not any(t.can_verify for t in templates.values()):
         raise ConfigError('[run] stop_when = "verified" needs an agent with can_verify = true')
+    prices = {m: _build(Price, p, f"[prices.{m}]") for m, p in raw.get("prices", {}).items()}
     cfg = Config(
         **built, prompts=sections, prompts_sha=sha, templates=templates, lanes=raw.get("lanes", {}), tasks=tasks, waves=waves,
-        tripwires=tripwires, decisions=decisions, mods=active, mod=raw.get("mod", {}),
+        tripwires=tripwires, decisions=decisions, prices=prices, mods=active, mod=raw.get("mod", {}),
         data_dir=cfg_data_dir, project_dir=base / ".swarm", effective=raw,
     )  # fmt: skip
     if not cfg.initial_agents() and not waves:
         raise ConfigError("define at least one [[agents]] entry with count > 0")
+    problem = pricing.check(cfg, lambda h: getattr(mods.harness.get(h), "reports_cost", True))
+    if problem:
+        raise ConfigError(problem)
     for fn in mods.check.each(active):
         problem = fn(cfg)
         if problem:

@@ -174,7 +174,9 @@ def compute(db: DB) -> dict:
         "SELECT r.*, s.ts AS submitted, s.agent AS author FROM reviews r JOIN submissions s ON s.id=r.sub"
     )
     models = {a["name"]: tuple(json.loads(a["spec"]).get(k) for k in ("harness", "model")) for a in agents}
-    by_other = sum(1 for r in reviews if models[r["reviewer"]] != models[r["author"]])
+    by_other = sum(
+        1 for r in reviews if r["author"] in models and models[r["reviewer"]] != models[r["author"]]
+    )
     verdict_at: dict[int, float] = {}  # when each submission got its last review
     for r in reviews:
         verdict_at[r["sub"]] = max(verdict_at.get(r["sub"], 0), r["ts"])
@@ -244,6 +246,7 @@ def compute(db: DB) -> dict:
         "tokens_in": totals["tokens_in"],
         "tokens_out": totals["tokens_out"],
         "usd": totals["usd"],
+        "usd_estimated": totals["usd_estimated"],  # the part of usd that is tokens x price, not reported
         "compactions": sum(t["compactions"] or 0 for t in turns),
         "tool_time_share": _share(sum(t["tool_seconds"] or 0 for t in turns), turn_seconds),
         "busy_share": statistics.fmean(s["running"] / s["agents"] for s in samples if s["agents"])
@@ -348,6 +351,7 @@ def compute(db: DB) -> dict:
                 "tokens_in": a["tokens_in"],
                 "tokens_out": a["tokens_out"],
                 "usd": a["usd"],
+                "usd_estimated": bool(a["estimated"]),
                 "messages": sum(1 for m in agent_msgs if m["author"] == a["name"]),
                 **{k: v for k, v in record[a["name"]].items() if k not in ("name", "template", "turns")},
             }
@@ -550,7 +554,8 @@ def report_html(m: dict, title: str) -> str:
     parts.append(table(
         ["agent", "lane", "harness", "model", "turns", "tokens in", "tokens out", "usd", "merged", "rejected",
          "tasks done", "reviews", "bad approvals", "messages", "status"],
-        [[a["name"], a["lane"], a["harness"], a["model"], a["turns"], a["tokens_in"], a["tokens_out"], a["usd"],
+        [[a["name"], a["lane"], a["harness"], a["model"], a["turns"], a["tokens_in"], a["tokens_out"],
+          f"~{a['usd']}" if a["usd_estimated"] else a["usd"],
           a["merged"], a["rejected"], a["tasks_done"], a["reviews"], a["bad_approvals"], a["messages"], a["status"]]
          for a in agents],
         set(range(4, 14)),
