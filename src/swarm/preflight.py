@@ -73,4 +73,3 @@ def refuse(mq: "MergeQueue", why: str) -> None:
 
     mq.db.set_meta("preflight_refused", str(int(mq.db.meta("preflight_refused", "0")) + 1))
     raise SwarmError(f"Not submitted: {why}")
-
