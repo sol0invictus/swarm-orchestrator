@@ -5,6 +5,7 @@ import html
 import json
 import statistics
 import subprocess
+import time
 from pathlib import Path
 
 from . import board, mods, org, redact
@@ -33,6 +34,31 @@ def _gini(values: list[float]) -> float | None:
     return sum((2 * i - n - 1) * v for i, v in enumerate(values, 1)) / (n * total)
 
 
+def _auctions(db: DB) -> list[dict]:
+    """Every task won in an auction, with the winning bid's turns and the turns its owner used on it so far."""
+    won = db.q(
+        "SELECT t.id, t.owner, t.claimed, t.done, b.turns, (SELECT COUNT(*) FROM bids x WHERE x.task=t.id) AS bids "
+        "FROM tasks t JOIN bids b ON b.task=t.id AND b.agent=t.owner WHERE t.assigned_by='auction'"
+    )
+    for w in won:
+        w["used"] = db.val(
+            "SELECT COUNT(*) FROM turns WHERE agent=? AND ended>? AND started<?",
+            w["owner"], w["claimed"], w["done"] or time.time(),
+        )  # fmt: skip
+    return won
+
+
+def bid_ratios(db: DB) -> dict[str, float]:
+    """Per agent, the turns it used on the auctioned tasks it finished over the turns it bid for them."""
+    used: dict[str, list[int]] = {}
+    for w in _auctions(db):
+        if w["done"]:
+            got = used.setdefault(w["owner"], [0, 0])
+            got[0] += w["used"]
+            got[1] += w["turns"]
+    return {k: u / b for k, (u, b) in used.items()}
+
+
 def _protocols(db: DB) -> dict:
     """How the swarm decided things and shared out work, when it used votes or auctions."""
     decisions = db.q("SELECT * FROM decisions")
@@ -41,15 +67,8 @@ def _protocols(db: DB) -> dict:
     first = {(b["decision"], b["agent"]): b["choice"] for b in votes if b["round"] == 1}
     last = {(b["decision"], b["agent"]): b["choice"] for b in sorted(votes, key=lambda b: b["round"])}
     debated = {k for k in first if any(b["round"] > 1 and (b["decision"], b["agent"]) == k for b in votes)}
-    won = db.q(
-        "SELECT t.id, t.owner, t.claimed, t.done, b.turns, (SELECT COUNT(*) FROM bids x WHERE x.task=t.id) AS bids "
-        "FROM tasks t JOIN bids b ON b.task=t.id AND b.agent=t.owner WHERE t.assigned_by='auction'"
-    )
-    spent = [
-        db.val("SELECT COUNT(*) FROM turns WHERE agent=? AND ended>? AND started<?", w["owner"], w["claimed"], w["done"])
-        / w["turns"]
-        for w in won if w["done"]
-    ]  # fmt: skip
+    won = _auctions(db)
+    spent = [w["used"] / w["turns"] for w in won if w["done"]]
     return {
         "decisions": len(decisions),
         "decisions_settled": len(settled),
@@ -110,6 +129,7 @@ def records(db: DB) -> list[dict]:
         f"answered_by AS k, COUNT(*) AS n FROM messages WHERE {board.is_ask(db)} AND answered IS NOT NULL "
         "AND answered_by!=author"
     )
+    ratios = bid_ratios(db)
     return [
         {
             "name": a["name"], "template": a["template"], "boss": a["boss"],
@@ -118,7 +138,7 @@ def records(db: DB) -> list[dict]:
             "merge_rate": _share(merged.get(a["name"], 0), merged.get(a["name"], 0) + rejected.get(a["name"], 0)),
             "tasks_done": tasks.get(a["name"], 0), "reviews": reviews.get(a["name"], 0),
             "bad_approvals": bad.get(a["name"], 0), "plants_caught": caught.get(a["name"], 0),
-            "asks_answered": answered.get(a["name"], 0),
+            "asks_answered": answered.get(a["name"], 0), "bid_ratio": ratios.get(a["name"]),
         }
         for a in db.q("SELECT name, template, boss, hold, turns FROM agents ORDER BY name")
     ]  # fmt: skip

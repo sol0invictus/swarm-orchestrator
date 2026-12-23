@@ -19,7 +19,7 @@ from . import board, mods, org
 from .config import Config
 from .db import DB
 from .mergeq import SwarmError
-from .metrics import scores
+from .metrics import bid_ratios, scores
 
 
 # A decision rule settles a decision after its last round: fn(decision, the round's ballots, votes per
@@ -67,15 +67,21 @@ def ballots(db: DB, decision: int, round_: int) -> list[dict]:
 
 def open_decision(
     db: DB, cfg: Config, opener: str, question: str, options: list[str],
-    rule: str = "", rounds: int = 0, gate: bool = False,
+    rule: str = "", rounds: int = 0, gate: bool = False, free: bool = False,
 ) -> int:  # fmt: skip
     question, options = question.strip(), [str(o).strip() for o in options]
-    rule, rounds = rule or cfg.decide.rule, rounds or cfg.decide.rounds
-    if not question or not 2 <= len(options) <= 8 or not all(options) or len(set(options)) < len(options):
-        raise SwarmError("a decision needs a question and 2 to 8 different options")
+    rule, rounds = rule or cfg.decide.rule, rounds or max(cfg.decide.rounds, 1 + free)
+    if (
+        not question
+        or not (free or 2 <= len(options))
+        or len(options) > 8
+        or not all(options)
+        or len(set(options)) < len(options)
+    ):
+        raise SwarmError("a decision needs a question and 2 to 8 different options (an open one, 0 to 8)")
     mods.decision_rule.check(rule, cfg.mods)
-    if not 1 <= rounds <= 6:
-        raise SwarmError("a decision takes 1 to 6 rounds")
+    if not 1 + free <= rounds <= 6:
+        raise SwarmError(f"a decision takes {1 + free} to 6 rounds")
     t = org.tree(db)
     voters = sorted(mods.voters.get(cfg.decide.voters)(t, opener) if opener in t else t)
     if len(voters) < 2:
@@ -83,9 +89,9 @@ def open_decision(
     leader = min(voters, key=lambda v: (len(org.chain(t, v)), v != opener, v))
     now = time.time()
     decision = db.x(
-        "INSERT INTO decisions(ts, question, options, opened_by, rule, rounds, voters, leader, gate, round_started) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        now, question, json.dumps(options), opener, rule, rounds, json.dumps(voters), leader, int(gate), now,
+        "INSERT INTO decisions(ts, question, options, opened_by, rule, rounds, voters, leader, gate, open, round_started) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        now, question, json.dumps(options), opener, rule, rounds, json.dumps(voters), leader, int(gate), int(free), now,
     )[0]  # fmt: skip
     _announce(db, _row(db, decision))
     return decision
@@ -95,6 +101,11 @@ def _announce(db: DB, d: dict) -> None:
     how = mods.decision_rule.about(d["rule"]).get("how", d["rule"]).format(**d)
     lines = [f"Decision #{d['id']}, round {d['round']} of {d['rounds']} ({how}): {d['question']}"]
     lines += [f"  {i}. {o}" for i, o in enumerate(d["options"], 1)]
+    if d["open"] and d["round"] == 1:
+        lines.append(
+            "This one is open: in this round you may add an option of your own and vote for it with "
+            f'`swarm vote {d["id"]} --add "<option>" --why "<reason>"`. Later rounds vote on the options collected.'
+        )
     if d["round"] > 1:
         lines.append("Last round the group was split:")
         lines += [
@@ -108,12 +119,15 @@ def _announce(db: DB, d: dict) -> None:
         board.tell(db, voter, "\n".join(lines))
 
 
-def vote(db: DB, cfg: Config, me: str, decision: int, choice: int, why: str) -> str:
+def vote(db: DB, cfg: Config, me: str, decision: int, choice: int, why: str, add: str = "") -> str:
     d = _row(db, decision)
     if d["status"] != "open":
         raise SwarmError(f"decision {decision} is already settled")
     if me not in d["voters"]:
         raise SwarmError(f"you are not one of the voters of decision {decision}")
+    if add.strip():
+        choice = _add_option(db, d, add.strip())
+        d = _row(db, decision)
     if not 1 <= choice <= len(d["options"]):
         raise SwarmError(f"choose an option number from 1 to {len(d['options'])}")
     db.x(
@@ -123,6 +137,25 @@ def vote(db: DB, cfg: Config, me: str, decision: int, choice: int, why: str) -> 
     )  # fmt: skip
     _advance(db, d, timed_out=False)
     return _row(db, decision)["status"]
+
+
+def _add_option(db: DB, d: dict, text: str) -> int:
+    """A voter's own option, in the first round of an open decision: its number (that of an equal one, if listed)."""
+    if not d["open"] or d["round"] != 1:
+        raise SwarmError("options can only be added in the first round of an open decision")
+    same = [i for i, o in enumerate(d["options"], 1) if o.lower() == text.lower()]
+    if same:
+        return same[0]
+    if len(d["options"]) >= 8:
+        raise SwarmError("a decision has at most 8 options: vote for one of them")
+    db.x("UPDATE decisions SET options=? WHERE id=?", json.dumps(d["options"] + [text[:200]]), d["id"])
+    return len(d["options"]) + 1
+
+
+def recount(db: DB) -> None:
+    """Close the open rounds that only wait for voters who have gone: call it when one leaves or runs out of turns."""
+    for r in db.q("SELECT id FROM decisions WHERE status='open'"):
+        _advance(db, _row(db, r["id"]), timed_out=False)
 
 
 def _advance(db: DB, d: dict, timed_out: bool) -> None:
@@ -242,15 +275,21 @@ class Auction(Claim):
     def refuse(self, cfg: Config, db: DB, me: str, task: dict) -> str:
         return f"tasks are auctioned in this run: swarm bid {task['id']} <turns you expect to need>"
 
-    def winner(self, bids: list[dict], load: dict[str, int], score: dict[str, float] | None = None) -> dict:
+    def winner(
+        self, bids: list[dict], load: dict[str, int], score: dict[str, float] | None = None,
+        ratio: dict[str, float] | None = None,
+    ) -> dict:  # fmt: skip
         """The winning bid: the earliest expected finish; on a tie, the agent holding less work, then
         the first to bid. `load` is the turns each agent has promised for tasks it still holds. With
         `score` (agents' records), a bid is discounted down to half for a record of 1 and raised by half
-        for a record of 0, and a tie goes to the better record."""
-        score = score or {}
+        for a record of 0, and a tie goes to the better record. With `ratio` (turns used over turns
+        bid on finished tasks), a bid is scaled by it, kept between 0.5 and 3: an agent that used
+        twice the turns it bid is taken to need twice what it bids."""
+        score, ratio = score or {}, ratio or {}
 
         def finish(b: dict) -> float:
-            return (load.get(b["agent"], 0) + b["turns"]) * (1.5 - score.get(b["agent"], 0.5))
+            honest = min(max(ratio.get(b["agent"], 1), 0.5), 3)
+            return (load.get(b["agent"], 0) + b["turns"] * honest) * (1.5 - score.get(b["agent"], 0.5))
 
         return min(
             bids,
@@ -305,7 +344,7 @@ def _award(db: DB, cfg: Config, winner) -> None:
         eligible = {a["name"] for a in able if not bids[0]["lane"] or a["lane"] == bids[0]["lane"]}
         if eligible - {b["agent"] for b in bids} and now - bids[0]["ts"] < cfg.org.auction_seconds:
             continue  # someone may still bid
-        won = winner(bids, load, scores(db) if cfg.org.use_records else None)
+        won = winner(bids, load, *((scores(db), bid_ratios(db)) if cfg.org.use_records else ()))
         if db.x(
             "UPDATE tasks SET status='claimed', owner=?, claimed=?, assigned_by='auction' WHERE id=? AND status='open'",
             won["agent"], now, task,

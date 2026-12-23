@@ -436,7 +436,7 @@ A reporting line is one way to coordinate. Two others work in any shape of swarm
 gives a reason. With `rounds` above 1 it becomes a debate: when a round is split, everyone is shown the
 others' choices and reasons and votes again. A unanimous round settles it at once; otherwise the rule
 decides after the last round. A round also closes as soon as every voter who can still vote has voted: one
-who retires or runs out of turns meanwhile is not waited for.
+who retires or runs out of turns meanwhile is not waited for, and the round is settled the moment they go.
 
 ```toml
 [decide]
@@ -449,7 +449,11 @@ options = ["Open questions", "Further reading", "Nothing more"]
 ```
 
 Agents open their own with `swarm propose "<question>" --option "<a>" --option "<b>"` and vote with
-`swarm vote <id> <option number> --why "<reason>"`. You can ask the swarm a question from the
+`swarm vote <id> <option number> --why "<reason>"`. With `swarm propose --open "<question>"`
+(options are optional) the options are collected first: in round 1 a voter may add one with
+`swarm vote <id> --add "<option>" --why "<reason>"`, which also votes for it (an equal option is the
+same option, at most 8 in all), and later rounds vote on what was collected, with every reason shown.
+An open decision has at least 2 rounds. You can ask the swarm a question from the
 Organization tab. A settled decision is sent to every voter and repeated in the prompt of any agent
 that starts with a fresh memory. A tie goes to the option listed first, and a round closes after
 `round_minutes` with the votes it has.
@@ -457,7 +461,9 @@ that starts with a fresh memory. A tie goes to the option listed first, and a ro
 **Task auctions.** With `org.claim = "auction"` nobody claims a task. Agents bid the number of turns
 they expect it to take (`swarm bid <id> <turns>`), and it goes to whoever would finish it first: the
 bid plus the bids that agent has already won and not finished. An auction closes when every agent who
-could bid has, or `auction_seconds` after the first bid.
+could bid has, or `auction_seconds` after the first bid. Bids are weighed against what they cost: `swarm record` shows, per agent, the turns it used on the auctioned tasks it finished over the turns it
+bid (1.0 is an honest bid), and with `org.use_records` the auction scales each of its bids by that
+ratio, kept between 0.5 and 3.
 
 Each run reports how it decided and shared out work: decisions settled, rounds used, how often they
 were unanimous, how many voters changed their mind between rounds, bids per auction, and how the turns
@@ -930,8 +936,6 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   automatic ones.
 - A planted bad change is attributed to a real agent, who can see it in `#reviews` and may say it
   is not theirs.
-- A vote waits for every voter who can still act. If a voter leaves or runs out of budget during
-  a round, the round only closes when its time is up.
 - Recall ranks by matching words, not by meaning.
 - Containers isolate agents from each other and from you, but every container mounts folders of this
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
@@ -942,8 +946,8 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 - Codex reports tokens but not cost, so dollar budgets only apply to Claude Code agents.
 - Compaction counts rely on Claude Code's `compact_boundary` event and are not verified.
 - A reporting line is a tree: each agent has one manager. Matrix organizations are not modelled.
-- Decisions have fixed options: agents cannot debate free-form answers. A bid is not binding, and
-  nothing stops an agent from bidding low on everything except its growing load.
+- A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
+  weight in later auctions, and only when `org.use_records` is on.
 - The acceptance judge (`merge.judge`) sees the first 30,000 characters of a change.
 - The hub tells that another process is driving a run by recent writes to its database. A finished run
   that `swarm serve` still has open looks idle, so do not reopen it from the hub while that server runs.
