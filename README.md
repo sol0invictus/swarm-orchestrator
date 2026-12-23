@@ -82,7 +82,8 @@ The process that drives a run (`swarm serve`, or the hub) holds a lock on `drive
 folder until it stops or dies. The hub shows a run as "running elsewhere" while another process holds it,
 and refuses to resume or reopen it then, finished or not. A crashed run is never mistaken for a live one,
 because the operating system drops the lock with the process. A second `swarm serve` of the same run is
-refused with the pid of the first.
+refused with the pid and code version of the first (after retrying for about a second). Looking at who holds
+the lock only reads, so the hub listing runs never makes a starting `swarm serve` fail.
 
 ## From Claude Code and Codex
 

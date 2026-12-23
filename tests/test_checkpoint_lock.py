@@ -1,14 +1,16 @@
 """Checkpoints keep how far the log tables had grown, not a copy of them; a lock says who drives a run."""
 
+import fcntl
 import json
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 from conftest import NEVER, TEAM
 
-from swarm import lock
+from swarm import live, lock
 from swarm.db import LOGS
 from swarm.fork import fork, reload
 from swarm.mergeq import SwarmError
@@ -63,15 +65,17 @@ def test_the_lock_is_refused_while_held_and_free_once_the_holder_ends(tmp_path):
     )
     try:
         assert holder.stdout.readline().strip() == "held"
-        assert lock.held(tmp_path)
-        with pytest.raises(SwarmError, match=f"pid {holder.pid}"):
+        who = lock.holder(tmp_path)
+        assert who == f"pid {holder.pid}, code {live.code_version()}"
+        assert lock.holder(tmp_path) == who  # probing writes nothing
+        with pytest.raises(SwarmError, match=f"pid {holder.pid}, code "):
             lock.hold(tmp_path)
     finally:
         holder.kill()
         holder.wait()
-    assert not lock.held(tmp_path)
+    assert not lock.holder(tmp_path)
     lock.hold(tmp_path).close()
-    assert not lock.held(tmp_path)
+    assert not lock.holder(tmp_path)
 
 
 def test_the_hub_sees_a_run_as_driven_by_the_lock_not_by_recent_writes(make, tmp_path):
@@ -94,3 +98,13 @@ def test_the_hub_sees_a_run_as_driven_by_the_lock_not_by_recent_writes(make, tmp
         holder.kill()
         holder.wait()
     assert hub._run(cfg.data_dir, "")["state"] == "stopped"
+
+
+def test_hold_waits_for_a_prober_that_lets_go_and_probing_never_blocks_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(lock, "RETRY_SECONDS", 5.0)
+    probe = (tmp_path / "driver.lock").open("a+")
+    fcntl.flock(probe, fcntl.LOCK_SH)
+    release = threading.Timer(0.1, probe.close)
+    release.start()
+    lock.hold(tmp_path).close()
+    release.join()

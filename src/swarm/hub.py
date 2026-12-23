@@ -144,7 +144,7 @@ class Hub:
         elif key in self._starting or (live and live.active):
             run["state"] = "running"
         else:  # not ours: either another process is driving it, or nothing is
-            run["state"] = "external" if lock.held(data_dir) else "stopped"
+            run["state"] = "external" if lock.holder(data_dir) else "stopped"
         run["here"] = key in self._starting or bool(live and live.active)
         run["checkpoints"] = [
             {k: c[k] for k in ("id", "minute", "label", "merged", "tasks_done")}
@@ -252,8 +252,8 @@ class Hub:
         if run["here"] and run["state"] != "finished":
             raise ValueError("this run is already running here")
         mine = self.live.get(key)
-        if not (mine and mine.ctl.driver) and lock.held(data_dir):
-            raise ValueError("another process is driving this run: stop it there first")
+        if not (mine and mine.ctl.driver) and (who := lock.holder(data_dir)):
+            raise ValueError(f"another process ({who}) is driving this run: stop it there first")
         if old := self.live.pop(key, None):
             await old.ctl.stop()
             old.db.close()
