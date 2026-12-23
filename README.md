@@ -1355,9 +1355,7 @@ uv run pytest -q        # tests only; scripted agents, no model calls; 4 workers
 `scripts/check` takes pytest arguments (`scripts/check -k accounting`). It runs with `uv run --locked`,
 so a `uv.lock` that no longer matches `pyproject.toml` fails it; after changing dependencies, run
 `uv lock` and commit the lockfile. A test builds the wheel and checks that the dashboard pages and the
-prompts are in it. GitHub Actions (`.github/workflows/check.yml`) runs the check on push and pull
-request, on Linux and macOS, with Python 3.12 (the minimum) and 3.13. To gate
-a run on it, set `merge.test_command = "scripts/check"` in this repository's config.
+prompts are in it. To gate a run on it, set `merge.test_command = "scripts/check"` in this repository's config.
 
 ## Known gaps
 
