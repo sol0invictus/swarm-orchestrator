@@ -1,0 +1,96 @@
+"""Checkpoints keep how far the log tables had grown, not a copy of them; a lock says who drives a run."""
+
+import json
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+from conftest import NEVER, TEAM
+
+from swarm import lock
+from swarm.db import LOGS
+from swarm.fork import fork, reload
+from swarm.mergeq import SwarmError
+
+HOLDER = "import sys, pathlib; from swarm import lock; f = lock.hold(pathlib.Path(sys.argv[1])); print('held', flush=True); sys.stdin.read()"
+
+
+def rows(path, table):
+    con = sqlite3.connect(path)
+    try:
+        return con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    finally:
+        con.close()
+
+
+def test_a_checkpoint_keeps_marks_for_the_logs_and_a_fork_gets_the_rows_up_to_them(make):
+    cfg, db, ctl = make(NEVER + TEAM)
+    for i in range(3):
+        db.x("INSERT INTO events(ts, agent, turn, kind, data) VALUES(1, 'w1', 1, 'text', ?)", f"before {i}")
+    db.x("INSERT INTO incidents(ts, agent, turn, rule, excerpt) VALUES(1, 'w1', 1, 'r', 'x')")
+    saved = ctl.checkpoint("m")
+    for i in range(2):
+        db.x("INSERT INTO events(ts, agent, turn, kind, data) VALUES(2, 'w1', 2, 'text', ?)", f"after {i}")
+    point = json.loads((cfg.data_dir / "checkpoints" / "001" / "checkpoint.json").read_text())
+    assert point["marks"] == saved["marks"] and set(point["marks"]) == set(LOGS)
+    assert point["marks"]["events"] == db.val("SELECT MAX(id) FROM events") - 2
+    # The checkpoint holds no log rows; everything else is there.
+    saved_db = cfg.data_dir / "checkpoints" / "001" / "swarm.db"
+    assert [rows(saved_db, t) for t in ("events", "incidents")] == [0, 0]
+    assert rows(saved_db, "agents") == db.val("SELECT COUNT(*) FROM agents")
+
+    _, db2 = reload(fork(cfg.data_dir, "latest", "again"))
+    data = [r["data"] for r in db2.q("SELECT data FROM events ORDER BY id")]
+    assert data == ["before 0", "before 1", "before 2"]
+    assert db2.val("SELECT COUNT(*) FROM incidents") == 1
+
+
+def test_a_checkpoint_made_before_marks_existed_still_forks(make):
+    cfg, _, ctl = make(NEVER + TEAM)
+    ctl.checkpoint("old")
+    file = cfg.data_dir / "checkpoints" / "001" / "checkpoint.json"
+    file.write_text(json.dumps({k: v for k, v in json.loads(file.read_text()).items() if k != "marks"}))
+    assert reload(fork(cfg.data_dir, "latest", "plain"))[0].run.name == "plain"
+
+
+def test_the_lock_is_refused_while_held_and_free_once_the_holder_ends(tmp_path):
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(tmp_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        assert lock.held(tmp_path)
+        with pytest.raises(SwarmError, match=f"pid {holder.pid}"):
+            lock.hold(tmp_path)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert not lock.held(tmp_path)
+    lock.hold(tmp_path).close()
+    assert not lock.held(tmp_path)
+
+
+def test_the_hub_sees_a_run_as_driven_by_the_lock_not_by_recent_writes(make, tmp_path):
+    from swarm.hub import Hub
+
+    cfg, db, _ = make(NEVER + TEAM)
+    hub = Hub(tmp_path / "home", "http://127.0.0.1:1")
+    db.set_meta("touched", "now")  # a recent write used to make a stopped run look driven
+    assert hub._run(cfg.data_dir, "")["state"] == "stopped"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(cfg.data_dir)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        assert hub._run(cfg.data_dir, "")["state"] == "external"
+    finally:
+        holder.kill()
+        holder.wait()
+    assert hub._run(cfg.data_dir, "")["state"] == "stopped"

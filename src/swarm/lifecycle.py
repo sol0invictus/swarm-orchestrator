@@ -3,11 +3,14 @@
 import json
 import logging
 import shutil
+import sqlite3
 import time
 from dataclasses import asdict
+from pathlib import Path
 
 from . import board, mods, org, protocols
 from .config import AgentSpec
+from .db import LOGS
 from .mergeq import INTEGRATION, SwarmError, git, kill, stand_ins
 
 log = logging.getLogger(__name__)
@@ -62,6 +65,7 @@ class Lifecycle:
         out.mkdir(parents=True)
         now = time.time()
         db.x("VACUUM INTO ?", str(out / "swarm.db"))  # a consistent copy, taken while the run goes on
+        marks = _trim_logs(out / "swarm.db")
         shutil.copytree(self.notes_dir, out / "notes")
         heads = git(
             cfg.run.repo,
@@ -77,7 +81,7 @@ class Lifecycle:
             # Pinned under its own ref, so the commit survives even if the agent rewrites its branch.
             git(cfg.run.repo, "update-ref", f"refs/swarm-checkpoints/{cfg.run.name}/{number}/{agent}", sha)
         info = {
-            "id": number, "ts": now, "label": label, "refs": refs,
+            "id": number, "ts": now, "label": label, "refs": refs, "marks": marks,
             "minute": round((now - float(db.meta("started_at"))) / 60, 1),
             "merged": db.val("SELECT COUNT(*) FROM submissions WHERE status='merged'"),
             "tasks_done": db.val("SELECT COUNT(*) FROM tasks WHERE status='done'"),
@@ -300,3 +304,18 @@ class Lifecycle:
         if lim.max_run_usd and self.db.totals()["usd"] >= lim.max_run_usd:
             return "run cost limit reached"
         return next((why for fn in mods.budget.each(self.cfg.mods) if (why := fn(self, row))), "")
+
+
+def _trim_logs(path: Path) -> dict[str, int]:
+    """Drop the log tables' rows from a checkpoint's copy of the database, and return how many
+    rows (by last rowid) each had."""
+    con = sqlite3.connect(path)
+    try:
+        marks = {t: con.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {t}").fetchone()[0] for t in LOGS}
+        for t in LOGS:
+            con.execute(f"DELETE FROM {t}")
+        con.commit()
+        con.execute("VACUUM")
+    finally:
+        con.close()
+    return marks

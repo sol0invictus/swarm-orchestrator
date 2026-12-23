@@ -12,7 +12,6 @@ import os
 import secrets
 import sqlite3
 import threading
-import time
 import tomllib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -21,7 +20,7 @@ from pathlib import Path
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import fork
+from . import fork, lock
 from .config import NAME, Config, load, parse_override
 from .controller import Controller
 from .db import DB, TOTALS
@@ -30,7 +29,6 @@ from .mergeq import git
 from .server import create_app
 
 PAGE = Path(__file__).with_name("hub.html")
-ACTIVE_SECONDS = 20  # a run whose database changed this recently is being driven by some process
 
 
 def key_of(path: Path) -> str:
@@ -89,7 +87,6 @@ class Hub:
         self.live: dict[str, Live] = {}
         self._cache: dict[str, tuple[float, dict]] = {}
         self._starting: set[str] = set()  # runs being set up here: worktrees take a few seconds
-        self._touched: dict[str, float] = {}  # when this server last wrote to a run it is not driving
         self._lock = threading.Lock()
         self._save()
 
@@ -147,8 +144,7 @@ class Hub:
         elif key in self._starting or (live and live.active):
             run["state"] = "running"
         else:  # not ours: either another process is driving it, or nothing is
-            theirs = changed > self._touched.get(key, 0) and time.time() - changed < ACTIVE_SECONDS
-            run["state"] = "external" if theirs else "stopped"
+            run["state"] = "external" if lock.held(data_dir) else "stopped"
         run["here"] = key in self._starting or bool(live and live.active)
         run["checkpoints"] = [
             {k: c[k] for k in ("id", "minute", "label", "merged", "tasks_done")}
@@ -217,7 +213,6 @@ class Hub:
             ctl = Controller(cfg, db)
             ctl.mq.head = git(cfg.run.repo, "rev-parse", cfg.integration_branch, check=False)
             self.live[key] = Live(cfg, db, ctl, create_app(cfg, db, ctl), active=False)
-            self._touched[key] = time.time()  # opening the database can touch the file
             return self.live[key]
 
     async def _drive(self, key: str, cfg: Config, db: DB, reopen: bool = False) -> None:
@@ -256,7 +251,8 @@ class Hub:
             raise ValueError("no such run")
         if run["here"] and run["state"] != "finished":
             raise ValueError("this run is already running here")
-        if run["state"] == "external":
+        mine = self.live.get(key)
+        if not (mine and mine.ctl.driver) and lock.held(data_dir):
             raise ValueError("another process is driving this run: stop it there first")
         if old := self.live.pop(key, None):
             await old.ctl.stop()
@@ -282,7 +278,6 @@ class Hub:
         await live.ctl.stop()
         live.db.x("UPDATE agents SET state='idle' WHERE state='running'")
         live.active = False
-        self._touched[key] = time.time()
 
     async def close(self) -> None:
         for live in self.live.values():
