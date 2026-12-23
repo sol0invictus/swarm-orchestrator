@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from . import cli_memory
 from .cliutil import api, open_run, serve, show, status
 
 
@@ -82,6 +83,7 @@ def main() -> None:
     p = sub.add_parser("study", help="run or report a study (variants x repeats)")
     p.add_argument("action", choices=["run", "report"])
     p.add_argument("study")
+    cli_memory.add(sub)
     p = sub.add_parser("bench", help="the benchmark: make its tasks and studies, or report finished runs")
     p.add_argument("action", choices=["make", "report"])
     p.add_argument("dir")
@@ -307,6 +309,8 @@ def main() -> None:
             run_study(a.study) if a.action == "run" else print(report_study(a.study))
         except ValueError as e:
             sys.exit(f"swarm: {e}")
+    elif a.cmd == "memory":
+        cli_memory.run(a)
     elif a.cmd == "bench":
         from .bench.make import make
         from .bench.report import report
@@ -521,8 +525,8 @@ def main() -> None:
         )
         print(f"added task {r['id']}")
     elif a.cmd == "claim":
-        api("POST", f"/api/tasks/{a.id}/claim")
-        print(f"task {a.id}: claimed")
+        got = api("POST", f"/api/tasks/{a.id}/claim")
+        print(f"task {a.id}: claimed" + (f"\n{got['lessons']}" if got.get("lessons") else ""))
     elif a.cmd == "done":
         api("POST", f"/api/tasks/{a.id}/done", {"result": a.result})
         print(f"task {a.id}: done")
@@ -534,6 +538,8 @@ def main() -> None:
         )
         if r["warning"]:
             print(f"warning: {r['warning']}")
+        if r.get("lessons"):
+            print(r["lessons"])
     elif a.cmd == "withdraw":
         api("POST", f"/api/submissions/{a.id}/withdraw")
         print(f"submission {a.id} withdrawn")
