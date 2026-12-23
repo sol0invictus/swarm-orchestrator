@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import sqlite3
+import subprocess
 import threading
 import tomllib
 from contextlib import asynccontextmanager
@@ -20,7 +21,7 @@ from pathlib import Path
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import fork, lock
+from . import fork, hubconfig, lock
 from .config import NAME, Config, load, parse_override
 from .controller import Controller
 from .db import DB, OPERATOR_FILE, TOTALS, check_version
@@ -95,6 +96,7 @@ class Hub:
         self.folders: list[str] = saved.get("projects", [])
         self.live: dict[str, Live] = {}  # runs opened for viewing
         self.children = Children()  # runs this hub drives, each in a process of its own
+        self.studies: dict[tuple[str, str], subprocess.Popen] = {}  # (project, study) started here
         self._cache: dict[str, tuple[float, dict]] = {}
         self._lock = threading.Lock()
         self._save()
@@ -173,6 +175,7 @@ class Hub:
                         "variants": [v.get("name", "") for v in raw.get("variants", [])],
                         "repeats": raw["study"].get("repeats", 1),
                         "report": (done / "report.html").exists(),
+                        "running": self._studying(key_of(folder), name),
                     })  # fmt: skip
                 elif "agents" in raw:
                     configs.append({
@@ -186,6 +189,40 @@ class Hub:
                 "configs": configs, "studies": studies, "runs": runs,
             })  # fmt: skip
         return out
+
+    def _studying(self, project: str, name: str) -> bool:
+        proc = self.studies.get((project, name))
+        return proc is not None and proc.poll() is None
+
+    def file_text(self, project: str, file: str) -> str:
+        path = hubconfig.path_of(self._folder(project), file)
+        if not path.is_file():
+            raise ValueError(f"no {file} in this project")
+        return path.read_text()
+
+    async def save_file(self, project: str, file: str, text: str, new: bool = False, goal: str = "",
+                        harness: str = "claude", model: str = "") -> str:  # fmt: skip
+        """Write a config or study of the project, checked first. A new one comes from `text`, or from
+        the planner when there is a `goal`, or is the starter config. Returns "config" or "study"."""
+        folder = self._folder(project)
+        if goal:
+            if not new:
+                raise ValueError("a goal makes a new config; it does not change one")
+            await asyncio.to_thread(hubconfig.plan, folder, file, goal, harness, model)
+            return hubconfig.check(folder, hubconfig.path_of(folder, file).read_text())
+        if not (text or new):
+            raise ValueError("an edit needs the new text")
+        return await asyncio.to_thread(hubconfig.save, folder, file, text or hubconfig.STARTER, new)
+
+    def start_study(self, project: str, file: str) -> None:
+        folder = self._folder(project)
+        text = self.file_text(project, file)
+        if hubconfig.check(folder, text) != "study":
+            raise ValueError(f"{file} is a run config: start it as a run")
+        name = tomllib.loads(text)["study"]["name"]
+        if self._studying(project, name):
+            raise ValueError(f"study {name} is already running")
+        self.studies[(project, name)] = hubconfig.spawn_study(folder, file, name)
 
     def study_report(self, project: str, name: str) -> str:
         if not NAME.match(name):
@@ -349,6 +386,23 @@ def create_hub(hub: Hub):
     @app.get("/api/hub/projects/{project}/studies/{name}", dependencies=[Depends(operator)])
     def study(project: str, name: str):
         return HTMLResponse(hub.study_report(project, name))
+
+    @app.get("/api/hub/projects/{project}/files/{file}", dependencies=[Depends(operator)])
+    def read_file(project: str, file: str):
+        return {"text": hub.file_text(project, file)}
+
+    @app.post("/api/hub/projects/{project}/files/{file}", dependencies=[Depends(operator)])
+    async def write_file(project: str, file: str, body: dict = Body(...)):
+        kind = await hub.save_file(
+            project, file, str(body.get("text") or ""), bool(body.get("new")), str(body.get("goal") or ""),
+            str(body.get("harness") or "claude"), str(body.get("model") or ""),
+        )  # fmt: skip
+        return {"kind": kind}
+
+    @app.post("/api/hub/studies", dependencies=[Depends(operator)])
+    def start_study(body: dict = Body(...)):
+        hub.start_study(body["project"], body["file"])
+        return {"ok": True}
 
     @app.post("/api/hub/runs", dependencies=[Depends(operator)])
     async def start(body: dict = Body(...)):
