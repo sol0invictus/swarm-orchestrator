@@ -181,6 +181,15 @@ def control_run(run: str, action: Literal["stop", "resume"]) -> str:
     return f"{run}: {'stopped' if action == 'stop' else 'running'}"
 
 
+def restart_run(run: str, reopen: bool = False) -> str:
+    """Stop a run and start it again on the agent-swarm code installed now, without restarting the hub
+    or other runs. Agents' sessions resume and submissions that were being tested are queued again. A
+    finished run stays finished unless `reopen` is true. Its agents work and use tokens again."""
+    url, token = hub()
+    http(url, token, "POST", f"/api/hub/runs/{find(run)[2]['key']}/restart", {"reopen": reopen})
+    return f"{run}: restarted"
+
+
 def fork_run(run: str, name: str, checkpoint: str = "latest", changes: list[str] | None = None) -> dict:
     """Start a new run from a checkpoint of another, optionally with config changes such as
     ["agents.director.count=0", "org.claim=auction"]. `projects` shows how many checkpoints a run has."""
@@ -467,7 +476,7 @@ def incidents(run: str, rule: str = "") -> list[dict]:
 
 
 TOOLS = (
-    projects, start_run, control_run, fork_run, open_dashboard, link, set_limit, wait, status, read_board, open_asks, say, tasks,
+    projects, start_run, control_run, restart_run, fork_run, open_dashboard, link, set_limit, wait, status, read_board, open_asks, say, tasks,
     add_task, operator_commands, run_command, submissions, diff, review, decide, agent_log, control_agent, report,
     verification, plan, hire, fire, mods, incidents,
 )  # fmt: skip
