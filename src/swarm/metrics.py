@@ -269,6 +269,7 @@ def compute(db: DB) -> dict:
         ),
         "org_depth": org.depth(tree),
         "managers": len(managers),
+        "dotted_lines": sum(len(ms) for ms in tree.also.values()),
         "mean_span_of_control": _share(sum(1 for boss in tree.values() if boss), len(managers)),
         "manager_token_share": _share(
             sum(a["tokens_in"] + a["tokens_out"] for a in agents if a["name"] in managers), tokens

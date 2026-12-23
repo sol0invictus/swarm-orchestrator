@@ -1,15 +1,30 @@
 """The organisation: who reports to whom, and what a reporting line allows.
 
-Every function takes the tree as {agent: manager}, with '' for an agent at the top.
+Every function takes the tree as {agent: manager}, with '' for an agent at the top. The primary
+manager assigns, hires and fires. An agent may also have dotted-line managers (`Tree.also`): they
+count as team for comms and review, may assign within their lane, and are told of results.
 """
 
 from . import board, mods
 from .db import DB
 
 
-def tree(db: DB) -> dict[str, str]:
-    rows = db.q("SELECT name, boss FROM agents WHERE hold!='retired' ORDER BY rowid")
-    return {r["name"]: r["boss"] for r in rows}
+class Tree(dict):
+    """{agent: manager} that also carries the dotted lines: {agent: its dotted-line managers}."""
+
+    also: dict[str, set[str]]
+
+
+def tree(db: DB) -> Tree:
+    rows = db.q("SELECT name, boss, also FROM agents WHERE hold!='retired' ORDER BY rowid")
+    t = Tree({r["name"]: r["boss"] for r in rows})
+    t.also = {r["name"]: set(r["also"].split(",")) & t.keys() for r in rows if r["also"]}
+    return t
+
+
+def dotted_reports(t: dict[str, str], name: str) -> set[str]:
+    """The agents that have this one as a dotted-line manager."""
+    return {a for a, ms in getattr(t, "also", {}).items() if name in ms}
 
 
 def reports(t: dict[str, str], name: str) -> list[str]:
@@ -30,8 +45,10 @@ def subtree(t: dict[str, str], name: str) -> set[str]:
 
 
 def team(t: dict[str, str], name: str) -> set[str]:
-    """The agents with the same manager. Agents at the top are one team."""
-    return {a for a, boss in t.items() if boss == t.get(name, "") and a != name}
+    """The agents with the same manager, the agent's dotted-line managers and those it manages that way.
+    Agents at the top are one team."""
+    mates = {a for a, boss in t.items() if boss == t.get(name, "") and a != name}
+    return mates | getattr(t, "also", {}).get(name, set()) | dotted_reports(t, name)
 
 
 def depth(t: dict[str, str]) -> int:
@@ -60,8 +77,9 @@ def _near(t: dict[str, str], name: str) -> set[str]:
 @mods.comms("team", who="your manager, your reports and your teammates")
 def _team(t: dict[str, str], name: str) -> tuple[set[str], set[str]]:
     """A team shares the channel named after its manager; the agents at the top share #general."""
-    mine = {f"team-{name}"} if reports(t, name) else set()
-    return _near(t, name) | team(t, name), mine | {f"team-{t[name]}" if t.get(name) else "general"}
+    mine = {f"team-{name}"} if reports(t, name) or dotted_reports(t, name) else set()
+    theirs = {f"team-{m}" for m in getattr(t, "also", {}).get(name, ())}
+    return _near(t, name) | team(t, name), mine | theirs | {f"team-{t[name]}" if t.get(name) else "general"}
 
 
 @mods.comms("chain", who="your manager and your reports")
@@ -83,6 +101,11 @@ def channels(t: dict[str, str], name: str, comms: str) -> set[str] | None:
 mods.assign("reports", whom="one of your reports")(lambda t, me: set(reports(t, me)))
 mods.assign("subtree", whom="anyone below you")(subtree)
 mods.assign("anyone", whom="any agent")(lambda t, me: set(t) - {me})
+
+
+def dotted_assign(t: dict[str, str], me: str, task_lane: str, my_lane: str) -> set[str]:
+    """Whom a dotted-line manager may hand a task to: its dotted reports, for a task in its own lane."""
+    return dotted_reports(t, me) if task_lane and task_lane == my_lane else set()
 
 
 # A review mode narrows who reviews an author's work: fn(tree, author, reviewers, models) -> those to ask.

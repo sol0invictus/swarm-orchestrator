@@ -228,6 +228,7 @@ class AgentSpec:
     lane: str = ""
     prompt: str = ""
     reports_to: str = ""  # the template this one reports to; agents are spread evenly over its agents
+    also_reports_to: list[str] = field(default_factory=list)  # templates of dotted-line managers
     count: int = 1  # 0 keeps the template for waves and scaling without starting any
     can_create_tasks: bool = False
     can_review: bool = True
@@ -449,6 +450,10 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
     choice(mods.recall, built["session"].recall, "[session] ")
     if built["sandbox"].kind == "ssh" and not built["sandbox"].hosts:
         raise ConfigError('[sandbox] kind = "ssh" needs hosts')
+    from .sandbox import unavailable  # sandbox.py needs this module
+
+    if why := unavailable(built["sandbox"].kind):
+        raise ConfigError(why)
     for rule in built["sandbox"].guard_rules:
         choice(mods.guard, rule)
     for check in built["merge"].checks:
@@ -500,6 +505,9 @@ def build(raw: dict, base: Path, data_dir: str | Path | None = None) -> Config:
                 )
             seen.add(boss)
             boss = templates[boss].reports_to
+        for other in spec.also_reports_to:
+            if other not in templates or other == spec.name:
+                raise ConfigError(f"agent {spec.name}: also_reports_to must name another agent template")
     cfg_data_dir = Path(data_dir).resolve() if data_dir else base / ".swarm" / run.name
 
     tasks = list(raw.get("tasks", []))

@@ -107,6 +107,8 @@ class Turns:
             inside = {
                 **more, "SWARM_URL": sandbox.url(self.cfg, self.url), "SWARM_AGENT": name, "HOME": str(home),
             }  # fmt: skip
+            if self.cfg.sandbox.kind == "os":
+                inside = {**env, **inside}  # a process on this machine keeps its environment
             mounts = [self.cfg.worktree(name), self.git_dir, home, *ctx.extra_dirs]
             argv, env = sandbox.wrap(
                 self.cfg, f"{name}-{turn}", argv, self.cfg.worktree(name), mounts, inside,

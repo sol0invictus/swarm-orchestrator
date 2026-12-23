@@ -154,6 +154,18 @@ reports_to = "lead"        # four workers per lead; spread evenly
   config holds a tall organization, a single manager and a flat swarm, and a study switches between
   them by changing counts.
 
+**Dotted lines.** An agent may have a second kind of manager: `also_reports_to = ["quality"]` on its
+template, next to `reports_to = "lead"`, names templates (each must exist and not be the agent's
+own). Each new agent gets, from each of them, the agent with the fewest dotted reports; a template
+with no agents adds none. The two lines mean different things. The primary manager is the one in the
+tree: it assigns, hires and fires, and `assign`, `fire` and succession follow it alone. A dotted-line
+manager counts as team (`comms = "team"`, `@team`, `review_by = "team"`, and a channel `#team-<manager>`
+the dotted reports may post in), may assign a task to a dotted report when the task's lane is the
+manager's own lane (a manager without a lane assigns none), and is told when a dotted report finishes
+a task someone else assigned. `swarm org` and the Organization tab's tooltips show the dotted lines,
+`/api/org` lists them under `dotted`, and the metrics count them as `dotted_lines`; levels and span of
+control count the primary line only. Without `also_reports_to` nothing changes.
+
 `[org]` says what a reporting line means in the run:
 
 | Key | Values |
@@ -539,7 +551,7 @@ not a fork with the original run.
 ## Sandbox
 
 By default agents run as processes on your machine, each in its own git worktree. With a sandbox,
-every agent turn runs in a container of its own, and so do the merge gate's and the eval's commands,
+every agent turn runs in a container of its own (or, with `kind = "os"` below, confined by the OS), and so do the merge gate's and the eval's commands,
 since they execute what the agents wrote.
 
 ```bash
@@ -601,13 +613,40 @@ notes file travels the same way. The agent's token is passed on stdin, not on a 
 - Tried only with a stand-in `ssh` script that runs the command in a local folder (tests/test_remote.py).
   Never tried on a real host, with a real harness or over a real network.
 
+### Kind `os`: confinement without containers
+
+```toml
+[sandbox]
+kind = "os"
+mounts = ["/data/checks:/data/checks:ro"]   # extra folders: read-write, or read-only with :ro
+```
+
+Each turn and each gate or eval command runs on this machine, as a child of `sandbox-exec` (macOS) or
+`bwrap` (Linux, when installed), and the operating system, not a reading of the command, enforces:
+
+- Writes are refused everywhere except the agent's worktree, the repository's git directory, the run's notes folder,
+  its home folder (`.swarm/<run>/homes/<agent>`), your `mounts` that are not `:ro`, the scratch folders the
+  guard allows (the temp dir and the uv, pip and npm caches) and the terminal. A script, a program's own
+  file writes and a child process are confined the same way.
+- Nothing under the run's data folder is readable or writable except the agent's own folders above. That
+  hides the run database, the operator token and other agents' worktrees; even listing the folder is
+  refused. The notes folder stays open, as it is for the guard.
+- Config is refused at load, with the reason, where the tool is missing (`sandbox-exec` or `bwrap` not
+  installed, or another OS).
+
+Not confined: network access, reads of the rest of your disk (your home folder, other repositories), the
+repository's git directory (writable, and it shows other agents' branches), and the machine's
+processes and CPU. Agents reach the board at the same address as without a sandbox. macOS marks `sandbox-exec` as
+deprecated, though it works; the profile is in `sandbox.profile`. Only the macOS profile was run in this
+repository's tests; the `bwrap` arguments are built and checked but were not run on Linux.
+
 ### Guard
 
 `[sandbox] guard` is on by default, for the harnesses that can run it (Claude Code and Codex). It refuses, before
 it runs, a command or file write that would leave an agent's worktree, and git commands that switch,
 delete or force branches, push, stash, add worktrees or change git's configuration or remotes. The agent
 is shown the reason, and each refusal is kept as a `guard` incident. Set `guard = false` to turn it off.
-It needs no container, and it works together with one. It is a guardrail against mistakes, not a sandbox.
+It needs no container, and it works together with one. It is a guardrail against mistakes, not a sandbox; `kind = "os"` is the OS-level one.
 
 Ordinary tool use is allowed: the system temp dir, the caches of uv, pip and npm (`UV_CACHE_DIR`,
 `PIP_CACHE_DIR`, `npm_config_cache`, `~/.cache/uv`, `~/.cache/pip`, `~/.npm`, `~/Library/Caches/uv` and
@@ -638,12 +677,13 @@ Each of these is a config key, so each can be a study variant.
 
 | Question | Keys |
 |---|---|
-| Agents on this machine, in containers or on other machines, and their CPU and memory | `sandbox.kind`, `sandbox.hosts`, `sandbox.cpus`, `sandbox.memory` |
+| Agents on this machine, in containers or on other machines, and their CPU and memory | `sandbox.kind` (`docker`, `os`, `ssh`), `sandbox.hosts`, `sandbox.cpus`, `sandbox.memory` |
 | Anything a mod adds: a new way to allocate tasks, decide, stop, review, or its own settings | `run.mods`, the keys in [Mods](#mods), `mod.<name>.<key>` |
 | How many agents, which models, which harness | `agents.<name>.count`, `.model`, `.harness` |
 | Does communication help | `run.board`, `notify.policy` (`mentions`, `lane`, `none`) |
 | Flat swarm, lanes, or planner and workers | `[lanes]`, `agents.<name>.lane`, `.can_create_tasks`, `.prompt` |
 | Flat, one manager, or several levels | `agents.<name>.reports_to`, `agents.<manager>.count` (0 removes a level) |
+| A second, dotted-line manager | `agents.<name>.also_reports_to` |
 | Span of control | the ratio of `count` between a template and the one it reports to |
 | Who may talk to whom | `org.comms` (`open`, `team`, `chain`) |
 | Self-serve, assigned or auctioned work | `org.claim`, `org.assign`, `org.auction_seconds` |
@@ -993,7 +1033,8 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
 ## Known gaps
 
 - The guard (`sandbox.guard`) reads a command's words, not what it does: a script, a variable or a
-  program's own file writes get past it. It applies to Claude Code and Codex agents, through a hook
+  program's own file writes get past it unless `sandbox.kind = "os"` (macOS or Linux with bwrap), which
+  confines them. It applies to Claude Code and Codex agents, through a hook
   (for Codex it covers shell calls and patches, not MCP tools), and scripted agents not at all.
 - `swarm plan` proposes a config from one model call and a bounded summary of the workspace; it does not read the files.
 - Mods cannot yet change these: the operator's
@@ -1009,9 +1050,12 @@ a run on it, set `merge.test_command = "scripts/check"` in this repository's con
   machine. Only agents' turns can run on other machines (`kind = "ssh"`), and that is untested on real hosts.
 - In a sandbox the agents share the repository's git directory, so one agent can read another's
   branches. Network access is not restricted unless you pass `--network` in `sandbox.args`.
+<<<<<<< HEAD
 - Compaction counts rely on Claude Code's `compact_boundary` event. They are tested against a stream
   in the documented shape, not against a capture of a real compaction.
-- A reporting line is a tree: each agent has one manager. Matrix organizations are not modelled.
+- A dotted line is chosen when an agent joins (the least loaded agent of the template) and does not
+  move when agents leave; a dotted-line manager cannot be changed while the run is live, and
+  `self_organize` moves the primary line only.
 - A bid is not enforced: nothing stops an agent from bidding low. It only costs the agent its bid's
   weight in later auctions, and only when `org.use_records` is on.
 - The acceptance judge (`merge.judge`) sees the first 30,000 characters of a change.

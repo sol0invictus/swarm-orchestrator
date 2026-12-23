@@ -22,7 +22,9 @@ class Briefing:
         cfg, m = self.cfg, self.cfg.merge
         notes = self.notes_dir / f"{spec.name}.md"
         o, t = cfg.org, org.tree(self.db)
-        boss, mine, mates = t.get(spec.name, ""), org.reports(t, spec.name), sorted(org.team(t, spec.name))
+        boss, mine = t.get(spec.name, ""), org.reports(t, spec.name)
+        dotted, dotted_mine = sorted(t.also.get(spec.name, ())), sorted(org.dotted_reports(t, spec.name))
+        mates = sorted(org.team(t, spec.name) - set(dotted) - set(dotted_mine))
         claim = mods.claim.get(o.claim)
         rules = []
 
@@ -50,11 +52,21 @@ class Briefing:
                 rule("board-limited", who=mods.comms.about(o.comms).get("who", "some agents"), where=where)
         else:
             rule("board-off")
-        if boss or mine or o.self_organize or o.hire:
+        if boss or mine or dotted or dotted_mine or o.self_organize or o.hire:
             reporting = (
                 (f"you report to {boss}. " if boss else "you report to nobody. ")
                 + (f"Your teammates under the same manager: {', '.join(mates)}. " if boss and mates else "")
                 + (f"You manage: {', '.join(mine)}. " if mine else "")
+                + (
+                    f"You also report, by a dotted line, to {', '.join(dotted)}: they may assign you tasks in their lane. "
+                    if dotted
+                    else ""
+                )
+                + (
+                    f"By a dotted line you also work with: {', '.join(dotted_mine)}: you may assign them tasks in your lane. "
+                    if dotted_mine
+                    else ""
+                )
             )
             rule("org", reporting=reporting)
         if o.self_organize:
