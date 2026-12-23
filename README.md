@@ -343,6 +343,15 @@ score over time is the main outcome measure of a run.
 is running and no message is waiting (`"quiescent"`). `swarm run` then exits. A finished run can be
 reopened from the dashboard.
 
+With a goal (`tasks_done` or `verified`) the end is one decision (`runend.py`). The run does not
+finish while an open task could be taken by an idle agent with budget (that agent is offered it
+again, up to 3 times) or while agents are only held by a login expiry, a rate limit, an outage or a
+retry. A task whose owner is gone but whose work is finished (its subtasks are done, or a merged
+submission names it) is closed by the swarm. If the run still cannot reach its goal,
+`finish_reason` names the cause: `out of budget`, `out of time`, `unverified` (all tasks done, no
+pass) or `stuck: tasks 21, 27 have no one who can close them`. The same text is posted to
+`#general` as a blocker for `@human`.
+
 **Verified finish.** With `stop_when = "verified"` a run is finished only when every task is done
 and a verifier has passed the merged work as it stands. A verifier is an agent with
 `can_verify = true`. When the tasks are done and the queue is empty it is asked to check the
